@@ -100,8 +100,10 @@ jobs:
         env:
           # @vscode/ripgrep's postinstall resolves its prebuilt binary through
           # api.github.com; unauthenticated runners share a 60 req/hr limit per
-          # egress IP and intermittently fail the whole install.
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # egress IP and intermittently fail the whole install. On Forgejo the
+          # token is a Forgejo token that api.github.com rejects with 401, so it
+          # goes through only on GitHub.
+          GITHUB_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
         run: pnpm install --frozen-lockfile
 
       # tracker-core and extension-sdk are consumed through their built `dist`,
@@ -198,8 +200,10 @@ jobs:
         env:
           # @vscode/ripgrep's postinstall resolves its prebuilt binary through
           # api.github.com; unauthenticated runners share a 60 req/hr limit per
-          # egress IP and intermittently fail the whole install.
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # egress IP and intermittently fail the whole install. On Forgejo the
+          # token is a Forgejo token that api.github.com rejects with 401, so it
+          # goes through only on GitHub.
+          GITHUB_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
         run: pnpm install --frozen-lockfile
 
       # Build packages consumed through their `dist` (required before typecheck
@@ -290,8 +294,10 @@ jobs:
         env:
           # @vscode/ripgrep's postinstall resolves its prebuilt binary through
           # api.github.com; unauthenticated runners share a 60 req/hr limit per
-          # egress IP and intermittently fail the whole install.
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # egress IP and intermittently fail the whole install. On Forgejo the
+          # token is a Forgejo token that api.github.com rejects with 401, so it
+          # goes through only on GitHub.
+          GITHUB_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
         run: pnpm install --frozen-lockfile
 
       # See the note in the Unit Tests job: a node_modules cache hit skips the
