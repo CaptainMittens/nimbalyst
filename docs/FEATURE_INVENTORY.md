@@ -452,6 +452,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 
 ### Built-in Extensions
 
+- Agent Harness -- off by default; edit `.harness` files, which hold rules, roles and phases for AI agents, in a visual editor or as source, and dry-run a harness against past sessions to see which past calls each rule matches. The rules are not enforced yet
 - Animation — step-based animated explainer diagrams, with an authoring skill and an `/animate` command
 - Automations
 - Astro Editor
