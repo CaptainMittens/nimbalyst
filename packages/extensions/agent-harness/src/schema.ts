@@ -362,7 +362,9 @@ export function parseHarness(text: string): ParseResult {
         dropKey(data, parent, key);
       }
     }
-    // Check again without the unknown keys, so they never hide a real error.
+    // Check again without the unknown keys. The strict schema fails on an unknown key
+    // alone, so this second check is the only way a file whose only problem is an
+    // unknown key still gives a typed harness.
     if (warnings.length > 0) result = HarnessSchema.safeParse(data);
   }
   warnings.push(...extraWarnings(data, doc, lineCounter));
