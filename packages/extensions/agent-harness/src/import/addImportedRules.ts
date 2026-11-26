@@ -10,6 +10,7 @@
  * The edits go through `addRule` from `schema.ts`, which uses the `yaml` library,
  * so the comments and the key order of the file stay.
  */
+import { basename, extname } from 'pathe';
 import type { Document } from 'yaml';
 import { addRule } from '../schema';
 import type { Rule } from '../schema';
@@ -29,8 +30,7 @@ import type { Candidate } from './lineCandidates';
  *         The word for the id, for example `pushing`.
  */
 function fileStem(file: string): string {
-  const name = file.split(/[\\/]/).pop() ?? file;
-  const stem = name.replace(/\.[^.]*$/, '');
+  const stem = basename(file, extname(file));
   const words = stem.toLowerCase().match(/[a-z0-9]+/g);
   return words ? words.join('-') : 'rules';
 }
