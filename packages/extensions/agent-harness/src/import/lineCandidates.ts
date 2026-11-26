@@ -31,8 +31,12 @@ export interface Candidate {
 /** The rule words. A line must hold one of them to be a candidate. */
 const KEYWORD = /\b(never|always|must|only|do not)\b/i;
 
-/** A leading bullet, a leading number with a dot, or a leading quote mark. */
-const LIST_MARKER = /^\s*(?:(?:[-*]|\d+\.)\s+|>\s?)/;
+/**
+ * The leading markers of a line: bullets (`-`, `*`, `+`), numbers (`1.`, `1)`), an
+ * optional task box (`[ ]`, `[x]`) and quote marks (`>`). Stacked markers such as
+ * `> - ` are removed together.
+ */
+const LIST_MARKER = /^(?:\s*(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?|>\s?))+/;
 
 /**
  * Finds the candidate rule lines in a markdown text.

@@ -80,6 +80,24 @@ describe('lineCandidates', () => {
   });
 
   /**
+   * Checks that stacked markers, a task box, a plus bullet and a number with a
+   * bracket are all removed, so no marker reaches the rule reason.
+   *
+   * Args:
+   *     (none)
+   *
+   * Returns:
+   *     void
+   *         The test fails when any marker stays in the text.
+   */
+  it('strips stacked markers, a task box, a plus bullet and a 1) number', () => {
+    const md = ['> - Never a.', '', '- > Never b.', '', '>> Never c.', '', '- [ ] Never d.', '', '+ Must e.', '', '1) Must f.'].join('\n');
+    expect(lineCandidates(md, FILE).map((c) => c.text)).toEqual([
+      'Never a.', 'Never b.', 'Never c.', 'Never d.', 'Must e.', 'Must f.',
+    ]);
+  });
+
+  /**
    * Checks that line 3 of the sample file, which has no rule word, is not returned.
    *
    * Args:
