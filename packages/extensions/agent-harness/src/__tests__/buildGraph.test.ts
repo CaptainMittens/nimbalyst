@@ -68,6 +68,7 @@ rules:
     strength: wall
 `;
 
+/** Checks the nodes and edges that are built from a harness file. */
 describe('buildGraph', () => {
   /**
    * Counts the nodes and edges of the lead-and-children template and checks the gate edges.
@@ -204,6 +205,7 @@ gates:
   });
 });
 
+/** Checks the screen positions that the layout gives to the graph nodes. */
 describe('layoutGraph', () => {
   /** Checks the rows: all phases share one height, all roles share another, and the global node has a spot of its own. */
   it('layoutGraph puts phases in one row, roles in a second row and global-rules apart', async () => {

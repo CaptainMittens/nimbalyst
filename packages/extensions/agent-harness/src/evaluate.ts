@@ -8,7 +8,7 @@
  */
 import { minimatch } from 'minimatch';
 import { isAbsolute, normalize, relative } from 'pathe';
-import { splitOnShellOperators, stripHeredocs } from '@nimbalyst/extension-sdk/shell-split';
+import { splitShellCommandParts } from '@nimbalyst/extension-sdk/shell-split';
 import type { Harness, Rule } from './schema';
 
 /** One tool call to check: the tool name and the input the agent gave it. */
@@ -63,7 +63,17 @@ interface Inputs {
   ctx: EvaluationContext;
   /** The phase list of the harness, in order. */
   phases: string[];
+  /** Gives the single commands of the call's shell command. It splits once per call. */
+  commandParts: (command: string) => string[];
+  /** Gives the compiled regular expression for a pattern text. It compiles once per harness. */
+  regexOf: (pattern: string) => RegExp;
 }
+
+/**
+ * The `minimatch` options for every glob of a rule. A leading `!` and a leading `#` are
+ * ordinary characters, not a negation and not a comment.
+ */
+const GLOB_OPTIONS = { nonegate: true, nocomment: true } as const;
 
 /**
  * Turns a text value or a list of text values into a list.
@@ -81,7 +91,8 @@ function toList(value: string | string[] | undefined): string[] {
 }
 
 /**
- * Checks the `tool` key: the tool name has to match one entry as a glob.
+ * Checks the `tool` key: the tool name has to match one entry as a glob. A leading `!`
+ * or `#` in the glob is a literal character: `!Bash` does not mean "any tool but Bash".
  *
  * Args:
  *     inputs::Inputs
@@ -93,30 +104,15 @@ function toList(value: string | string[] | undefined): string[] {
  */
 function matchTool({ cond, call }: Inputs): Verdict {
   if (cond.tool === undefined) return null;
-  return toList(cond.tool).some((glob) => minimatch(call.tool, glob)) ? 'match' : 'miss';
+  return toList(cond.tool).some((glob) => minimatch(call.tool, glob, GLOB_OPTIONS)) ? 'match' : 'miss';
 }
 
-/** The words that `splitOnShellOperators` leaves in a part and that still join two commands. */
-export const BARE_OPERATORS = new Set(['|', '|&', '&', '(', ')']);
-
 /**
- * Matches one shell word of a re-serialised part: plain characters, backslash pairs,
- * single-quoted text and double-quoted text, glued together. A lone quote mark with no
- * closing partner is a word character too, so a broken command never loops or throws.
- */
-export const SHELL_WORD = /(?:[^\s'"\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*"|['"\\])+/gs;
-
-/**
- * Cuts a shell command into the single commands it holds. The heredoc bodies go first,
- * because they are data. Next a backslash at the end of a line is joined with the next
- * line, because the shell does the same before it reads the command: `git push \`
- * and `--force origin` on two lines is one command. (A backslash and a carriage
- * return are left alone: the shell does not join those.) Then each line is split on
- * `&&`, `||` and `;` by the SDK
- * `splitOnShellOperators`, which keeps quoted text whole. That function leaves `|`,
- * `|&`, `&`, `(` and `)` as their own words, so each part is split again at those
- * words. The last step is hand-written: no library gives a split at these operators
- * and keeps the part text the SDK re-quoted. Empty pieces are dropped.
+ * Cuts a shell command into the single commands it holds, with the text of each part
+ * as the user wrote it (`$HOME`, `${NAME}` and the user's own quotes stay). It is
+ * `splitShellCommandParts` of the SDK: heredoc bodies go first, a backslash at the end
+ * of a line joins the next line, and a part starts at each `&&`, `||`, `;`, new line,
+ * `|`, `|&`, `&`, `(`, `)` and `<(`. Empty pieces are dropped.
  *
  * Args:
  *     command::string
@@ -127,47 +123,39 @@ export const SHELL_WORD = /(?:[^\s'"\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*"|['"\\])+/g
  *         The single commands, in order. Empty when the command holds none.
  */
 export function splitCommandParts(command: string): string[] {
-  const pieces: string[] = [];
-  for (const line of stripHeredocs(command).replace(/\\\n/g, '').split('\n')) {
-    for (const part of splitOnShellOperators(line)) {
-      let words: string[] = [];
-      const flush = () => {
-        if (words.length > 0) pieces.push(words.join(' '));
-        words = [];
-      };
-      for (const word of part.match(SHELL_WORD) ?? []) {
-        if (BARE_OPERATORS.has(word)) flush();
-        else words.push(word);
-      }
-      flush();
-    }
-  }
-  return pieces;
+  return splitShellCommandParts(command);
 }
 
+/** The compiled command patterns of each harness, by pattern text. */
+const PATTERN_CACHE = new WeakMap<Harness, Map<string, RegExp>>();
+
 /**
- * Tests the command regular expression against each single command of a shell command.
- * The schema refuses a pattern that does not compile, so a bad pattern is not caught
- * here: failing open on a deny wall is worse than a loud error.
+ * Gives the compiled regular expression of a command pattern, one compile for each
+ * harness and pattern text. The schema refuses a pattern that does not compile, so a bad
+ * pattern is not caught here: failing open on a deny wall is worse than a loud error.
  *
  * Args:
+ *     harness::Harness
+ *         The harness that holds the rule.
  *     pattern::string
  *         The regular expression text, with no flags.
- *     command::string
- *         The whole shell command.
  *
  * Returns:
- *     boolean
- *         True when at least one part matches.
+ *     RegExp
+ *         The compiled expression. It has no `g` or `y` flag, so `test` keeps no state.
  */
-function anyPartMatches(pattern: string, command: string): boolean {
-  const regex = new RegExp(pattern);
-  return splitCommandParts(command).some((part) => regex.test(part));
+function compiledPattern(harness: Harness, pattern: string): RegExp {
+  let patterns = PATTERN_CACHE.get(harness);
+  if (patterns === undefined) PATTERN_CACHE.set(harness, (patterns = new Map()));
+  let regex = patterns.get(pattern);
+  if (regex === undefined) patterns.set(pattern, (regex = new RegExp(pattern)));
+  return regex;
 }
 
 /**
  * Checks the `command` key: the tool is `Bash`, the command is text, and the pattern
- * matches at least one single command of it (see `splitCommandParts`).
+ * matches at least one single command of it (see `splitCommandParts`). The call's
+ * command is split once, and each pattern is compiled once for the harness.
  *
  * Args:
  *     inputs::Inputs
@@ -177,11 +165,12 @@ function anyPartMatches(pattern: string, command: string): boolean {
  *     Verdict
  *         `null` when the key is missing, else `match` or `miss`.
  */
-function matchCommand({ cond, call }: Inputs): Verdict {
+function matchCommand({ cond, call, commandParts, regexOf }: Inputs): Verdict {
   if (cond.command === undefined) return null;
   const command = inputOf(call).command;
   if (call.tool !== 'Bash' || typeof command !== 'string') return 'miss';
-  return anyPartMatches(cond.command, command) ? 'match' : 'miss';
+  const regex = regexOf(cond.command);
+  return commandParts(command).some((part) => regex.test(part)) ? 'match' : 'miss';
 }
 
 /**
@@ -226,7 +215,8 @@ function callPath(call: ToolCall, workspaceRoot: string | undefined): string | u
 }
 
 /**
- * Checks the `path` key: the call's path has to match one glob. Dotfiles count.
+ * Checks the `path` key: the call's path has to match one glob. Dotfiles count. A
+ * leading `!` or `#` in the glob is a literal character, not a negation or a comment.
  *
  * Args:
  *     inputs::Inputs
@@ -240,7 +230,7 @@ function matchPath({ cond, call, ctx }: Inputs): Verdict {
   if (cond.path === undefined) return null;
   const path = callPath(call, ctx.workspaceRoot);
   if (path === undefined) return 'miss';
-  return toList(cond.path).some((glob) => minimatch(path, glob, { dot: true })) ? 'match' : 'miss';
+  return toList(cond.path).some((glob) => minimatch(path, glob, { dot: true, ...GLOB_OPTIONS })) ? 'match' : 'miss';
 }
 
 /**
@@ -391,10 +381,18 @@ export function evaluateToolCall(harness: Harness, call: ToolCall, context: Eval
   const phases = harness.phases ?? [];
   const skipped: Evaluation['skipped'] = [];
   let best: { rule: BeforeToolRule; priority: number } | undefined;
+  // Split each command text once for this call, whatever the number of command rules
+  const splits = new Map<string, string[]>();
+  const commandParts = (command: string): string[] => {
+    let parts = splits.get(command);
+    if (parts === undefined) splits.set(command, (parts = splitCommandParts(command)));
+    return parts;
+  };
+  const regexOf = (pattern: string): RegExp => compiledPattern(harness, pattern);
 
   for (const rule of harness.rules ?? []) {
     if (rule.when !== 'before-tool') continue;
-    const judgement = judgeRule({ cond: rule.if, call, ctx: context, phases });
+    const judgement = judgeRule({ cond: rule.if, call, ctx: context, phases, commandParts, regexOf });
     if (judgement === 'miss') continue;
     if (judgement !== 'match') {
       skipped.push({ ruleId: rule.id, why: judgement });

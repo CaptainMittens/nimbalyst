@@ -152,7 +152,9 @@ function cardOf(container: HTMLElement, id: string): HTMLElement | null {
   return container.querySelector<HTMLElement>(`.rule-card[data-rule-id="${id}"]`);
 }
 
+/** Checks what the harness editor shows and what it saves. */
 describe('HarnessEditor', () => {
+  /** Checks that an empty file shows the 4 template buttons and the banner. */
   it('empty content shows the 4 template buttons', async () => {
     const { container } = await openEditor('');
     const labels = ['Solo build', 'Lead and children', 'Read-only research', 'Untrusted repo'];
@@ -163,6 +165,7 @@ describe('HarnessEditor', () => {
     expect(container.querySelector('.harness-editor-banner')?.textContent).toBe(BANNER);
   });
 
+  /** Checks that broken text shows one error with its line number and no canvas. */
   it('content phases: [a shows 1 error with its line number and no canvas', async () => {
     const text = 'phases: [a';
     const expected = parseHarness(text).errors;
@@ -175,6 +178,7 @@ describe('HarnessEditor', () => {
     expect(container.querySelector('.harness-canvas')).toBeNull();
   });
 
+  /** Checks that a read-only file shows the global rules at once and disables Add rule. */
   it('the solo-build text with readOnly shows the global-rules panel with no click, and Add rule is disabled', async () => {
     const { container } = await openEditor(SOLO, { readOnly: true });
     // plan-before-edit names `phase_before: build`, so D3 puts it on the build box.
@@ -184,6 +188,7 @@ describe('HarnessEditor', () => {
     expect((screen.getByRole('button', { name: 'Add rule' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  /** Checks that a switch to read-only turns every edit control off. */
   it('a read-only change turns every edit control off', async () => {
     const { setReadOnly, container } = await openEditor(SOLO);
     expect((screen.getByRole('button', { name: 'Add rule' }) as HTMLButtonElement).disabled).toBe(false);
@@ -194,6 +199,7 @@ describe('HarnessEditor', () => {
     expect(container.querySelector('.harness-editor')).not.toBeNull();
   });
 
+  /** Checks that picking a template marks the file as changed and saves its text. */
   it('picking a template saves its text through the lifecycle', async () => {
     const { saveContent, requestSave, host } = await openEditor('');
     fireEvent.click(screen.getByRole('button', { name: 'Solo build' }));
@@ -203,6 +209,7 @@ describe('HarnessEditor', () => {
     expect(saveContent).toHaveBeenCalledWith(SOLO);
   });
 
+  /** Checks that deleting a rule saves the text without it and keeps the first comment. */
   it('deleting a rule saves text without it', async () => {
     const { saveContent, requestSave, container } = await openEditor(SOLO);
     fireEvent.click(screen.getByRole('button', { name: 'Delete no-force-push' }));
@@ -216,6 +223,7 @@ describe('HarnessEditor', () => {
     expect(parseHarness(saved).errors).toEqual([]);
   });
 
+  /** Checks that an unknown key shows one warning and keeps the canvas. */
   it('an unknown key shows a warning and keeps the file', async () => {
     const { container } = await openEditor(`${SOLO}colour: red\n`);
     expect(container.querySelectorAll('.harness-editor-warning')).toHaveLength(1);
@@ -224,6 +232,7 @@ describe('HarnessEditor', () => {
     expect(container.querySelector('.harness-error-view')).toBeNull();
   });
 
+  /** Checks that an `extends` key shows the warning that it is not checked yet. */
   it('extends shows "extends is not checked yet"', async () => {
     const { container } = await openEditor(`${SOLO}extends: base\n`);
     const warnings = container.querySelectorAll('.harness-editor-warning');
@@ -231,6 +240,7 @@ describe('HarnessEditor', () => {
     expect(warnings[0].textContent).toContain('extends is not checked yet');
   });
 
+  /** Checks that a failed save shows its message in the editor. */
   it('a failed save shows its message in the editor', async () => {
     const { requestSave, container } = await openEditor(SOLO, { saveFails: 'disk is full' });
     fireEvent.click(screen.getByRole('button', { name: 'Delete no-force-push' }));
@@ -295,6 +305,38 @@ describe('HarnessEditor', () => {
     await fireFileChanged(`${SOLO}colour: red\n`);
     expect(container.querySelectorAll('.harness-editor-warning')).toHaveLength(1);
     expect(container.querySelector('.harness-editor-warning')?.textContent).toContain('colour');
+  });
+
+  /**
+   * An outside tool that restores the text the file had when it opened (git checkout, an
+   * undo in another editor) is shown. The fake host never echoes a save, like the real host.
+   * Order: load A, save B, outside change back to A. The editor must show A again.
+   */
+  it('an outside change back to the first text is shown after a save', async () => {
+    const { saveContent, requestSave, fireFileChanged, container, host } = await openEditor(SOLO);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete no-force-push' }));
+    await requestSave();
+    expect(saveContent).toHaveBeenCalledTimes(1);
+    expect(cardOf(container, 'no-force-push')).toBeNull();
+    await fireFileChanged(SOLO);
+    expect(cardOf(container, 'no-force-push')).not.toBeNull();
+    expect(host.setDirty).toHaveBeenLastCalledWith(false);
+  });
+
+  /**
+   * A click on a box on the canvas changes the side panel to the rules of that box. The
+   * file opens on the global rules box (no-force-push and protect-harness). A click on the
+   * build box shows plan-before-edit, and the global rules leave the panel.
+   */
+  it('a click on the build box shows its rules in the panel and drops the global ones', async () => {
+    const { container } = await openEditor(SOLO);
+    await waitFor(() => expect(container.querySelector('.react-flow__node[data-id="phase:build"]')).not.toBeNull());
+    expect(cardOf(container, 'no-force-push')).not.toBeNull();
+    expect(cardOf(container, 'plan-before-edit')).toBeNull();
+    fireEvent.click(container.querySelector('.react-flow__node[data-id="phase:build"]')!);
+    expect(cardOf(container, 'plan-before-edit')).not.toBeNull();
+    expect(cardOf(container, 'no-force-push')).toBeNull();
+    expect(cardOf(container, 'protect-harness')).toBeNull();
   });
 
   /** Pins the behavior of the lifecycle hook: an outside change wins over unsaved edits. */

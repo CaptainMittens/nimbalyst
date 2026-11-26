@@ -10,11 +10,23 @@ import type { ComponentType } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as rtl from '@testing-library/react';
 import type { ExecResult, PanelHost } from '@nimbalyst/extension-sdk';
+import { checkPastCalls } from '../dryRun/check';
 import { MESSAGES_SQL, SESSIONS_SQL } from '../dryRun/sql';
+import { summaryLine } from '../dryRun/summary';
+import { parseHarness } from '../schema';
 import { findHarnessFiles, listHarnessFiles, readHarnessFile } from '../panel/harnessFiles';
 import { DryRunPanel } from '../panel/DryRunPanel';
 
-const { render, screen, fireEvent, cleanup, waitFor } = rtl;
+/**
+ * The real `checkPastCalls`, wrapped in a spy, so a test can read which rows each
+ * check received. The answer of the function does not change.
+ */
+vi.mock('../dryRun/check', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../dryRun/check')>();
+  return { ...actual, checkPastCalls: vi.fn(actual.checkPastCalls) };
+});
+
+const { render, screen, fireEvent, cleanup, waitFor, act } = rtl;
 
 afterEach(cleanup);
 
@@ -84,8 +96,8 @@ interface FakeHostOptions {
   cat?: (cmd: string) => ExecResult;
   /** The folder `getGlobalBasePath` returns. Default: `/g`. */
   globalBase?: string;
-  /** The answer of `data.query`, from the SQL text and the parameters. Default: no rows. */
-  query?: (sql: string, params?: unknown[]) => unknown[];
+  /** The answer of `data.query`, from the SQL text and the parameters. Default: no rows. It may return a promise. */
+  query?: (sql: string, params?: unknown[]) => unknown[] | Promise<unknown[]>;
   /** The transcript component. Missing means the host has no `components`. */
   transcript?: ComponentType<{ sessionId: string }>;
 }
@@ -202,6 +214,7 @@ function notesText(container: HTMLElement): string {
   return Array.from(container.querySelectorAll('.dry-run-note'), (el) => el.textContent).join('\n');
 }
 
+/** Checks that the list of harness files keeps only safe names. */
 describe('listHarnessFiles', () => {
   /** A name with a `;` or a wrong ending never reaches a later shell command. */
   it('listHarnessFiles keeps only valid names', async () => {
@@ -252,6 +265,7 @@ describe('listHarnessFiles', () => {
   });
 });
 
+/** Checks that a harness file is read with a safe shell command. */
 describe('readHarnessFile', () => {
   /** The path sits in single quotes after `--`, and a failed `cat` rejects. */
   it('readHarnessFile runs cat with the path in single quotes and rejects on a non-zero exit', async () => {
@@ -265,6 +279,7 @@ describe('readHarnessFile', () => {
   });
 });
 
+/** Checks that unsafe file names and folders never reach the shell. */
 describe('readHarnessFile guard', () => {
   /** A name that is not plain `.harness` text never reaches the shell. */
   it('a bad name throws and exec does not run', async () => {
@@ -283,6 +298,7 @@ describe('readHarnessFile guard', () => {
   });
 });
 
+/** Checks the dry run panel on screen: its states, limits and queries. */
 describe('DryRunPanel', () => {
   /** U16: zero sessions must read as "no sessions", not as "all clear". */
   it('no sessions gives the empty state', async () => {
@@ -379,8 +395,159 @@ describe('DryRunPanel', () => {
     });
     const container = await renderAndRun(host);
     await waitFor(() => expect(container.querySelector('.dry-run-summary')).not.toBeNull());
-    expect(summaryText(container)).not.toBe('No sessions found');
+    expect(summaryText(container)).toBe('No Claude Code sessions to check');
     expect(notesText(container)).toContain('3 codex sessions not checked: only Claude Code transcripts are read');
+  });
+
+  /** Run, then pick another file: the old summary, notes, table and open transcript must go. */
+  it('picking another file clears the old result', async () => {
+    const Transcript = (props: { sessionId: string }) => <div className="stub-transcript" data-session-id={props.sessionId} />;
+    const { host } = fakeHost({ projectLs: 'a.harness\nb.harness\n', query: oneSessionRows, transcript: Transcript });
+    const container = await renderAndRun(host);
+    const row = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('tr.dry-run-row');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(summaryText(container)).toBe('Checked 1 session — 1 rule hit, 1 at wall deny');
+    fireEvent.click(row);
+    expect(container.querySelector('.stub-transcript')).not.toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Harness file'), { target: { value: '1' } });
+    await waitFor(() => expect(summaryText(container)).toBeUndefined());
+    expect(container.querySelectorAll('tr.dry-run-row')).toHaveLength(0);
+    expect(container.querySelector('.stub-transcript')).toBeNull();
+  });
+
+  /** Run, then pick another role: the old result belongs to the old role, so it must go. */
+  it('picking another role clears the old result', async () => {
+    const Transcript = (props: { sessionId: string }) => <div className="stub-transcript" data-session-id={props.sessionId} />;
+    const { host } = fakeHost({ fileText: ROLE_HARNESS_TEXT, query: oneSessionRows, transcript: Transcript });
+    const container = await renderAndRun(host);
+    await waitFor(() => expect(summaryText(container)).toBe('Checked 1 session — 0 rule hits, 0 at wall deny'));
+    await screen.findByRole('option', { name: 'builder' });
+
+    fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'builder' } });
+    await waitFor(() => expect(summaryText(container)).toBeUndefined());
+    expect(notesText(container)).toBe('');
+    expect(container.querySelectorAll('tr.dry-run-row')).toHaveLength(0);
+  });
+
+  /**
+   * A pick while a run is in flight drops that run: its late answer must not show under
+   * the new pick, and the Run button must work again at once.
+   */
+  it('a file pick during a run drops the late result and enables Run', async () => {
+    let release: (rows: unknown[]) => void = () => {};
+    const gate = new Promise<unknown[]>((resolve) => {
+      release = resolve;
+    });
+    const { host, query } = fakeHost({
+      projectLs: 'a.harness\nb.harness\n',
+      query: (sql) => (sql === SESSIONS_SQL ? gate : oneSessionRows(sql)),
+    });
+    const container = await renderAndRun(host);
+    const run = screen.getByRole('button', { name: 'Run' }) as HTMLButtonElement;
+    await waitFor(() => expect(query).toHaveBeenCalledWith(SESSIONS_SQL, ['/ws', 20]));
+    expect(run.disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText('Harness file'), { target: { value: '1' } });
+    await waitFor(() => expect(run.disabled).toBe(false));
+
+    await act(async () => {
+      release(oneSessionRows(SESSIONS_SQL));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(summaryText(container)).toBeUndefined();
+    expect(container.querySelectorAll('tr.dry-run-row')).toHaveLength(0);
+    expect(run.disabled).toBe(false);
+  });
+
+  /**
+   * The run checks one session at a time: each check gets the rows of one session only,
+   * and the joined result equals one check of all rows at once.
+   */
+  it('checks each session alone and the joined result equals the all-at-once result', async () => {
+    const sessionRows = [
+      { id: 's1', title: 'A', provider: 'claude-code', created_at: '2026-11-20T10:00:00Z' },
+      { id: 's2', title: 'B', provider: 'codex', created_at: '2026-11-20T11:00:00Z' },
+      { id: 's3', title: 'C', provider: 'claude-code', created_at: '2026-11-20T12:00:00Z' },
+      { id: 's4', title: 'D', provider: 'claude-code', created_at: '2026-11-20T13:00:00Z' },
+    ];
+    const row = (id: number, sessionId: string, content: string) => ({
+      id,
+      session_id: sessionId,
+      created_at: '2026-11-20T10:00:01Z',
+      hidden: 0,
+      content,
+    });
+    const rowsBySession: Record<string, unknown[]> = {
+      s1: [row(1, 's1', bashMessage('git push --force')), row(2, 's1', 'not json')],
+      s3: [row(3, 's3', bashMessage('git push --force')), row(4, 's3', bashMessage('ls'))],
+      s4: [row(5, 's4', bashMessage('git push -f origin x'))],
+    };
+    const harnessText = `harness: mixed
+version: 1
+roles:
+  builder: {}
+rules:
+  - id: builder-no-ls
+    when: before-tool
+    then: deny
+    strength: wall
+    reason: Builders do not list.
+    if:
+      tool: Bash
+      command: '^ls'
+      role: [builder]
+  - id: no-force-push
+    when: before-tool
+    then: deny
+    strength: wall
+    reason: No force push.
+    if:
+      tool: Bash
+      command: 'git push.*(--force|-f)'
+`;
+    const { host, query } = fakeHost({
+      fileText: harnessText,
+      query: (sql, params) => (sql === SESSIONS_SQL ? sessionRows : (rowsBySession[String((params ?? [])[0])] ?? [])),
+    });
+
+    const allRows = Object.values(rowsBySession).flat() as Parameters<typeof checkPastCalls>[0]['messages'];
+    const expected = checkPastCalls(
+      { sessions: sessionRows, messages: allRows },
+      parseHarness(harnessText).harness!,
+      { workspaceRoot: '/ws', messageLimit: 5000 },
+    );
+    expect(expected.rows).toHaveLength(3);
+    expect(Object.keys(expected.skippedRules)).toEqual(['builder-no-ls']);
+    vi.mocked(checkPastCalls).mockClear();
+
+    const container = await renderAndRun(host);
+    await waitFor(() => expect(summaryText(container)).toBe(summaryLine(expected)));
+    expect(summaryText(container)).toBe('Checked 3 sessions — 3 rule hits, 3 at wall deny');
+    expect(container.querySelectorAll('tr.dry-run-row')).toHaveLength(expected.rows.length);
+    expect(notesText(container)).toBe(
+      [
+        '1 codex session not checked: only Claude Code transcripts are read',
+        '1 message could not be read',
+        'builder-no-ls: 1 call not checked — no role is chosen',
+      ].join('\n'),
+    );
+
+    const messageQueries = query.mock.calls.filter(([sql]) => sql === MESSAGES_SQL).map(([, params]) => params);
+    expect(messageQueries).toEqual([
+      ['s1', 5000],
+      ['s3', 5000],
+      ['s4', 5000],
+    ]);
+    const checks = vi.mocked(checkPastCalls).mock.calls.map(([input]) => input);
+    expect(checks).toHaveLength(sessionRows.length);
+    for (const input of checks) {
+      expect(input.sessions).toHaveLength(1);
+      for (const message of input.messages) expect(message.session_id).toBe(input.sessions[0].id);
+    }
   });
 
   /** A message that is not JSON shows as a note, with the right singular and plural. */

@@ -8,7 +8,9 @@
 import { describe, it, expect } from 'vitest';
 import { TEMPLATES } from '../templates';
 import { parseHarness, serializeHarness } from '../schema';
+import { evaluateToolCall } from '../evaluate';
 
+/** Checks the 4 built-in templates. */
 describe('templates', () => {
   /**
    * Checks the order, the names and the button labels of the templates.
@@ -70,5 +72,48 @@ describe('templates', () => {
    */
   it('uses each template description field as the description', () => {
     for (const t of TEMPLATES) expect(parseHarness(t.text).harness!.description).toBe(t.description);
+  });
+
+  /**
+   * Checks that the git rules of `lead-and-children` catch the common spellings of the
+   * command they block (finding M4), and leave other commands alone. A builder runs each
+   * call, so `only-opus-git` fires; the lead role skips that rule, so the force-push
+   * calls show `no-force-push` alone.
+   *
+   * Args:
+   *     (none)
+   */
+  it('lead-and-children git rules match options before the subcommand and the +branch force form', () => {
+    const harness = parseHarness(TEMPLATES.find((t) => t.name === 'lead-and-children')!.text).harness!;
+    const ruleFor = (command: string, role: string) =>
+      evaluateToolCall(harness, { tool: 'Bash', input: { command } }, { role }).ruleId;
+
+    for (const command of [
+      'git commit -m x',
+      'git -C ../other commit -m x',
+      'git -c user.name=x commit -m x',
+      'git --no-pager -C ../other push origin main',
+      'git --git-dir=../x/.git commit -m x',
+      'ls && git -C ../other merge topic',
+    ]) expect({ command, ruleId: ruleFor(command, 'builder') }).toEqual({ command, ruleId: 'only-opus-git' });
+
+    for (const command of [
+      'git push --force origin main',
+      'git push -f origin main',
+      'git push origin +main',
+      'git -C ../other push origin +main',
+      'git -C ../other push --force',
+    ]) expect({ command, ruleId: ruleFor(command, 'lead') }).toEqual({ command, ruleId: 'no-force-push' });
+
+    for (const command of [
+      'git status',
+      'git -C ../other status',
+      'git log --oneline -n 3',
+      'git -C commit status',
+      'echo git commit',
+      'git push origin main',
+      'git push origin feature-c++',
+      'ls -a',
+    ]) expect({ command, ruleId: ruleFor(command, 'lead') }).toEqual({ command, ruleId: undefined });
   });
 });

@@ -4,7 +4,7 @@
  * so rule checks and permission checks see only real shell words.
  */
 
-import { parse as parseShellCommand, quote as quoteShellArgs } from 'shell-quote';
+import { parse as parseShellCommand, quote as quoteShellArgs, type ParseEntry } from 'shell-quote';
 
 /**
  * Check if a command contains shell chaining operators (&&, ||, ;)
@@ -84,6 +84,142 @@ export function splitOnShellOperators(command: string): string[] {
     // If parsing fails, return original command as single element
     return [command];
   }
+}
+
+/** The control operators that end one command and start the next. */
+const CUT_OPERATORS = new Set(['&&', '||', ';', '|', '|&', '&', '(', ')', '<(']);
+
+/**
+ * The `env` function for `shell-quote` `parse`. It keeps a variable as written
+ * (`$HOME` stays `$HOME`) instead of the empty text that `parse` gives by default.
+ * `${NAME}` and `$NAME` both reach this function as `NAME`.
+ *
+ * Args:
+ *     name::string
+ *         The variable name, without the dollar sign.
+ *
+ * Returns:
+ *     string
+ *         The variable text, `$` and the name.
+ */
+const keepVariable = (name: string): string => '$' + name;
+
+/**
+ * Gives the text of a `shell-quote` token when that token ends a command part: a
+ * control operator, or a comment (which runs to the end of the line).
+ *
+ * Args:
+ *     token::ParseEntry
+ *         One token from `parse`.
+ *
+ * Returns:
+ *     string | undefined
+ *         The operator text (`&&`, `|`, `<(` ...) or `#` and the comment text. Undefined
+ *         for any other token, such as a word, a glob or a redirect like `>`.
+ */
+function cutTextOf(token: ParseEntry): string | undefined {
+  if (typeof token !== 'object' || token === null) return undefined;
+  if ('comment' in token) return '#' + token.comment;
+  return 'op' in token && CUT_OPERATORS.has(token.op) ? token.op : undefined;
+}
+
+/**
+ * Finds where in a line the token at a given place begins. `shell-quote` gives no
+ * offsets, so each place where the text occurs is tried, and the first one counts
+ * whose text before it parses to exactly the tokens before the wanted token. An
+ * operator inside quotes fails this test, because the quote is still open there and
+ * the last word is cut short.
+ *
+ * Args:
+ *     line::string
+ *         The line that was parsed.
+ *     text::string
+ *         The text of the token to find, such as `&&` or `#` and a comment.
+ *     from::number
+ *         The index where the search starts.
+ *     before::ParseEntry[]
+ *         The tokens that come before the wanted token.
+ *
+ * Returns:
+ *     number
+ *         The index, or -1 when no place fits.
+ */
+function findTokenStart(line: string, text: string, from: number, before: ParseEntry[]): number {
+  const wanted = JSON.stringify(before);
+  for (let at = line.indexOf(text, from); at >= 0; at = line.indexOf(text, at + 1)) {
+    if (JSON.stringify(parseShellCommand(line.slice(0, at), keepVariable)) === wanted) return at;
+  }
+  return -1;
+}
+
+/**
+ * Splits one line (no line break inside) into its single commands. See
+ * `splitShellCommandParts`.
+ *
+ * Args:
+ *     line::string
+ *         One line of shell text.
+ *
+ * Returns:
+ *     string[]
+ *         The trimmed parts, in order. Empty parts are dropped.
+ */
+function splitLineIntoParts(line: string): string[] {
+  const parts: string[] = [];
+  const add = (text: string) => {
+    if (text.trim() !== '') parts.push(text.trim());
+  };
+  try {
+    const tokens = parseShellCommand(line, keepVariable);
+    let start = 0;
+    for (let index = 0; index < tokens.length; index++) {
+      const text = cutTextOf(tokens[index]);
+      if (text === undefined) continue;
+      const at = findTokenStart(line, text, start, tokens.slice(0, index));
+      // No place fits: keep the rest of the line whole, so a rule still sees it
+      if (at < 0) break;
+      add(line.slice(start, at));
+      start = at + text.length;
+    }
+    add(line.slice(start));
+  } catch {
+    // Parsing failed: the whole line is one part, so a rule still sees every word
+    parts.length = 0;
+    add(line);
+  }
+  return parts;
+}
+
+/**
+ * Cuts a shell command into the single commands it holds, and keeps the text of each
+ * part exactly as the user wrote it. A rule pattern can then see `$HOME`, `${NAME}`
+ * and the user's own quote marks. `splitOnShellOperators` cannot do this: it writes the
+ * words back with its own quotes, and `parse` without an `env` function drops each
+ * variable.
+ *
+ * The heredoc bodies go first, because they are data. A backslash at the end of a
+ * line is joined with the next line, as the shell does. Each line is then read with
+ * `shell-quote` `parse` (with `keepVariable`). A new part starts at each control operator
+ * (`&&`, `||`, `;`, `|`, `|&`, `&`, `(`, `)` and `<(`), and a comment ends the part
+ * before it. An operator inside quotes does not cut.
+ *
+ * `parse` returns words with their quote marks removed, and it gives no offsets. So the
+ * part text is not rebuilt from the tokens. Each part is cut from the original line, at
+ * the place of each control operator token (found with `findTokenStart`).
+ *
+ * Args:
+ *     command::string
+ *         The whole shell command.
+ *
+ * Returns:
+ *     string[]
+ *         The single commands, in order, each trimmed. Empty when the command holds none.
+ */
+export function splitShellCommandParts(command: string): string[] {
+  return stripHeredocs(command)
+    .replace(/\\\n/g, '')
+    .split('\n')
+    .flatMap(splitLineIntoParts);
 }
 
 /**

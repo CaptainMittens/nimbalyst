@@ -101,4 +101,60 @@ describe('useEditorLifecycle', () => {
     expect(host.saveContent).not.toHaveBeenCalled();
     expect(result.current.isDirty).toBe(true);
   });
+
+  /**
+   * Opens a file with text 'A', saves through a custom `onSave`, then sends an outside
+   * change back to 'A'.
+   *
+   * Args:
+   *     onSave::() => Promise<void | string>
+   *         The custom save handler under test.
+   *
+   * Returns:
+   *     Promise<{ applyContent: ReturnType<typeof vi.fn> }>
+   *         The spy that the hook calls with each text that it applies. The spy is
+   *         cleared after the first load, so it holds only what the outside change did.
+   */
+  async function saveThenOutsideChangeToFirstText(
+    onSave: () => Promise<void | string>,
+  ): Promise<{ applyContent: ReturnType<typeof vi.fn> }> {
+    const applyContent = vi.fn();
+    const { host, notifyFileChanged } = createHost(() => Promise.resolve('A'));
+    let requestSave: (() => void | Promise<void>) | undefined;
+    host.onSaveRequested = (callback) => {
+      requestSave = callback;
+      return () => {};
+    };
+
+    const { result } = renderHook(() =>
+      useEditorLifecycle(host, { applyContent, onSave }),
+    );
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    applyContent.mockClear();
+
+    await act(async () => {
+      await requestSave?.();
+    });
+    act(() => {
+      notifyFileChanged('A');
+    });
+    return { applyContent };
+  }
+
+  it('a custom onSave that returns its text lets an outside change back to the first text through', async () => {
+    const { applyContent } = await saveThenOutsideChangeToFirstText(() =>
+      Promise.resolve('B'),
+    );
+
+    expect(applyContent).toHaveBeenCalledTimes(1);
+    expect(applyContent).toHaveBeenCalledWith('A');
+  });
+
+  it('a custom onSave that returns nothing still drops an outside change equal to the first text', async () => {
+    const { applyContent } = await saveThenOutsideChangeToFirstText(() =>
+      Promise.resolve(),
+    );
+
+    expect(applyContent).not.toHaveBeenCalled();
+  });
 });

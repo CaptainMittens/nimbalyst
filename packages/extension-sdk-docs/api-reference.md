@@ -240,7 +240,7 @@ interface UseEditorLifecycleOptions<T> {
   binary?: boolean;                          // Use loadBinaryContent() for binary files
   onLoaded?: () => void;                     // Called after initial load
   onExternalChange?: (content: T) => void;   // Called on external file changes (not echoes)
-  onSave?: () => Promise<void>;              // Custom save flow (replaces default)
+  onSave?: () => Promise<void | string>;     // Custom save flow (replaces default); may return the saved text so the hook treats it as our own save, not an outside change
   onDiffRequested?: (config: DiffConfig) => void;  // Custom diff handling
   onDiffCleared?: () => Promise<void>;       // Custom diff cleanup
 }

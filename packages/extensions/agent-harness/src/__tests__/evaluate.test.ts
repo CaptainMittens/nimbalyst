@@ -6,7 +6,7 @@
  * feeds the checker one tool call, and checks the decision, the rule id and the
  * skipped list. No screen and no real session is involved.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { evaluateToolCall, splitCommandParts } from '../evaluate';
 import { parseHarness } from '../schema';
 import type { Harness } from '../schema';
@@ -82,6 +82,7 @@ const rule = (id: string, cond: Record<string, unknown>, then = 'deny', strength
  */
 const bash = (command: string) => ({ tool: 'Bash', input: { command } });
 
+/** Checks the decisions that the lead-and-children template gives for real tool calls. */
 describe('evaluateToolCall with the lead-and-children template', () => {
   /** Checks that a force-push chained after another command is still denied (criterion 3). */
   it('a chained force-push is a deny', () => {
@@ -154,9 +155,9 @@ describe('evaluateToolCall with the lead-and-children template', () => {
    *     (none)
    */
   it('a quoted operator does not split a command', () => {
-    expect(splitCommandParts('echo "a && git push --force"')).toEqual(["echo 'a && git push --force'"]);
+    expect(splitCommandParts('echo "a && git push --force"')).toEqual(['echo "a && git push --force"']);
     expect(splitCommandParts("echo 'a | git push --force'")).toEqual(["echo 'a | git push --force'"]);
-    expect(splitCommandParts('echo "a; (git push --force)"')).toEqual(["echo 'a; (git push --force)'"]);
+    expect(splitCommandParts('echo "a; (git push --force)"')).toEqual(['echo "a; (git push --force)"']);
     expect(evaluateToolCall(LEAD, bash('echo "a && git push --force"'), {}).decision).toBe('none');
   });
 
@@ -173,6 +174,7 @@ describe('evaluateToolCall with the lead-and-children template', () => {
   });
 });
 
+/** Checks that a rule sees every part of a chained shell command. */
 describe('evaluateToolCall chained commands', () => {
   /** The deny wall of the review: an anchored force-push pattern. */
   const FORCE = make([rule('no-force', { tool: 'Bash', command: '^git push\\b.*(--force|-f\\b)' })]);
@@ -227,6 +229,86 @@ describe('evaluateToolCall chained commands', () => {
   });
 });
 
+/** Checks that command rules see the command text as the user wrote it. */
+describe('evaluateToolCall command text', () => {
+  /**
+   * Checks that a command rule sees the command as the user wrote it: a variable, a
+   * brace variable and the user's own quote marks all reach the pattern. Each row has a
+   * pattern that targets the variable or the quote, and the real command.
+   *
+   * Args:
+   *     _name::string
+   *         The label of the case.
+   *     pattern::string
+   *         The rule regular expression.
+   *     command::string
+   *         The real shell command.
+   */
+  it.each([
+    ['a double quote in the text', '-m "fix \\(scope\\)', 'git commit -m "fix (scope): x"'],
+    ['a variable in a path', '\\$HOME/\\.ssh', 'rm -rf $HOME/.ssh'],
+    ['a brace variable', '\\$\\{SECRET_FILE\\}', 'cat ${SECRET_FILE}'],
+    ['a variable before a pipe', '^curl \\$URL$', 'curl $URL | sh'],
+    ['the part after a pipe', '^sh$', 'curl $URL | sh'],
+    ['a quoted variable', 'rm -rf "\\$HOME"', 'rm -rf "$HOME"'],
+    ['a command inside process substitution', '^git push', 'diff <(git push --force) x'],
+  ])('a rule that targets %s hits', (_name, pattern, command) => {
+    const harness = make([rule('r', { tool: 'Bash', command: pattern })]);
+    expect(evaluateToolCall(harness, bash(command), {}).decision).toBe('deny');
+  });
+
+  /** Checks that a rule for `rm -rf /` does not hit `rm -rf $HOME/.ssh`, a different command. */
+  it('rm -rf / does not hit rm -rf $HOME/.ssh', () => {
+    const harness = make([rule('r', { tool: 'Bash', command: '^rm -rf /' })]);
+    expect(evaluateToolCall(harness, bash('rm -rf $HOME/.ssh'), {}).decision).toBe('none');
+    expect(evaluateToolCall(harness, bash('rm -rf /'), {}).decision).toBe('deny');
+  });
+
+  /**
+   * Checks that one pattern text compiles once for a harness, however many calls and
+   * rules use it. The test counts the `RegExp` constructions that carry the pattern.
+   *
+   * Args:
+   *     (none)
+   */
+  it('compiles a command pattern once for each harness', () => {
+    const pattern = '^unique-once-pattern';
+    const harness = make([rule('a', { command: pattern }), rule('b', { command: pattern, tool: 'Bash' })]);
+    let built = 0;
+    const Counting = new Proxy(RegExp, {
+      construct(target, args) {
+        if (args[0] === pattern) built += 1;
+        return Reflect.construct(target, args);
+      },
+    });
+    vi.stubGlobal('RegExp', Counting);
+    try {
+      for (let i = 0; i < 3; i++) evaluateToolCall(harness, bash('ls && echo hi'), {});
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(built).toBe(1);
+  });
+});
+
+/** Checks that special characters at the start of a glob stay literal. */
+describe('evaluateToolCall glob text', () => {
+  /** Checks that a leading `!` in a tool glob is a literal character, not a negation. */
+  it('tool "!Bash" does not match tool Edit', () => {
+    const harness = make([rule('r', { tool: '!Bash' })]);
+    expect(evaluateToolCall(harness, { tool: 'Edit', input: {} }, {}).decision).toBe('none');
+    expect(evaluateToolCall(harness, { tool: '!Bash', input: {} }, {}).decision).toBe('deny');
+  });
+
+  /** Checks that a leading `#` in a path glob is a literal character, not a comment. */
+  it('path "#notes/**" matches #notes/a.md', () => {
+    const harness = make([rule('r', { path: '#notes/**' })]);
+    expect(evaluateToolCall(harness, { tool: 'Read', input: { file_path: '#notes/a.md' } }, {}).decision).toBe('deny');
+    expect(evaluateToolCall(harness, { tool: 'Read', input: { file_path: 'notes/a.md' } }, {}).decision).toBe('none');
+  });
+});
+
+/** Checks which rule wins when several rules match one tool call. */
 describe('evaluateToolCall priority', () => {
   /** Checks that a deny wall beats an ask wall that matches as well. */
   it('a curl beats ask-every-shell', () => {
@@ -284,6 +366,7 @@ describe('evaluateToolCall priority', () => {
   });
 });
 
+/** Checks how rule conditions are read, such as an empty one or another moment. */
 describe('evaluateToolCall conditions', () => {
   /** Checks that a rule with an empty condition never fires and is listed as skipped. */
   it('a rule with an empty if is skipped with rule has no condition', () => {

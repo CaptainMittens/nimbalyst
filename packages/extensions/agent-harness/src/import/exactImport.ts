@@ -6,12 +6,11 @@
  * to a separate list, so the caller can tell the user.
  *
  * The pattern map is written by hand: no library reads Claude Code permission
- * strings outside the Claude Code program. A Bash argument goes through the SDK
- * `splitOnShellOperators` first, so the pattern is built from the same text the rule
+ * strings outside the Claude Code program. A Bash argument goes through the checker's
+ * own `splitCommandParts` first, so the pattern is built from the same text the rule
  * checker sees when it tests a command.
  */
-import { splitOnShellOperators } from '@nimbalyst/extension-sdk/shell-split';
-import { BARE_OPERATORS, SHELL_WORD, splitCommandParts } from '../evaluate';
+import { splitCommandParts } from '../evaluate';
 import type { Rule } from '../schema';
 
 /** The three permission lists, in the order the import reads them. */
@@ -47,8 +46,8 @@ function escapeRegex(s: string): string {
 /**
  * Maps the argument of a `Bash(...)` entry to a command pattern. A bare `*` anywhere
  * except the trailing `:*` has no exact mapping, so it gives null (ruling R13). The
- * text goes through `splitOnShellOperators` first, so a quoted argument reads the way
- * the checker reads the command.
+ * text goes through `splitCommandParts` first, which keeps the argument as typed, so
+ * the pattern matches the command the way the user wrote it.
  *
  * An argument that is not exactly one command also gives null. The checker cuts a
  * command at `&&`, `||`, `;`, a new line, `|`, `|&`, `&`, `(` and `)`, and tests each
@@ -69,32 +68,54 @@ function bashCondition(argument: string): Record<string, string> | null {
   const isPrefix = argument.endsWith(':*');
   const body = isPrefix ? argument.slice(0, -2) : argument;
   if (body.includes('*')) return null;
-  if (splitCommandParts(body).length !== 1) return null;
-  const [text = ''] = splitOnShellOperators(body);
-  if (text.trim() === '') return null;
-  if ((text.match(SHELL_WORD) ?? []).some((word) => BARE_OPERATORS.has(word))) return null;
+  // One part that equals the argument means no operator cut it. This is the same split
+  // that the checker applies to a command, so the pattern matches the command as typed.
+  const parts = splitCommandParts(body);
+  if (parts.length !== 1 || parts[0] !== body.trim()) return null;
+  const text = parts[0];
   return { tool: 'Bash', command: isPrefix ? `^${escapeRegex(text)}(\\s|$)` : `^${escapeRegex(text)}$` };
 }
+
+/**
+ * The built-in tools that an `Edit(...)` rule covers. The Claude Code permission page
+ * says: "`Edit` rules apply to all built-in tools that edit files", and names `Write`,
+ * `NotebookEdit` and the legacy `MultiEdit` (https://code.claude.com/docs/en/permissions
+ * and https://code.claude.com/docs/en/tools-reference).
+ */
+const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit', 'MultiEdit'];
 
 /**
  * Maps the argument of a `Read(...)`, `Edit(...)` or `Write(...)` entry to a path glob.
  * A path anchored with `~/`, `//` or `/` has no workspace-relative form, and an empty
  * path matches nothing useful, so both give null (ruling R13). A leading `./` is cut.
  *
+ * Claude Code reads these paths with gitignore rules, so a path with no slash, such as
+ * `*.pem` or `.env`, matches at any depth. `minimatch` matches such a glob only in the
+ * top folder, so the glob gets a leading any-folder part, written `**` and a slash
+ * (finding I8). A path with a slash keeps its text.
+ *
+ * An `Edit(...)` entry covers every built-in edit tool (`EDIT_TOOLS`), so its rule
+ * lists them all. A `Read(...)` or `Write(...)` entry keeps its own tool. The docs say a
+ * `Read` rule also covers Grep and Glob on a best-effort basis. Those two tools give a
+ * search folder, not a file path, so a file glob cannot judge them and they are not
+ * listed.
+ *
  * Args:
  *     tool::string
  *         The tool name: `Read`, `Edit` or `Write`.
  *     argument::string
- *         The text between the brackets, such as `./secrets/**`.
+ *         The text between the brackets, such as `./secrets/**` or `*.pem`.
  *
  * Returns:
- *     Record<string, string> | null
+ *     Record<string, string | string[]> | null
  *         The condition, or null when the argument has no mapping.
  */
-function pathCondition(tool: string, argument: string): Record<string, string> | null {
+function pathCondition(tool: string, argument: string): Record<string, string | string[]> | null {
   if (argument.startsWith('~/') || argument.startsWith('/')) return null;
-  const path = argument.startsWith('./') ? argument.slice(2) : argument;
-  return path === '' ? null : { tool, path };
+  const relative = argument.startsWith('./') ? argument.slice(2) : argument;
+  if (relative === '') return null;
+  const path = relative.includes('/') ? relative : `**/${relative}`;
+  return { tool: tool === 'Edit' ? [...EDIT_TOOLS] : tool, path };
 }
 
 /**
@@ -106,10 +127,10 @@ function pathCondition(tool: string, argument: string): Record<string, string> |
  *         `mcp__github__*`.
  *
  * Returns:
- *     Record<string, string> | null
+ *     Record<string, string | string[]> | null
  *         The condition, or null when the entry has no mapping.
  */
-function conditionFor(entry: string): Record<string, string> | null {
+function conditionFor(entry: string): Record<string, string | string[]> | null {
   if (/^mcp__[\w-]+__[\w*-]+$/.test(entry)) return { tool: entry };
   if (/^[\w-]+$/.test(entry)) {
     // `mcp__server` has no second `__`, so it names a whole server.

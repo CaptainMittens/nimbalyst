@@ -12,6 +12,7 @@ import { PUSHING_MD } from './fixtures/pushingMd';
 /** The file name that every test passes in. */
 const FILE = 'rules/pushing.md';
 
+/** Checks that rule-like lines of a markdown file are found as candidates. */
 describe('lineCandidates', () => {
   /**
    * Checks that the shared sample file gives exactly its 2 rule lines.

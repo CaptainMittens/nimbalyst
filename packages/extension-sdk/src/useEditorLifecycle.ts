@@ -124,8 +124,14 @@ export interface UseEditorLifecycleOptions<T> {
    * getCurrentContent -> serialize -> saveContent flow.
    * Use for editors that require async content extraction (e.g., RevoGrid).
    * The hook still handles dirty state clearing after onSave resolves.
+   *
+   * Optional return value: the text that the handler saved. When it returns a string,
+   * the hook records that text as "the last text I saved", so a later outside change
+   * that restores an older text is not dropped as an echo of our own save. A handler
+   * that returns nothing (`void`) keeps the old behavior: the record stays at the text of
+   * the last load or outside change.
    */
-  onSave?: () => Promise<void>;
+  onSave?: () => Promise<void | string>;
 
   /**
    * Custom diff request handler. When provided, replaces the default
@@ -317,7 +323,11 @@ export function useEditorLifecycle<T = string>(
       try {
         if (opts.onSave) {
           // Custom save handler (e.g., async content extraction from RevoGrid)
-          await opts.onSave();
+          const savedText = await opts.onSave();
+          // A returned string is the text that was saved; remember it for echo detection.
+          if (typeof savedText === 'string') {
+            lastSavedContentRef.current = savedText;
+          }
         } else {
           if (!opts.getCurrentContent) return; // read-only
           const content = opts.getCurrentContent();

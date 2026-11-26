@@ -6,7 +6,7 @@
  * It has no screen code, so a test can call it with plain text.
  */
 import { isMap, isNode, isScalar, isSeq, LineCounter, parseDocument } from 'yaml';
-import type { Document, YAMLMap } from 'yaml';
+import type { Document, YAMLMap, YAMLSeq } from 'yaml';
 import { z } from 'zod';
 
 /** One problem found in a harness file, ready to show next to a line. */
@@ -323,7 +323,9 @@ function extraWarnings(data: unknown, doc: Document, lineCounter: LineCounter): 
  *
  * Broken YAML gives only YAML errors and skips the schema. An empty file, or a file
  * with only comments, gives `harness: null` and no issues. An unknown key is a
- * warning and the file stays usable.
+ * warning and the file stays usable. YAML that parses but cannot turn into data (an
+ * alias with no anchor, or more than 100 aliases) gives one error with `line: null`.
+ * This function never throws.
  *
  * Args:
  *     text::string
@@ -346,7 +348,15 @@ export function parseHarness(text: string): ParseResult {
   }
   if (doc.contents === null) return { doc, harness: null, errors: [], warnings: [] };
 
-  const data = doc.toJS();
+  let data: unknown;
+  try {
+    data = doc.toJS();
+  } catch (error) {
+    // `yaml` throws here for an alias with no anchor and for more than 100 aliases, even
+    // when `doc.errors` is empty. Give the message back as an error so no caller throws.
+    const message = error instanceof Error ? error.message : String(error);
+    return { doc, harness: null, errors: [{ message, line: null, path: [] }], warnings: [] };
+  }
   const warnings: Issue[] = [];
   let result = HarnessSchema.safeParse(data);
   if (!result.success) {
@@ -477,6 +487,8 @@ function mergeIntoMap(
       mergeIntoMap(doc, old, fresh, nested[key]);
     } else if (isNode(old) && JSON.stringify(old.toJS(doc)) === JSON.stringify(fresh)) {
       continue;
+    } else if (isSeq(old) && Array.isArray(fresh)) {
+      mergeIntoSeq(doc, old, fresh);
     } else {
       const node = doc.createNode(fresh);
       if (isScalar(old) && isScalar(node)) node.comment = old.comment;
@@ -486,6 +498,31 @@ function mergeIntoMap(
   for (const key of removable) {
     if (value[key] === undefined) map.delete(key);
   }
+}
+
+/**
+ * Writes a new list into an existing YAML list, so the comments in the list stay. An
+ * item with the same value stays as it is, with its comment. An item with a new value
+ * gets the new value, and the comment after the old item moves to it. Extra new items
+ * go at the end. Old items that the new list does not have go.
+ *
+ * Args:
+ *     doc::Document
+ *         The document that owns the list. It makes the new YAML nodes.
+ *     seq::YAMLSeq
+ *         The existing list. It changes in place.
+ *     fresh::unknown[]
+ *         The new items.
+ */
+function mergeIntoSeq(doc: Document, seq: YAMLSeq, fresh: unknown[]): void {
+  fresh.forEach((item, i) => {
+    const old = seq.items[i];
+    if (isNode(old) && JSON.stringify(old.toJS(doc)) === JSON.stringify(item)) return;
+    const node = doc.createNode(item);
+    if (isScalar(old) && isScalar(node)) node.comment = old.comment;
+    seq.items[i] = node;
+  });
+  seq.items.length = fresh.length;
 }
 
 /**

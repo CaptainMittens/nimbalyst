@@ -33,6 +33,7 @@ function renderPicker(readOnly: boolean) {
   return { onPick };
 }
 
+/** Checks the buttons of the template picker. */
 describe('TemplatePicker', () => {
   /**
    * A click on the Solo build button hands the full solo-build file text to `onPick`.

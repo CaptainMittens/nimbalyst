@@ -66,8 +66,9 @@ function withTemplate(current: string, templateText: string): string {
  * The file text is the only state that the editor owns. Each screen is worked out from
  * that text, so the canvas, the panel and the warnings never disagree with the file.
  * `readOnly` follows `host.readOnly` and `host.onReadOnlyChanged` and nothing else.
- * The editor also remembers the last text that it sent to the host, so the echo of its
- * own save never overwrites newer text, and a save never leaves newer text unsaved.
+ * The save function returns the text that it sent, and the lifecycle hook records that
+ * text. So the echo of the editor's own save never overwrites newer text, an outside
+ * change back to an older text is still shown, and a save never leaves newer text unsaved.
  * A template pick keeps any comments that the file already holds.
  *
  * Args:
@@ -90,43 +91,34 @@ export function HarnessEditor({ host }: EditorHostProps): JSX.Element {
   // The file text. The ref always holds the newest text, so a save never reads an old copy.
   const [text, setText] = useState('');
   const textRef = useRef('');
-  // The last text that the file holds on disk as far as the editor knows: the text of the
-  // newest load, outside change or save. The hook cannot know it for a custom save, so the
-  // editor keeps its own record. `null` means nothing loaded yet.
-  const diskTextRef = useRef<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState(GLOBAL_ID);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const { markDirty, isLoading, error: loadError } = useEditorLifecycle<string>(host, {
-    // A load, an outside change or the echo of our own save gives text. The echo has the
-    // text that we sent, so the editor ignores it: it is older than the text on screen
-    // when the user typed after the save. The hook clears the changed mark right after
-    // this call, so when the screen holds newer text the editor marks it again in the next
-    // microtask, which runs after that clear.
+    // A load or an outside change gives text. The hook drops the echo of our own save
+    // before this call, because `onSave` below returns the text that it sent. So the editor
+    // only sees text that differs from its last save, and it takes that text as is. The
+    // editor needs no record of the saved text of its own.
     applyContent: (raw) => {
-      if (raw === diskTextRef.current) {
-        queueMicrotask(() => {
-          if (textRef.current !== diskTextRef.current) markDirty();
-        });
-        return;
-      }
-      diskTextRef.current = raw;
       textRef.current = raw;
       setText(raw);
     },
     getCurrentContent: () => textRef.current,
     // The save is custom, so a failed `saveContent` shows in the editor. The hook keeps
     // the file dirty when this function throws. The loop saves again when the user typed
-    // while a save was open, so the hook never clears the mark over unsaved text.
+    // while a save was open, so the hook never clears the mark over unsaved text. The
+    // function returns the last text that it sent, so the hook records it as the saved
+    // text. Without that, an outside change back to the first text would look like an echo
+    // and the hook would drop it.
     onSave: async () => {
       try {
         let sent: string;
         do {
           sent = textRef.current;
-          diskTextRef.current = sent;
           await host.saveContent(sent);
         } while (textRef.current !== sent);
         setSaveError(null);
+        return sent;
       } catch (failure) {
         setSaveError(failure instanceof Error ? failure.message : String(failure));
         throw failure;
