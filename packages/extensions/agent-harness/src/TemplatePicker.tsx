@@ -5,6 +5,7 @@
  * full text of that template to the editor, which writes it into the file. When the
  * file is read only, every button is disabled and a click does nothing.
  */
+import { useId } from 'react';
 import type { JSX } from 'react';
 import { TEMPLATES } from './templates';
 
@@ -23,6 +24,9 @@ import { TEMPLATES } from './templates';
  */
 export function TemplatePicker(props: { readOnly: boolean; onPick: (text: string) => void }): JSX.Element {
   const { readOnly, onPick } = props;
+  // A prefix for the description ids, unique to this picker, so a screen reader reads
+  // the label as the button's name and the description as its extra detail.
+  const idPrefix = useId();
   return (
     <div
       className="harness-template-picker select-text"
@@ -37,6 +41,8 @@ export function TemplatePicker(props: { readOnly: boolean; onPick: (text: string
           type="button"
           className="harness-template-picker-button"
           disabled={readOnly}
+          aria-label={template.label}
+          aria-describedby={`${idPrefix}-${template.name}`}
           onClick={() => onPick(template.text)}
           style={{
             display: 'flex',
@@ -56,7 +62,7 @@ export function TemplatePicker(props: { readOnly: boolean; onPick: (text: string
           <span className="harness-template-picker-label" style={{ fontWeight: 600 }}>
             {template.label}
           </span>
-          <span className="harness-template-picker-description" style={{ color: 'var(--nim-text-muted)' }}>
+          <span id={`${idPrefix}-${template.name}`} className="harness-template-picker-description" style={{ color: 'var(--nim-text-muted)' }}>
             {template.description}
           </span>
         </button>
