@@ -5,13 +5,14 @@
  * The panel finds the harness files with `findHarnessFiles`, reads the chosen file
  * with `readHarnessFile` and parses it with `parseHarness`. It then asks the host
  * database for the newest sessions and for the messages of each Claude Code session,
- * and hands the rows to `checkPastCalls`. Nothing is enforced by this panel. It only
+ * one session at a time. It hands each session's rows to `checkPastCalls` before the
+ * next query and joins the small results with `mergeResults`. Nothing is enforced by this panel. It only
  * reports what the harness would have caught.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import type { PanelHost } from '@nimbalyst/extension-sdk';
-import { checkPastCalls } from '../dryRun/check';
+import { checkPastCalls, mergeResults } from '../dryRun/check';
 import type { DryRunResult } from '../dryRun/check';
 import type { Evaluation } from '../evaluate';
 import { MESSAGES_SQL, SESSIONS_SQL } from '../dryRun/sql';
@@ -197,6 +198,23 @@ export function DryRunPanel(props: { host: PanelHost }): JSX.Element {
   const [result, setResult] = useState<DryRunResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openSession, setOpenSession] = useState<string | null>(null);
+  // The number of the newest run. A pick of a file or a role starts a new number, so the
+  // answer of an older run that is still in flight is dropped.
+  const runId = useRef(0);
+
+  /**
+   * Drops the result on screen and any run still in flight. The file picker and the
+   * role picker call it, because the result belongs to the old choice. The Run button
+   * works again at once. The picker handlers call it, not the effect that reads the
+   * file: that effect also runs when the file list first loads, and a Run click that
+   * comes just before it would lose its result.
+   */
+  function discardResult(): void {
+    runId.current += 1;
+    setRunning(false);
+    setResult(null);
+    setOpenSession(null);
+  }
 
   // Find the harness files once, when the panel opens.
   useEffect(() => {
@@ -239,13 +257,17 @@ export function DryRunPanel(props: { host: PanelHost }): JSX.Element {
   }, [host, chosen]);
 
   /**
-   * Runs the dry run: reads the file, asks for the sessions and their messages, and
-   * checks the calls. Any failure goes into the error line.
+   * Runs the dry run: reads the file, asks for the sessions, then asks for the messages
+   * of one session at a time and checks them before the next query. Only one session's
+   * messages are in memory at once. The small results join into one. Any failure goes
+   * into the error line. When the user picks another file or role during the run, the
+   * answer is dropped.
    */
   async function run(): Promise<void> {
     if (!chosen || running) return;
     const n = sessionCount(count);
     setCount(String(n));
+    const mine = ++runId.current;
     setRunning(true);
     setError(null);
     setResult(null);
@@ -253,22 +275,25 @@ export function DryRunPanel(props: { host: PanelHost }): JSX.Element {
     try {
       const harness = await loadHarness(host, chosen);
       const sessions = await host.data.query<SessionRow>(SESSIONS_SQL, [host.workspacePath, n]);
-      const messages: MessageRow[] = [];
+      const options = {
+        role: role === '' ? undefined : role,
+        workspaceRoot: host.workspacePath,
+        messageLimit: MESSAGE_LIMIT,
+      };
+      const parts: DryRunResult[] = [];
       for (const session of sessions) {
-        if (session.provider !== 'claude-code') continue;
-        messages.push(...(await host.data.query<MessageRow>(MESSAGES_SQL, [session.id, MESSAGE_LIMIT])));
+        if (mine !== runId.current) return;
+        const messages =
+          session.provider === 'claude-code'
+            ? await host.data.query<MessageRow>(MESSAGES_SQL, [session.id, MESSAGE_LIMIT])
+            : [];
+        parts.push(checkPastCalls({ sessions: [session], messages }, harness, options));
       }
-      setResult(
-        checkPastCalls({ sessions, messages }, harness, {
-          role: role === '' ? undefined : role,
-          workspaceRoot: host.workspacePath,
-          messageLimit: MESSAGE_LIMIT,
-        }),
-      );
+      if (mine === runId.current) setResult(mergeResults(parts));
     } catch (e) {
-      setError(`The dry run failed: ${errorText(e)}`);
+      if (mine === runId.current) setError(`The dry run failed: ${errorText(e)}`);
     } finally {
-      setRunning(false);
+      if (mine === runId.current) setRunning(false);
     }
   }
 
@@ -316,7 +341,14 @@ export function DryRunPanel(props: { host: PanelHost }): JSX.Element {
           <div className="dry-run-controls" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
             <label>
               Harness file{' '}
-              <select aria-label="Harness file" value={picked} onChange={(e) => setPicked(Number(e.target.value))}>
+              <select
+                aria-label="Harness file"
+                value={picked}
+                onChange={(e) => {
+                  setPicked(Number(e.target.value));
+                  discardResult();
+                }}
+              >
                 {files.map((file, i) => (
                   <option key={`${file.folder}:${file.name}`} value={i}>
                     {file.folder}: {file.name}
@@ -338,7 +370,14 @@ export function DryRunPanel(props: { host: PanelHost }): JSX.Element {
             </label>
             <label>
               Role{' '}
-              <select aria-label="Role" value={role} onChange={(e) => setRole(e.target.value)}>
+              <select
+                aria-label="Role"
+                value={role}
+                onChange={(e) => {
+                  setRole(e.target.value);
+                  discardResult();
+                }}
+              >
                 <option value="">none</option>
                 {roles.map((name) => (
                   <option key={name} value={name}>

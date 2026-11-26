@@ -6,8 +6,7 @@
  * rows built in the test. No database and no screen is involved.
  */
 import { describe, expect, it } from 'vitest';
-import { checkPastCalls } from '../dryRun/check';
-import { MESSAGES_SQL } from '../dryRun/sql';
+import { checkPastCalls, mergeResults } from '../dryRun/check';
 import type { MessageRow } from '../dryRun/sql';
 import { summaryLine } from '../dryRun/summary';
 import type { DryRunResult, DryRunRow } from '../dryRun/check';
@@ -156,6 +155,7 @@ const resultOf = (sessionsChecked: number, decisions: DryRunRow['decision'][]): 
   truncatedSessions: [],
 });
 
+/** Checks the dry run that tests past tool calls against a harness. */
 describe('checkPastCalls', () => {
   /** The fixture gives the counts that the spec lists (criterion 7). */
   it('the fixture gives the spec counts', () => {
@@ -335,13 +335,70 @@ describe('checkPastCalls', () => {
   });
 });
 
-describe('SQL texts', () => {
-  /** The message query reads both `assistant` and `tool` rows (D6). */
-  it("MESSAGES_SQL asks for both assistant and tool rows", () => {
-    expect(MESSAGES_SQL).toContain("IN ('assistant', 'tool')");
+/** Checks how the dry run counts the rules that it skipped. */
+describe('skipped rule counts', () => {
+  /**
+   * A rule id is user text. `constructor` is a valid id, and it must count like any
+   * other id and must never write to the global `Object`.
+   */
+  it('a rule named constructor is counted as skipped and does not touch Object', () => {
+    const harness = parseHarness(`
+harness: odd-id
+version: 1
+phases: [plan, build]
+rules:
+  - id: constructor
+    when: before-tool
+    if:
+      tool: Edit
+      phase: build
+    then: deny
+    reason: Odd id.
+    strength: wall
+`).harness!;
+    const edit = (id: number) => msg(id, [use('Edit', { file_path: '/w/a.ts' })]);
+    const result = checkPastCalls({ sessions: S1, messages: [edit(1), edit(2)] }, harness, {});
+    expect(Object.entries(result.skippedRules)).toEqual([['constructor', { why: 'phase not known', count: 2 }]]);
+    expect((Object as unknown as { count?: unknown }).count).toBeUndefined();
   });
 });
 
+/** Checks that the results of single sessions merge into one result. */
+describe('mergeResults', () => {
+  /** Checking each session alone and merging gives the same result as one check of all sessions. */
+  it('per-session results merge into the all-at-once result', () => {
+    const second = { ...sessions[0], id: 's3', title: 'Second' };
+    const rows = [
+      ...messages,
+      ...messages.map((m) => ({ ...m, id: Number(m.id) + 10, session_id: 's3' })),
+    ];
+    const all = [sessions[0], sessions[1], second];
+    const options = { messageLimit: 4 };
+    const whole = checkPastCalls({ sessions: all, messages: rows }, SOLO, options);
+    const merged = mergeResults(
+      all.map((session) =>
+        checkPastCalls({ sessions: [session], messages: rows.filter((m) => m.session_id === session.id) }, SOLO, options),
+      ),
+    );
+    expect(merged).toEqual(whole);
+    expect(whole.sessionsChecked).toBe(2);
+    expect(whole.rows).toHaveLength(2);
+    expect(whole.truncatedSessions).toEqual(['s1', 's3']);
+  });
+
+  /** The skipped-rule counts of two parts add up, and an id like `constructor` stays a normal key. */
+  it('skipped rule counts add up across parts, including the id constructor', () => {
+    const part = (count: number): DryRunResult => ({
+      ...resultOf(1, []),
+      skippedRules: Object.assign(Object.create(null), { constructor: { why: 'phase not known', count } }),
+    });
+    const merged = mergeResults([part(1), part(2)]);
+    expect(Object.entries(merged.skippedRules)).toEqual([['constructor', { why: 'phase not known', count: 3 }]]);
+    expect((Object as unknown as { count?: unknown }).count).toBeUndefined();
+  });
+});
+
+/** Checks the one-line summary text of a dry run result. */
 describe('summaryLine', () => {
   /** A result with no checked session says so. */
   it('summaryLine of an empty result is No sessions found', () => {

@@ -11,7 +11,6 @@ import { exactImport } from '../import/exactImport';
 import { knownHookRule } from '../import/knownHooks';
 import { RuleSchema, parseHarness } from '../schema';
 import type { Harness } from '../schema';
-import { TEMPLATES } from '../templates';
 
 /**
  * Builds a settings object with one permission list.
@@ -99,6 +98,7 @@ function harnessOf(rules: object[]): Harness {
   return result.harness!;
 }
 
+/** Checks that entries of a Claude settings file become harness rules. */
 describe('exactImport', () => {
   /**
    * Checks a `Bash(prefix:*)` deny entry: every field of the rule (spec criterion 6).
@@ -199,6 +199,46 @@ describe('exactImport', () => {
     const { rules } = exactImport(settingsWith('deny', ['Read(./secrets/**)']));
     expect(condition(rules[0]).path).toBe('secrets/**');
     expect(condition(rules[0]).tool).toBe('Read');
+  });
+
+  /**
+   * Checks that a Read or Edit entry keeps the reach it has in Claude Code (finding I8).
+   * Claude Code reads these paths with gitignore rules, so a path with no slash, such as
+   * `*.pem` or `.env`, matches at any depth. An `Edit` rule covers every built-in tool
+   * that edits a file: Edit, Write, NotebookEdit and the legacy MultiEdit. The calls go
+   * through `evaluateToolCall`, so the test checks the decision, not the stored text.
+   *
+   * Args:
+   *     (none)
+   */
+  it('a slash-free Read or Edit path matches at any depth, and an Edit rule covers every edit tool', () => {
+    const { rules, unsupported } = exactImport(settingsWith('deny', ['Read(*.pem)', 'Edit(.env)']));
+    expect(unsupported).toEqual([]);
+    const harness = harnessOf(rules);
+    const decide = (call: ToolCallShape) => evaluateToolCall(harness, call, {}).decision;
+
+    expect(decide(fileCall('Read', 'certs/key.pem'))).toBe('deny');
+    expect(decide(fileCall('Read', 'key.pem'))).toBe('deny');
+    expect(decide(fileCall('Write', '.env'))).toBe('deny');
+    expect(decide(fileCall('Edit', 'app/.env'))).toBe('deny');
+    expect(decide({ tool: 'NotebookEdit', input: { notebook_path: 'nb/.env' } })).toBe('deny');
+    expect(decide(fileCall('MultiEdit', 'app/.env'))).toBe('deny');
+    // The rules stay narrow: another file name, or another tool, does not match.
+    expect(decide(fileCall('Read', 'certs/key.txt'))).toBe('none');
+    expect(decide(fileCall('Edit', 'app/.env.example'))).toBe('none');
+    expect(decide(fileCall('Read', 'app/.env'))).toBe('none');
+  });
+
+  /**
+   * Checks that a path with a slash keeps its text, so the depth rule for a slash-free
+   * path does not change `secrets/**` or `src/components/**`.
+   *
+   * Args:
+   *     (none)
+   */
+  it('a path with a slash is not changed', () => {
+    const { rules } = exactImport(settingsWith('deny', ['Read(./secrets/**)', 'Read(src/*.ts)']));
+    expect(rules.map((rule) => condition(rule).path)).toEqual(['secrets/**', 'src/*.ts']);
   });
 
   /**
@@ -408,6 +448,7 @@ describe('exactImport', () => {
 /** The two hook file names that have a ready rule. */
 const KNOWN_HOOK_NAMES = ['model-gate-git.py', 'pretool-plan-gate.sh'];
 
+/** Checks that the names of known hooks map to ready-made rules. */
 describe('knownHookRule', () => {
   /**
    * Checks that each known hook name maps to the rule with the expected id.
@@ -448,18 +489,45 @@ describe('knownHookRule', () => {
   });
 
   /**
-   * Checks that each stored rule equals the rule of the same id in the
-   * `lead-and-children` template, and passes the rule schema.
+   * Checks that each known hook gives the exact rule written out below (finding M6), and
+   * that the rule passes the rule schema. The expected rules are plain data in this test,
+   * not read from the `lead-and-children` template. `knownHookRule` reads the template
+   * too, so a comparison with the template could never fail. A wrong edit of the
+   * template text or of `knownHooks.ts` now fails here.
    *
    * Args:
    *     (none)
    */
-  it('each stored rule equals the same rule in the lead-and-children template', () => {
-    const template = TEMPLATES.find((t) => t.name === 'lead-and-children')!;
-    const templateRules = parseHarness(template.text).harness!.rules!;
+  it('each known hook gives the exact rule written out in this test', () => {
+    const gitOptions =
+      '(?:\\s+(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path)\\s+\\S+' +
+      '|\\s+-(?!(?:C|c|-git-dir|-work-tree|-namespace|-exec-path)(?:\\s|$))\\S*)*';
+    const expected: Record<string, unknown> = {
+      'model-gate-git.py': {
+        id: 'only-opus-git',
+        when: 'before-tool',
+        if: {
+          tool: 'Bash',
+          command: `^git${gitOptions}\\s+(?:commit|push|merge|rebase|tag|cherry-pick|revert|am)\\b`,
+          role_not: ['lead', 'ship'],
+        },
+        then: 'deny',
+        reason: 'Only the lead or ship role may commit, push or merge. Hand the git step to your lead.',
+        strength: 'wall',
+      },
+      'pretool-plan-gate.sh': {
+        id: 'plan-before-edit',
+        when: 'before-tool',
+        if: { tool: ['Edit', 'Write'], phase_before: 'build' },
+        then: 'deny',
+        reason: 'State the plan and get it approved before you edit.',
+        strength: 'wall',
+      },
+    };
+    expect(Object.keys(expected)).toEqual(KNOWN_HOOK_NAMES);
     for (const name of KNOWN_HOOK_NAMES) {
       const rule = knownHookRule(name)!;
-      expect(rule).toEqual(templateRules.find((r) => r.id === rule.id));
+      expect(rule).toEqual(expected[name]);
       expect(RuleSchema.safeParse(rule).success).toBe(true);
     }
   });

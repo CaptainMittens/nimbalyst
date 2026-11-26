@@ -115,11 +115,46 @@ function listKeysOf(initial: Rule | null): Set<ConditionKey> {
 }
 
 /**
+ * Splits input text at the commas that sit outside curly braces. A comma inside
+ * braces belongs to a brace glob such as `*.{ts,tsx}`, so it stays in its
+ * item. Braces may nest. A brace that never closes does not protect its commas:
+ * the text after the last outer comma splits at every comma, as it did before.
+ *
+ * Hand-written: `minimatch` `braceExpand` expands a glob and does not report where
+ * to split, and this walk is under 10 lines.
+ *
+ * Args:
+ *     text::string
+ *         The text of one condition input.
+ *
+ * Returns:
+ *     string[]
+ *         The pieces between the outer commas, not trimmed. One piece when no comma
+ *         sits outside braces.
+ */
+function splitOutsideBraces(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '{') depth++;
+    else if (text[i] === '}' && depth > 0) depth--;
+    else if (text[i] === ',' && depth === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  const tail = text.slice(start);
+  return parts.concat(depth > 0 ? tail.split(',') : [tail]);
+}
+
+/**
  * Turns the text of the condition inputs into the `if` map of a rule.
  *
  * `tool`, `path` and `phase` take one value, or a list when the text holds a comma
- * or when the rule stored that key as a list before the edit. `role` and `role_not`
- * always make a list. `command` and `phase_before` stay one string. An input with
+ * outside curly braces or when the rule stored that key as a list before the edit.
+ * A comma inside braces, as in `*.{ts,tsx}`, does not split the text. `role` and
+ * `role_not` always make a list. `command` and `phase_before` stay one string. An input with
  * only spaces counts as empty. An empty input leaves its key out.
  *
  * Args:
@@ -136,8 +171,8 @@ function buildCondition(text: ConditionText, listKeys: Set<ConditionKey>): Recor
   const out: Record<string, string | string[]> = {};
   for (const key of CONDITION_KEYS) {
     const raw = text[key];
-    const words = raw
-      .split(',')
+    const pieces = splitOutsideBraces(raw);
+    const words = pieces
       .map((word) => word.trim())
       .filter((word) => word !== '');
     if (key === 'command') {
@@ -145,7 +180,7 @@ function buildCondition(text: ConditionText, listKeys: Set<ConditionKey>): Recor
     } else if (key === 'phase_before') {
       if (raw.trim() !== '') out.phase_before = raw.trim();
     } else if (words.length > 0) {
-      const asList = key === 'role' || key === 'role_not' || raw.includes(',') || listKeys.has(key);
+      const asList = key === 'role' || key === 'role_not' || pieces.length > 1 || listKeys.has(key);
       out[key] = asList ? words : words[0];
     }
   }

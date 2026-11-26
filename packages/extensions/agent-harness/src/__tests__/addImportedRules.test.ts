@@ -53,6 +53,7 @@ function addAndReadBack(text: string, input: { rules: Rule[]; candidates: Candid
   return parseHarness(serializeHarness(next)).harness?.rules ?? [];
 }
 
+/** Checks how imported rule candidates are added to a harness file. */
 describe('addImportedRules', () => {
   /** Checks that a candidate becomes a placeholder rule at log strength. */
   it('one candidate becomes one log-strength rule', () => {

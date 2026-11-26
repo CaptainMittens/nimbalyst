@@ -44,7 +44,7 @@ const CandidateSchema = z.object({
   keyword: z.string(),
 }) satisfies z.ZodType<Candidate>;
 
-/** The arguments of `add_imported_rules`: the file text, the exact rules and the ticked candidates. */
+/** The arguments of `add_imported_rules`: the file text, the exact rules (no tick needed) and the ticked candidates. */
 const AddArgs = z.object({
   harnessText: z.string(),
   rules: z.array(RuleSchema).optional(),
@@ -59,8 +59,8 @@ const ORDER_OF_USE = [
   'Order of use:',
   '1. Read the user files with your own file tools.',
   '2. Call import_candidates with the path and text of each file.',
-  '3. Show the rules and the candidates to the user as checkboxes (in Nimbalyst, PromptForUserInput with multiSelect).',
-  '4. Call add_imported_rules with only the items the user ticked.',
+  '3. Show the candidates to the user as checkboxes (in Nimbalyst, PromptForUserInput with multiSelect). The exact rules need no tick: add them all and tell the user which ones you add.',
+  '4. Call add_imported_rules with all the exact rules and only the candidates the user ticked.',
   '5. Write the new text to the .harness file with your own file tools.',
   '6. Call validate on the saved text.',
   'Rule: never add a candidate the user did not tick. No tool writes a file.',
@@ -314,11 +314,11 @@ ${ORDER_OF_USE}`,
     access: { kind: 'filesystem' },
     description: `Add the rules the user picked to the text of a .harness file. It returns the new text and does not write a file. Comments and key order stay.
 
-Pass the exact rules and the candidates from import_candidates. A candidate becomes a placeholder rule with an empty condition at strength log, so it never blocks anything until the user adds a condition. Pass only what the user ticked: never add a candidate the user did not tick.
+Pass all the exact rules from import_candidates (from settings.json and from known hooks). They need no tick: each one is added as it is and keeps its own strength. Pass the candidates from import_candidates too, but only those the user ticked: never add a candidate the user did not tick. A candidate becomes a placeholder rule with an empty condition at strength log, so it never blocks anything until the user adds a condition.
 
 If harnessText does not parse, the result is success false with the parse errors, and no new text.
 
-The tool parses the new text too. If the new text has errors, the result is success false with the errors and the warnings, and no new text. A common cause: a rule names a role (for example lead or ship from the model-gate-git.py hook) that the file does not have. Add the missing roles to the file, or leave that rule out (ask the user to untick it), and call again.
+The tool parses the new text too. If the new text has errors, the result is success false with the errors and the warnings, and no new text. A common cause: a rule names a role (for example lead or ship from the model-gate-git.py hook) that the file does not have. Add the missing roles to the file, or leave that exact rule out and tell the user why, and call again.
 
 ${ORDER_OF_USE}`,
     inputSchema: {
@@ -327,12 +327,12 @@ ${ORDER_OF_USE}`,
         harnessText: { type: 'string', description: 'The full text of the .harness file to add to.' },
         rules: {
           type: 'array',
-          description: 'Exact rules from import_candidates that the user ticked.',
+          description: 'All the exact rules from import_candidates that you add. They need no tick from the user.',
           items: { type: 'object', description: 'One rule, exactly as import_candidates gave it.' },
         },
         candidates: {
           type: 'array',
-          description: 'Candidates from import_candidates that the user ticked.',
+          description: 'Only the candidates from import_candidates that the user ticked. Leave out every candidate the user did not tick.',
           items: {
             type: 'object',
             description: 'One candidate, exactly as import_candidates gave it.',
@@ -350,12 +350,13 @@ ${ORDER_OF_USE}`,
       required: ['harnessText'],
     },
     /**
-     * Adds the ticked rules and candidates to the text of a harness file.
+     * Adds the exact rules and the ticked candidates to the text of a harness file.
      *
      * Args:
      *     params::Record<string, unknown>
      *         The arguments of the call. `harnessText` is the full file text. `rules`
-     *         and `candidates` hold the items the user ticked, and each may be left out.
+     *         holds the exact rules (no tick needed). `candidates` holds the candidates
+     *         the user ticked. Each may be left out.
      *
      * Returns:
      *     Promise<ToolResult>

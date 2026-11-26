@@ -62,6 +62,7 @@ function withRules(...lines: string[][]): string {
   return ['harness: demo', 'version: 1', 'rules:', ...lines.flat(), ''].join('\n');
 }
 
+/** Checks reading harness text and writing it back out. */
 describe('parseHarness and serializeHarness', () => {
   /** Checks that parse then save gives back the same text, comment included. */
   it('a 6-line harness with a comment round-trips to identical text', () => {
@@ -116,6 +117,7 @@ describe('parseHarness and serializeHarness', () => {
   });
 });
 
+/** Checks the mistakes that make a harness file invalid. */
 describe('parseHarness checks', () => {
   /** Checks that a gate may only name phases the file lists. */
   it('a gate to an unknown phase gives 1 error', () => {
@@ -217,8 +219,25 @@ describe('parseHarness checks', () => {
     expect(result.errors[0].path).toEqual(['version']);
     expect(result.errors[0].line).toBe(1);
   });
+
+  /** Checks that a YAML alias with no anchor gives an error and does not throw (review finding I2). */
+  it('harness: *x gives exactly 1 error with line null and does not throw', () => {
+    const result = parseHarness('harness: *x\n');
+    expect(result.errors.length).toBe(1);
+    expect(result.errors[0].message).toContain('Unresolved alias');
+    expect(result.errors[0].line).toBeNull();
+    expect(result.harness).toBeNull();
+  });
+
+  /** Checks the same for an alias in the middle of the file. */
+  it('roles: *shared gives exactly 1 error and does not throw', () => {
+    const result = parseHarness(['harness: demo', 'version: 1', 'roles: *shared', ''].join('\n'));
+    expect(result.errors.length).toBe(1);
+    expect(result.harness).toBeNull();
+  });
 });
 
+/** Checks that one rule can be checked alone. */
 describe('RuleSchema', () => {
   /** Checks that one rule can be checked alone, with the rule-level checks. */
   it('accepts a valid rule and rejects allow with strength log', () => {
@@ -227,6 +246,7 @@ describe('RuleSchema', () => {
   });
 });
 
+/** Checks the helpers that edit a harness document and keep its comments. */
 describe('edit helpers', () => {
   /** Checks that adding a rule keeps the comment line. */
   it('addRule keeps the comment line', () => {
@@ -311,6 +331,47 @@ describe('edit helpers', () => {
     expect(text).toContain('tool: Edit');
     expect(text).not.toContain('command:');
     expect(text).toContain('# the tool');
+  });
+
+  /** A rule whose `if.path` list holds a comment on the key and a comment on its first item (review finding M5). */
+  const PATH_LIST = [
+    'harness: demo', 'version: 1', 'rules:', '  - id: r1', '    when: before-tool', '    if:',
+    '      tool: Edit', '      path:   # which files', '        - a/**   # first glob', '        - b/**',
+    '    then: deny', '    reason: no', '    strength: wall', '',
+  ].join('\n');
+
+  /** Checks that changing one list item keeps the comment on the key and on the items that stay. */
+  it('setRule keeps the comments of a list when one item changes', () => {
+    const { doc } = parseHarness(PATH_LIST);
+    const text = serializeHarness(
+      setRule(doc, 'r1', { ...RULE, id: 'r1', if: { tool: 'Edit', path: ['a/**', 'c/**'] } }),
+    );
+    expect(text).toContain('# which files');
+    expect(text).toContain('# first glob');
+    expect(text).toContain('c/**');
+    expect(text).not.toContain('b/**');
+    expect(parseHarness(text).errors).toEqual([]);
+  });
+
+  /** Checks that a comment at the end of an unchanged list line stays when a later item is added or removed. */
+  it('setRule keeps the end-of-line comment of an unchanged list item when items are added or removed', () => {
+    const { doc } = parseHarness(PATH_LIST);
+    const added = serializeHarness(
+      setRule(doc, 'r1', { ...RULE, id: 'r1', if: { tool: 'Edit', path: ['a/**', 'b/**', 'd/**'] } }),
+    );
+    expect(added).toContain('a/** # first glob');
+    expect(added).toContain('d/**');
+    const removed = serializeHarness(setRule(doc, 'r1', { ...RULE, id: 'r1', if: { tool: 'Edit', path: ['a/**'] } }));
+    expect(removed).toContain('a/** # first glob');
+    expect(removed).not.toContain('b/**');
+  });
+
+  /** Checks that an old list that changes to a single text, or the reverse, still saves the new value. */
+  it('setRule still saves a list that becomes a single text', () => {
+    const { doc } = parseHarness(PATH_LIST);
+    const text = serializeHarness(setRule(doc, 'r1', { ...RULE, id: 'r1', if: { tool: 'Edit', path: 'z/**' } }));
+    expect(text).toContain('z/**');
+    expect(text).not.toContain('a/**');
   });
 
   /** Checks that an id that is not in the file changes nothing. */

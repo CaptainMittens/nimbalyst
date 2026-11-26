@@ -150,6 +150,7 @@ function ruleOf(file: ReturnType<typeof parseHarness>, id: string): Rule {
   return rule!;
 }
 
+/** Checks the rule panel: the cards and the edits for one box of the canvas. */
 describe('RulePanel', () => {
   /** The box for the build phase holds the plan-before-edit card and no card for a global rule. */
   it('node phase:build lists a card for plan-before-edit', () => {
@@ -347,6 +348,55 @@ describe('RulePanel', () => {
     fill('command', '   ');
     fireEvent.click(screen.getByRole('button', { name: /save/i }));
     expect(ruleOf(savedFile(onChange), 'my-rule').if).toEqual({});
+  });
+
+  /** A brace glob holds a comma inside its braces. An edit of the reason alone must leave `path` as it was. */
+  it('editing only the reason of a rule with a brace glob path keeps the path whole', () => {
+    const index = HARNESS.rules!.findIndex((r) => r.id === 'plan-before-edit');
+    const file = changedFile((doc) => doc.setIn(['rules', index, 'if', 'path'], 'src/**/*.{ts,tsx}'));
+    const { onChange, container } = renderPanel('phase:build', file);
+    fireEvent.click(within(cardOf(container, 'plan-before-edit')).getByRole('button', { name: /^Edit / }));
+    fill('Reason', 'Plan first.');
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    const saved = ruleOf(savedFile(onChange), 'plan-before-edit');
+    expect(saved.reason).toBe('Plan first.');
+    expect(saved.if).toEqual({ tool: ['Edit', 'Write'], path: 'src/**/*.{ts,tsx}', phase_before: 'build' });
+  });
+
+  /** A path stored as a one item list with a brace glob shows as one item and saves back as one item. */
+  it('editing a rule whose path is a one item list with a brace glob keeps that one item', () => {
+    const index = HARNESS.rules!.findIndex((r) => r.id === 'plan-before-edit');
+    const file = changedFile((doc) => doc.setIn(['rules', index, 'if', 'path'], doc.createNode(['src/**/*.{ts,tsx}'])));
+    const { onChange, container } = renderPanel('phase:build', file);
+    fireEvent.click(within(cardOf(container, 'plan-before-edit')).getByRole('button', { name: /^Edit / }));
+    expect((screen.getByLabelText('path') as HTMLInputElement).value).toBe('src/**/*.{ts,tsx}');
+    fill('Reason', 'Plan first.');
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(ruleOf(savedFile(onChange), 'plan-before-edit').if.path).toEqual(['src/**/*.{ts,tsx}']);
+  });
+
+  /** A comma outside braces still splits, and a comma inside braces, nested or not, does not. */
+  it('typing a brace glob and a second item in a new rule gives two items', () => {
+    const { onChange } = renderPanel('global-rules');
+    openAddForm({ id: 'my-rule' });
+    fill('path', 'src/**/*.{ts,tsx}, docs/**');
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(ruleOf(savedFile(onChange), 'my-rule').if).toEqual({ path: ['src/**/*.{ts,tsx}', 'docs/**'] });
+  });
+
+  /** A nested brace glob stays whole, and a brace that never closes splits as before. */
+  it('a nested brace glob stays whole and an unclosed brace splits at its comma', () => {
+    const nested = renderPanel('global-rules');
+    openAddForm({ id: 'nested-rule' });
+    fill('path', 'a/{b,{c,d}}/*, e/**');
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(ruleOf(savedFile(nested.onChange), 'nested-rule').if).toEqual({ path: ['a/{b,{c,d}}/*', 'e/**'] });
+    cleanup();
+    const open = renderPanel('global-rules');
+    openAddForm({ id: 'open-rule' });
+    fill('path', 'a/{b,c');
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(ruleOf(savedFile(open.onChange), 'open-rule').if).toEqual({ path: ['a/{b', 'c'] });
   });
 
   /** A field that was a list in the file stays a list after an edit, even with one value. */

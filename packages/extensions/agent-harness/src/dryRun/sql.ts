@@ -19,8 +19,12 @@ LIMIT $2`;
 /**
  * Lists the assistant and tool messages of one session, oldest first.
  * `$1` is the session id. `$2` is the message limit (5000).
- * A message with text beside a `tool_use` block is stored as `assistant`, so the query
- * has to ask for both kinds.
+ * A message with text beside a `tool_use` block is stored as `assistant`. A message
+ * that holds only `tool_use` blocks and no text is stored as `tool`
+ * (`searchableTextExtractor.ts`, the `sawTool` branch of `extractClaudeCodeOutput`), so
+ * the query has to ask for both kinds. The `tool` kind also holds the bulky tool
+ * results, but the kind alone cannot tell them apart from the calls. The panel keeps
+ * memory low by checking one session at a time, not by leaving `tool` out.
  */
 export const MESSAGES_SQL = `SELECT id, session_id, created_at, content, hidden
 FROM ai_agent_messages

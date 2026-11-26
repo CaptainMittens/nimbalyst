@@ -63,6 +63,7 @@ async function importFrom(files: { path: string; text: string }[]) {
   return result.data as { rules: Rule[]; unsupported: string[]; candidates: Candidate[] };
 }
 
+/** Checks the AI tools that the extension gives to the host. */
 describe('agent harness AI tools', () => {
   /** Checks that a file with a broken list gives a failed result with one error. */
   it('validate on phases: [a gives success false and 1 error', async () => {

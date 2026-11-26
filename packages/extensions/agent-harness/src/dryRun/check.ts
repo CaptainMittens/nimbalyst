@@ -51,7 +51,10 @@ export interface DryRunResult {
   rows: DryRunRow[];
   /** How many sessions were left out for each provider that is not `claude-code`. */
   skippedByProvider: Record<string, number>;
-  /** The rules that could not be judged, by rule id, with the reason and the number of calls. */
+  /**
+   * The rules that could not be judged, by rule id, with the reason and the number of calls.
+   * The object has no prototype, so a rule id such as `constructor` is an ordinary key.
+   */
   skippedRules: Record<string, { why: string; count: number }>;
   /** How many messages did not hold valid JSON. */
   unreadableRows: number;
@@ -162,6 +165,18 @@ function toIso(value: string | Date): string {
 }
 
 /**
+ * Makes an empty skipped-rule table. The table has no prototype, so a rule id such as
+ * `constructor` or `toString` is an ordinary key and never reaches a built-in value.
+ *
+ * Returns:
+ *     DryRunResult['skippedRules']
+ *         An empty table.
+ */
+function emptySkippedRules(): DryRunResult['skippedRules'] {
+  return Object.create(null) as DryRunResult['skippedRules'];
+}
+
+/**
  * Adds the rules a call could not judge to the skipped-rule counts.
  *
  * Args:
@@ -176,6 +191,49 @@ function countSkipped(skippedRules: DryRunResult['skippedRules'], skipped: Evalu
     if (known) known.count += 1;
     else skippedRules[ruleId] = { why, count: 1 };
   }
+}
+
+/**
+ * Joins the results of several checks into one, as if one check had read all the
+ * sessions. The panel checks one session at a time, so only one session's messages sit
+ * in memory, and then joins the small results with this function.
+ *
+ * Args:
+ *     parts::DryRunResult[]
+ *         The results to join, in session order.
+ *
+ * Returns:
+ *     DryRunResult
+ *         The counts and the unreadable messages add up. The rule hits and the cut
+ *         session ids keep the order of the parts. A skipped rule keeps the reason of the
+ *         first part that has it, and the call counts add up.
+ */
+export function mergeResults(parts: DryRunResult[]): DryRunResult {
+  const merged: DryRunResult = {
+    sessionsChecked: 0,
+    callsChecked: 0,
+    rows: [],
+    skippedByProvider: {},
+    skippedRules: emptySkippedRules(),
+    unreadableRows: 0,
+    truncatedSessions: [],
+  };
+  for (const part of parts) {
+    merged.sessionsChecked += part.sessionsChecked;
+    merged.callsChecked += part.callsChecked;
+    merged.rows.push(...part.rows);
+    for (const [provider, count] of Object.entries(part.skippedByProvider)) {
+      merged.skippedByProvider[provider] = (merged.skippedByProvider[provider] ?? 0) + count;
+    }
+    for (const [ruleId, { why, count }] of Object.entries(part.skippedRules)) {
+      const known = merged.skippedRules[ruleId];
+      if (known) known.count += count;
+      else merged.skippedRules[ruleId] = { why, count };
+    }
+    merged.unreadableRows += part.unreadableRows;
+    merged.truncatedSessions.push(...part.truncatedSessions);
+  }
+  return merged;
 }
 
 /**
@@ -206,7 +264,7 @@ export function checkPastCalls(
     callsChecked: 0,
     rows: [],
     skippedByProvider: {},
-    skippedRules: {},
+    skippedRules: emptySkippedRules(),
     unreadableRows: 0,
     truncatedSessions: [],
   };
