@@ -130,6 +130,21 @@ describe('deriveToolFailures: "No such tool available"', () => {
     expect(result.brokenToolKeys).toEqual([]);
     expect(result.habitCounts).toEqual([{ key: 'Monitor:no-such-tool', hits: 10, distinctDays: 1 }]);
   });
+
+  it('does not let missing-tool failures push a tool over the rate rule (5 missing + 4 exit-code of 10 calls)', () => {
+    // Without the missing-tool exclusion the tool would fail 9 of 10 calls and be called broken.
+    const rows = [
+      ...Array.from({ length: 5 }, (_, i) => claudeCall(`a${i}`, 'Monitor', noSuchTool('Monitor'))).flat(),
+      ...Array.from({ length: 4 }, (_, i) => claudeCall(`b${i}`, 'Monitor', 'Exit code 1\nx')).flat(),
+      ...claudeCall('c0', 'Monitor', 'ok', false),
+    ];
+    const result = deriveToolFailures(rows);
+    expect(result.brokenToolKeys).toEqual([]);
+    expect(result.habitCounts).toEqual([
+      { key: 'Monitor:no-such-tool', hits: 5, distinctDays: 1 },
+      { key: 'Monitor:exit-code', hits: 4, distinctDays: 1 },
+    ]);
+  });
 });
 
 /** One MCP call whose result `content` is an array of items, as MCP tools store it. */
@@ -639,6 +654,70 @@ describe('evaluateHabitKeys', () => {
       ['Bash:exit-code', 10],
       ['Bash:denied', 0],
     ]);
+  });
+
+  describe('the no-such-tool class (a missing tool fails every call, so the rate cannot move)', () => {
+    const GHOST = [{ habitKey: 'Monitor:no-such-tool', activatedAt: '2026-11-20T12:00:00.000Z' }];
+    const missing = (name: string) => `<tool_use_error>Error: No such tool available: ${name}</tool_use_error>`;
+
+    /** One active day: `failures` calls of the missing tool, plus one good Bash call. */
+    function ghostDay(day: string, failures: number) {
+      const ghosts = Array.from({ length: failures }, (_, i) => {
+        seq += 1;
+        return claudeCall(`g${seq}-${i}`, 'Monitor', missing('Monitor'), true, {
+          created_at: `${day}T11:00:00.000Z`,
+          session_id: `sess-${day}`,
+          session_created_at: `${day}T00:00:00.000Z`,
+        });
+      }).flat();
+      return [...bashDay(day, 1, 0), ...ghosts];
+    }
+
+    const before = ['2026-11-10', '2026-11-11', '2026-11-12'].flatMap((d) => ghostDay(d, 2));
+
+    it('says effective when the failures per active day fall to under half, though every call still fails', () => {
+      const after = ['2026-11-25', '2026-11-26', '2026-11-27'].flatMap((d) => ghostDay(d, 0));
+      expect(evaluateHabitKeys([...before, ...after], GHOST)[0]).toMatchObject({
+        before: { calls: 6, failures: 6, activeDays: 3 },
+        after: { calls: 0, failures: 0, activeDays: 3 },
+        verdict: 'effective',
+      });
+    });
+
+    it('says ineffective when the failures per active day stay the same', () => {
+      const after = ['2026-11-25', '2026-11-26', '2026-11-27'].flatMap((d) => ghostDay(d, 2));
+      expect(evaluateHabitKeys([...before, ...after], GHOST)[0]).toMatchObject({
+        after: { failures: 6, activeDays: 3 },
+        verdict: 'ineffective',
+      });
+    });
+
+    it('says inconclusive between the two cut-offs (4 vs 6 failures over 3 active days)', () => {
+      const after = [...ghostDay('2026-11-25', 1), ...ghostDay('2026-11-26', 1), ...ghostDay('2026-11-27', 2)];
+      expect(evaluateHabitKeys([...before, ...after], GHOST)[0].verdict).toBe('inconclusive');
+    });
+
+    it('says inconclusive when a window has under 3 active days, so a quiet week is not a cure', () => {
+      const quiet = ghostDay('2026-11-25', 0);
+      expect(evaluateHabitKeys([...before, ...quiet], GHOST)[0].verdict).toBe('inconclusive');
+    });
+
+    it('says inconclusive when the before window has under 5 failures', () => {
+      const few = ['2026-11-10', '2026-11-11', '2026-11-12'].flatMap((d) => ghostDay(d, 1)).concat(ghostDay('2026-11-13', 1));
+      const after = ['2026-11-25', '2026-11-26', '2026-11-27'].flatMap((d) => ghostDay(d, 0));
+      expect(evaluateHabitKeys([...few, ...after], GHOST)[0].verdict).toBe('inconclusive');
+    });
+
+    it('counts a day as active when any tool ran, and ignores days of sessions older than the lesson', () => {
+      const oldSession = bashDay('2026-11-28', 1, 0, { session_created_at: '2026-11-19T08:00:00.000Z' });
+      const after = ['2026-11-25', '2026-11-26'].flatMap((d) => ghostDay(d, 0));
+      expect(evaluateHabitKeys([...before, ...after, ...oldSession], GHOST)[0].after.activeDays).toBe(2);
+    });
+
+    it('leaves activeDays off the counts of a class that still judges by rate', () => {
+      const rows = [...bashDay('2026-11-10', 20, 10), ...bashDay('2026-11-25', 20, 5)];
+      expect(evaluateHabitKeys(rows, ACTIVE)[0].before).not.toHaveProperty('activeDays');
+    });
   });
 
   it('gives inconclusive with zero counts for an activatedAt that is not a time, and never throws', () => {
