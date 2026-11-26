@@ -6,7 +6,7 @@
  * It has no screen code, so a test can call it with plain text.
  */
 import { isMap, isNode, isScalar, isSeq, LineCounter, parseDocument } from 'yaml';
-import type { Document } from 'yaml';
+import type { Document, YAMLMap } from 'yaml';
 import { z } from 'zod';
 
 /** One problem found in a harness file, ready to show next to a line. */
@@ -438,10 +438,79 @@ export function indexOfRule(doc: Document, id: string): number {
   return isSeq(rules) ? rules.items.findIndex((item) => isMap(item) && item.get('id') === id) : -1;
 }
 
+/** The keys of a rule that the `Rule` type knows. `setRule` may remove these, and no other key. */
+const RULE_KEYS = ['id', 'when', 'if', 'then', 'reason', 'strength', 'locked', 'source'];
+
+/** The keys of a `before-tool` condition. `setRule` may remove these from `if`, and no other key. */
+const CONDITION_KEYS: string[] = Object.keys(BeforeToolCondition.shape);
+
 /**
- * Replaces the rule with the given id and keeps its place in the list. The comments
- * on the old rule move to the new one. A file with no such rule comes back unchanged.
- * The input document does not change.
+ * Writes the fields of a new value into an existing YAML map, so the comments and the
+ * keys that the new value does not mention stay. A field with the same value stays as
+ * it is. A field with a new value gets the new value, and the comment after the old
+ * value moves to it. A new field goes at the end. A key in `removable` goes when the
+ * new value leaves it out. A map inside a map gets the same treatment.
+ *
+ * Args:
+ *     doc::Document
+ *         The document that owns the map. It makes the new YAML nodes.
+ *     map::YAMLMap
+ *         The existing map. It changes in place.
+ *     value::Record<string, unknown>
+ *         The new fields.
+ *     removable::string[]
+ *         The keys that the map may lose when `value` leaves them out.
+ *     nested::Record<string, string[]>
+ *         For a key that holds a map, the keys that map may lose.
+ */
+function mergeIntoMap(
+  doc: Document,
+  map: YAMLMap,
+  value: Record<string, unknown>,
+  removable: string[],
+  nested: Record<string, string[]> = {},
+): void {
+  for (const [key, fresh] of Object.entries(value)) {
+    if (fresh === undefined) continue;
+    const old = map.get(key, true);
+    if (isMap(old) && isPlainObject(fresh) && key in nested) {
+      mergeIntoMap(doc, old, fresh, nested[key]);
+    } else if (isNode(old) && JSON.stringify(old.toJS(doc)) === JSON.stringify(fresh)) {
+      continue;
+    } else {
+      const node = doc.createNode(fresh);
+      if (isScalar(old) && isScalar(node)) node.comment = old.comment;
+      map.set(key, node);
+    }
+  }
+  for (const key of removable) {
+    if (value[key] === undefined) map.delete(key);
+  }
+}
+
+/**
+ * Tells a plain object from a list, a text or nothing.
+ *
+ * Args:
+ *     value::unknown
+ *         Any value.
+ *
+ * Returns:
+ *     value is Record<string, unknown>
+ *         True when the value is a plain object.
+ */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Replaces the rule with the given id and keeps its place in the list. The old rule
+ * changes in place, so a comment inside it and a key that the form does not know (such
+ * as `note: keep this`) stay. A field with the same value stays as it is. A known rule
+ * field goes only when the new rule leaves it out. A key in `if` that no form knows
+ * stays too. When the old rule is not a map, the new rule takes its place and the
+ * comments before and after it move over. A file with no such rule comes back
+ * unchanged. The input document does not change.
  *
  * Args:
  *     doc::Document
@@ -462,6 +531,11 @@ export function setRule(doc: Document, id: string, rule: Rule): Document {
   const rules = next.get('rules', true);
   if (!isSeq(rules)) return next;
   const old = rules.items[index];
+  if (isMap(old)) {
+    // A rule with `when` other than `before-tool` keeps every key of its `if`.
+    mergeIntoMap(next, old, rule, RULE_KEYS, { if: rule.when === 'before-tool' ? CONDITION_KEYS : [] });
+    return next;
+  }
   const replacement = next.createNode(rule);
   if (isNode(old)) {
     replacement.commentBefore = old.commentBefore;

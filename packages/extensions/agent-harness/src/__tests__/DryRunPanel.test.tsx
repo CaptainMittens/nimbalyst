@@ -437,7 +437,7 @@ describe('DryRunPanel', () => {
     });
     const container = await renderAndRun(host);
     await waitFor(() =>
-      expect(notesText(container)).toContain('1 session had more than 5000 tool messages; only the first 5000 were checked'),
+      expect(notesText(container)).toContain('1 session reached the 5000-message limit; later messages were not checked'),
     );
   });
 

@@ -39,6 +39,14 @@ const ONE_RULE = [
   '    if: { tool: Bash }', '    then: deny', '    reason: no', '    strength: wall', '',
 ].join('\n');
 
+/** One rule with a comment above `reason`, a `note` key and a `colour` key inside `if` that no form knows. */
+const RICH_RULE = [
+  '# keep me', 'harness: demo', 'version: 1', 'rules:', '  - id: r1', '    when: before-tool',
+  '    if:', '      # the tool', '      tool: Bash', '      command: rm', '      colour: red',
+  '    then: deny', '    # why this rule exists', '    reason: no', '    strength: wall',
+  '    locked: true', '    note: keep this', '',
+].join('\n');
+
 /**
  * Builds a harness text that holds one rule line block after a small header.
  *
@@ -273,6 +281,36 @@ describe('edit helpers', () => {
     expect(rules?.map((r) => r.id)).toEqual(['r1', 'new-rule']);
     expect(rules?.[0].reason).toBe('changed');
     expect(serializeHarness(two)).not.toContain('changed');
+  });
+
+  /** Checks that an edit keeps the comment inside the rule and the key that the form does not know. */
+  it('setRule keeps a comment inside the rule and an unknown key, and shows the new reason', () => {
+    const { doc } = parseHarness(RICH_RULE);
+    const text = serializeHarness(setRule(doc, 'r1', { ...RULE, id: 'r1', reason: 'changed', locked: true }));
+    expect(text).toContain('# why this rule exists');
+    expect(text).toContain('note: keep this');
+    expect(text).toContain('reason: changed');
+    expect(text).not.toContain('reason: no');
+    expect(text).toContain('# keep me');
+    expect(serializeHarness(doc)).toBe(RICH_RULE);
+  });
+
+  /** Checks that a key the new rule leaves out is removed when the Rule type knows it. */
+  it('setRule removes a known field that the new rule leaves out', () => {
+    const { doc } = parseHarness(RICH_RULE);
+    const text = serializeHarness(setRule(doc, 'r1', { ...RULE, id: 'r1' }));
+    expect(text).not.toContain('locked');
+    expect(text).toContain('note: keep this');
+  });
+
+  /** Checks that a condition key the form does not know stays, and a known one that the form empties goes. */
+  it('setRule keeps an unknown key inside if and drops a known condition key that the form left out', () => {
+    const { doc } = parseHarness(RICH_RULE);
+    const text = serializeHarness(setRule(doc, 'r1', { ...RULE, id: 'r1', if: { tool: 'Edit' } }));
+    expect(text).toContain('colour: red');
+    expect(text).toContain('tool: Edit');
+    expect(text).not.toContain('command:');
+    expect(text).toContain('# the tool');
   });
 
   /** Checks that an id that is not in the file changes nothing. */

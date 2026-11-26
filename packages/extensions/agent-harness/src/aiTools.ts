@@ -134,8 +134,8 @@ function guarded(
 }
 
 /**
- * Reads the user files and sorts what they hold. A path that ends in `settings.json`
- * goes to `exactImport`. A hook name with a ready rule gives that rule. A `.md` path
+ * Reads the user files and sorts what they hold. A file named `settings.json` or
+ * `settings.local.json` (the name after the last slash) goes to `exactImport`. A hook name with a ready rule gives that rule. A `.md` path
  * (any letter case) goes to `lineCandidates`. Any other file goes to `unsupported`
  * with a reason. The lists grow with plain loops, because a spread into `push` fails
  * on a very large file.
@@ -159,7 +159,7 @@ function sortFiles(files: { path: string; text: string }[]): {
   const candidates: Candidate[] = [];
   for (const { path, text } of files) {
     const name = basename(path);
-    if (path.endsWith('settings.json')) {
+    if (name === 'settings.json' || name === 'settings.local.json') {
       try {
         const result = exactImport(JSON.parse(text));
         for (const rule of result.rules) rules.push(rule);
@@ -260,7 +260,7 @@ ${ORDER_OF_USE}`,
     access: { kind: 'filesystem' },
     description: `Find rules in files the user already has. Pass the path and the text of each file. This tool does not read files.
 
-- A path that ends in settings.json gives exact rules from its permission lists.
+- A file named settings.json or settings.local.json gives exact rules from its permission lists.
 - The name of a known hook file (model-gate-git.py, pretool-plan-gate.sh) gives its ready rule. The text may be empty.
 - A .md path gives candidates: lines that hold never, always, must, only or "do not".
 
@@ -318,6 +318,8 @@ Pass the exact rules and the candidates from import_candidates. A candidate beco
 
 If harnessText does not parse, the result is success false with the parse errors, and no new text.
 
+The tool parses the new text too. If the new text has errors, the result is success false with the errors and the warnings, and no new text. A common cause: a rule names a role (for example lead or ship from the model-gate-git.py hook) that the file does not have. Add the missing roles to the file, or leave that rule out (ask the user to untick it), and call again.
+
 ${ORDER_OF_USE}`,
     inputSchema: {
       type: 'object',
@@ -358,7 +360,9 @@ ${ORDER_OF_USE}`,
      * Returns:
      *     Promise<ToolResult>
      *         `success: true` and `data.text`, the new file text. When `harnessText` does
-     *         not parse, `success: false` with the parse errors and no new text.
+     *         not parse, `success: false` with the parse errors and no new text. When the
+     *         new text does not parse (for example a rule names a role that the file lacks),
+     *         `success: false` with the errors and the warnings of the new text, and no text.
      */
     handler: guarded((params) => {
       const args = readArgs(AddArgs, params);
@@ -370,6 +374,13 @@ ${ORDER_OF_USE}`,
       if (errors.length > 0) return failure('harnessText does not parse.', { errors, warnings });
       try {
         const text = serializeHarness(addImportedRules(doc, { rules, candidates }));
+        const checked = parseHarness(text);
+        if (checked.errors.length > 0) {
+          return failure(
+            `The new text has ${checked.errors.length} error(s), so no text is returned. Add the missing roles or phases to the file, or leave out the rule that causes the error, and call again.`,
+            { errors: checked.errors, warnings: checked.warnings },
+          );
+        }
         return { success: true, message: `Added ${rules.length + candidates.length} rule(s).`, data: { text } };
       } catch (error) {
         return failure(`Could not add the rules: ${(error as Error).message}`);

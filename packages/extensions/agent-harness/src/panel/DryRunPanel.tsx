@@ -163,8 +163,8 @@ function notesOf(result: DryRunResult): string[] {
   }
   const cut = result.truncatedSessions.length;
   if (cut > 0) {
-    const sessions = cut === 1 ? 'session had' : 'sessions had';
-    notes.push(`${cut} ${sessions} more than ${MESSAGE_LIMIT} tool messages; only the first ${MESSAGE_LIMIT} were checked`);
+    const sessions = cut === 1 ? 'session reached' : 'sessions reached';
+    notes.push(`${cut} ${sessions} the ${MESSAGE_LIMIT}-message limit; later messages were not checked`);
   }
   return notes;
 }

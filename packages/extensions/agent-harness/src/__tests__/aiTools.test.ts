@@ -152,6 +152,30 @@ describe('agent harness AI tools', () => {
     expect(data.text).toBeUndefined();
   });
 
+  /** Checks that a rule that names roles the file lacks is refused, with the errors and no new text. */
+  it('add_imported_rules refuses the hook rule on solo-build: 2 errors that name the roles, no text', async () => {
+    const hook = await importFrom([{ path: '/u/.claude/hooks/model-gate-git.py', text: '' }]);
+    const result = await call('add_imported_rules', { harnessText: SOLO_BUILD, rules: hook.rules });
+    const data = result.data as { errors: Issue[]; warnings: Issue[]; text?: string };
+    expect(result.success).toBe(false);
+    expect(data.errors).toHaveLength(2);
+    expect(data.errors.map((issue) => issue.message).join('\n')).toContain('"lead" is not in roles');
+    expect(data.errors.map((issue) => issue.message).join('\n')).toContain('"ship" is not in roles');
+    expect(data.text).toBeUndefined();
+    expect(result.error).toContain('role');
+  });
+
+  /** Checks that a settings file is found by its base name: `settings.local.json` yes, `mysettings.json` no. */
+  it('import_candidates routes settings.local.json to rules and mysettings.json to unsupported', async () => {
+    const text = '{"permissions":{"deny":["Bash(rm -rf:*)"]}}';
+    const local = await importFrom([{ path: '/u/.claude/settings.local.json', text }]);
+    expect(local.rules.map((rule) => rule.id)).toEqual(['settings-deny-1']);
+    const other = await importFrom([{ path: '/u/.claude/mysettings.json', text }]);
+    expect(other.rules).toEqual([]);
+    expect(other.unsupported).toHaveLength(1);
+    expect(other.unsupported[0]).toContain('/u/.claude/mysettings.json');
+  });
+
   /** Checks that a call with the wrong kind of argument fails with a message, and does not throw. */
   it('a call with a wrong argument gives success false and an error message', async () => {
     const result = await call('add_imported_rules', { harnessText: SOLO_BUILD, rules: 'not a list' });
