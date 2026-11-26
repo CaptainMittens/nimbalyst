@@ -296,6 +296,25 @@ describe('exactImport', () => {
   );
 
   /**
+   * Checks that a Bash argument that holds more than one command, or a pipe, a
+   * background `&` or a sub-shell, goes to `unsupported`. The checker splits such a
+   * command into parts, so a pattern made from the whole text could never match, and
+   * a pattern made from the first part alone would widen the rule.
+   *
+   * Args:
+   *     entry::string
+   *         The settings entry.
+   */
+  it.each([['Bash(git status && ls)'], ['Bash(cat x | grep:*)'], ['Bash(make &)'], ['Bash((cd a))']])(
+    'a Bash argument with more than one part is unsupported: %s',
+    (entry) => {
+      const result = exactImport(settingsWith('deny', [entry]));
+      expect(result.rules).toEqual([]);
+      expect(result.unsupported).toEqual([`permissions.deny: ${entry}`]);
+    },
+  );
+
+  /**
    * Checks that a path entry anchored at home, at the filesystem root or at the
    * workspace root with `/` goes to `unsupported`, and so does a path that is empty
    * after the leading `./` is cut (ruling R13).

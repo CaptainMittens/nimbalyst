@@ -195,6 +195,7 @@ describe('evaluateToolCall chained commands', () => {
     ['a pipe with no spaces', 'ls|git push --force'],
     ['a pipe-and-error operator', 'ls |& git push --force'],
     ['a sub-shell', '(git push --force)'],
+    ['a backslash line break inside it', 'git push \\\n  --force origin'],
   ])('a force-push after %s is a deny', (_name, command) => {
     const result = evaluateToolCall(FORCE, bash(command), {});
     expect(result.decision).toBe('deny');

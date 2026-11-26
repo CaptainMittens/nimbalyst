@@ -11,6 +11,7 @@
  * checker sees when it tests a command.
  */
 import { splitOnShellOperators } from '@nimbalyst/extension-sdk/shell-split';
+import { BARE_OPERATORS, SHELL_WORD, splitCommandParts } from '../evaluate';
 import type { Rule } from '../schema';
 
 /** The three permission lists, in the order the import reads them. */
@@ -49,6 +50,13 @@ function escapeRegex(s: string): string {
  * text goes through `splitOnShellOperators` first, so a quoted argument reads the way
  * the checker reads the command.
  *
+ * An argument that is not exactly one command also gives null. The checker cuts a
+ * command at `&&`, `||`, `;`, a new line, `|`, `|&`, `&`, `(` and `)`, and tests each
+ * part alone (`splitCommandParts`). A pattern made from the whole text could never
+ * match, and a pattern made from the first part alone would be wider than the entry.
+ * So the argument must give one part, and no bare `|`, `|&`, `&`, `(` or `)` may be
+ * left in it.
+ *
  * Args:
  *     argument::string
  *         The text between the brackets, such as `rm -rf:*` or `git status`.
@@ -61,8 +69,10 @@ function bashCondition(argument: string): Record<string, string> | null {
   const isPrefix = argument.endsWith(':*');
   const body = isPrefix ? argument.slice(0, -2) : argument;
   if (body.includes('*')) return null;
+  if (splitCommandParts(body).length !== 1) return null;
   const [text = ''] = splitOnShellOperators(body);
   if (text.trim() === '') return null;
+  if ((text.match(SHELL_WORD) ?? []).some((word) => BARE_OPERATORS.has(word))) return null;
   return { tool: 'Bash', command: isPrefix ? `^${escapeRegex(text)}(\\s|$)` : `^${escapeRegex(text)}$` };
 }
 

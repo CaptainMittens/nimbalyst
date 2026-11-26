@@ -97,18 +97,22 @@ function matchTool({ cond, call }: Inputs): Verdict {
 }
 
 /** The words that `splitOnShellOperators` leaves in a part and that still join two commands. */
-const BARE_OPERATORS = new Set(['|', '|&', '&', '(', ')']);
+export const BARE_OPERATORS = new Set(['|', '|&', '&', '(', ')']);
 
 /**
  * Matches one shell word of a re-serialised part: plain characters, backslash pairs,
  * single-quoted text and double-quoted text, glued together. A lone quote mark with no
  * closing partner is a word character too, so a broken command never loops or throws.
  */
-const SHELL_WORD = /(?:[^\s'"\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*"|['"\\])+/gs;
+export const SHELL_WORD = /(?:[^\s'"\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*"|['"\\])+/gs;
 
 /**
  * Cuts a shell command into the single commands it holds. The heredoc bodies go first,
- * because they are data. Then each line is split on `&&`, `||` and `;` by the SDK
+ * because they are data. Next a backslash at the end of a line is joined with the next
+ * line, because the shell does the same before it reads the command: `git push \`
+ * and `--force origin` on two lines is one command. (A backslash and a carriage
+ * return are left alone: the shell does not join those.) Then each line is split on
+ * `&&`, `||` and `;` by the SDK
  * `splitOnShellOperators`, which keeps quoted text whole. That function leaves `|`,
  * `|&`, `&`, `(` and `)` as their own words, so each part is split again at those
  * words. The last step is hand-written: no library gives a split at these operators
@@ -124,7 +128,7 @@ const SHELL_WORD = /(?:[^\s'"\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*"|['"\\])+/gs;
  */
 export function splitCommandParts(command: string): string[] {
   const pieces: string[] = [];
-  for (const line of stripHeredocs(command).split('\n')) {
+  for (const line of stripHeredocs(command).replace(/\\\n/g, '').split('\n')) {
     for (const part of splitOnShellOperators(line)) {
       let words: string[] = [];
       const flush = () => {
