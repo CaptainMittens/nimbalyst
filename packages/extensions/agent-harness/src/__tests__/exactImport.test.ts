@@ -6,9 +6,11 @@
  * screen or network is involved.
  */
 import { describe, it, expect } from 'vitest';
+import { evaluateToolCall } from '../evaluate';
 import { exactImport } from '../import/exactImport';
 import { KNOWN_HOOK_RULES } from '../import/knownHooks';
 import { RuleSchema, parseHarness } from '../schema';
+import type { Harness } from '../schema';
 import { TEMPLATES } from '../templates';
 
 /**
@@ -42,6 +44,59 @@ function settingsWith(list: 'deny' | 'ask' | 'allow', entries: string[]): unknow
  */
 function condition(rule: { if: unknown }): Record<string, unknown> {
   return rule.if as Record<string, unknown>;
+}
+
+/** A tool call in the shape `evaluateToolCall` takes. */
+type ToolCallShape = { tool: string; input: Record<string, unknown> };
+
+/**
+ * Builds a Bash tool call.
+ *
+ * Args:
+ *     command::string
+ *         The shell command.
+ *
+ * Returns:
+ *     ToolCallShape
+ *         The call.
+ */
+function bashCall(command: string): ToolCallShape {
+  return { tool: 'Bash', input: { command } };
+}
+
+/**
+ * Builds a file tool call.
+ *
+ * Args:
+ *     tool::string
+ *         The tool name, such as `Read`.
+ *     file_path::string
+ *         The path of the file.
+ *
+ * Returns:
+ *     ToolCallShape
+ *         The call.
+ */
+function fileCall(tool: string, file_path: string): ToolCallShape {
+  return { tool, input: { file_path } };
+}
+
+/**
+ * Wraps imported rules in a harness through the real `parseHarness`, so a rule the
+ * schema refuses fails the test here.
+ *
+ * Args:
+ *     rules::object[]
+ *         The imported rules.
+ *
+ * Returns:
+ *     Harness
+ *         The typed harness.
+ */
+function harnessOf(rules: object[]): Harness {
+  const result = parseHarness(JSON.stringify({ harness: 'imported', version: 1, rules }));
+  expect(result.errors).toEqual([]);
+  return result.harness!;
 }
 
 describe('exactImport', () => {
@@ -207,6 +262,128 @@ describe('exactImport', () => {
       expect(exactImport(input)).toEqual({ rules: [], unsupported: [] });
     },
   );
+
+  /**
+   * Checks that a quoted argument matches the command the checker sees. The checker
+   * re-quotes each part, so the import has to write its pattern from the same text.
+   *
+   * Args:
+   *     (none)
+   */
+  it('a Bash entry with a quoted argument matches the same command in the checker', () => {
+    const { rules, unsupported } = exactImport(settingsWith('deny', ['Bash(git commit -m "wip")']));
+    expect(unsupported).toEqual([]);
+    expect(rules.length).toBe(1);
+    expect(evaluateToolCall(harnessOf(rules), bashCall('git commit -m "wip"'), {}).decision).toBe('deny');
+    expect(evaluateToolCall(harnessOf(rules), bashCall('git commit -m "other"'), {}).decision).toBe('none');
+  });
+
+  /**
+   * Checks that a bare `*` in a Bash argument, other than the trailing `:*`, goes to
+   * `unsupported` and makes no rule (ruling R13).
+   *
+   * Args:
+   *     entry::string
+   *         The settings entry.
+   */
+  it.each([['Bash(npm run *)'], ['Bash(*)'], ['Bash(npm run *:*)'], ['Bash(git * main)']])(
+    'a bare star in a Bash argument is unsupported: %s',
+    (entry) => {
+      const result = exactImport(settingsWith('deny', [entry]));
+      expect(result.rules).toEqual([]);
+      expect(result.unsupported).toEqual([`permissions.deny: ${entry}`]);
+    },
+  );
+
+  /**
+   * Checks that a path entry anchored at home, at the filesystem root or at the
+   * workspace root with `/` goes to `unsupported`, and so does a path that is empty
+   * after the leading `./` is cut (ruling R13).
+   *
+   * Args:
+   *     entry::string
+   *         The settings entry.
+   */
+  it.each([['Read(~/.ssh/**)'], ['Read(//etc/**)'], ['Read(/src/**)'], ['Edit(/src/a.ts)'], ['Read(./)']])(
+    'an anchored or empty path entry is unsupported: %s',
+    (entry) => {
+      const result = exactImport(settingsWith('deny', [entry]));
+      expect(result.rules).toEqual([]);
+      expect(result.unsupported).toEqual([`permissions.deny: ${entry}`]);
+    },
+  );
+
+  /**
+   * Checks that one non-text item does not drop the whole list: the text items stay and
+   * the bad item is named in `unsupported` with its index.
+   *
+   * Args:
+   *     (none)
+   */
+  it('one non-string item keeps the other entries and is named in unsupported', () => {
+    const result = exactImport({ permissions: { deny: ['Bash(rm:*)', null, 'Bash(dd:*)'] } });
+    expect(result.rules.map((rule) => rule.id)).toEqual(['settings-deny-1', 'settings-deny-2']);
+    expect(result.unsupported).toEqual(['permissions.deny[1]: null']);
+    const objects = exactImport({ permissions: { ask: [{ tool: 'Bash' }, 7] } });
+    expect(objects.rules).toEqual([]);
+    expect(objects.unsupported).toEqual(['permissions.ask[0]: {"tool":"Bash"}', 'permissions.ask[1]: 7']);
+  });
+
+  /**
+   * Checks that an `mcp__server__tool` name with a `*` glob becomes a tool glob.
+   *
+   * Args:
+   *     (none)
+   */
+  it('an mcp tool name with a star glob becomes a tool condition', () => {
+    const { rules, unsupported } = exactImport(
+      settingsWith('allow', ['mcp__github__*', 'mcp__github__create_*', 'mcp__*']),
+    );
+    expect(rules.map((rule) => condition(rule))).toEqual([
+      { tool: 'mcp__github__*' },
+      { tool: 'mcp__github__create_*' },
+    ]);
+    expect(unsupported).toEqual(['permissions.allow: mcp__*']);
+  });
+
+  /**
+   * Checks the whole path: every rule that `exactImport` returns for a mixed settings
+   * object goes through `evaluateToolCall` and fires on a call that the entry names,
+   * with the decision of its list. Each call matches exactly one rule, so the decision
+   * priority cannot hide a rule.
+   *
+   * Args:
+   *     (none)
+   */
+  it('every imported rule fires in the checker on a call that matches its entry', () => {
+    const cases: { list: 'deny' | 'ask' | 'allow'; entry: string; call: ToolCallShape; ctx?: { workspaceRoot: string } }[] = [
+      { list: 'deny', entry: 'Bash(rm -rf:*)', call: bashCall('rm -rf /tmp/x') },
+      { list: 'deny', entry: 'Bash(git commit -m "wip")', call: bashCall('git commit -m "wip"') },
+      { list: 'deny', entry: 'Read(./secrets/**)', call: fileCall('Read', 'secrets/a.txt') },
+      { list: 'deny', entry: 'Read(.env)', call: fileCall('Read', '/w/.env'), ctx: { workspaceRoot: '/w' } },
+      { list: 'deny', entry: 'mcp__github', call: { tool: 'mcp__github__create_issue', input: {} } },
+      { list: 'ask', entry: 'Bash(git status)', call: bashCall('git status') },
+      { list: 'ask', entry: 'Write(src/**)', call: fileCall('Write', 'src/a.ts') },
+      { list: 'allow', entry: 'Edit', call: fileCall('Edit', 'docs/a.md') },
+      { list: 'allow', entry: 'mcp__slack__post', call: { tool: 'mcp__slack__post', input: {} } },
+      { list: 'allow', entry: 'mcp__linear__*', call: { tool: 'mcp__linear__get', input: {} } },
+      { list: 'allow', entry: 'Bash(npm:*)', call: bashCall('npm i') },
+    ];
+    const settings = { permissions: { deny: [] as string[], ask: [] as string[], allow: [] as string[] } };
+    for (const { list, entry } of cases) settings.permissions[list].push(entry);
+    const { rules, unsupported } = exactImport(settings);
+    expect(unsupported).toEqual([]);
+    expect(rules.length).toBe(cases.length);
+    const harness = harnessOf(rules);
+    for (const [index, { list, entry, call, ctx }] of cases.entries()) {
+      const result = evaluateToolCall(harness, call, ctx ?? {});
+      expect({ entry, decision: result.decision, ruleId: result.ruleId }).toEqual({
+        entry,
+        decision: list,
+        ruleId: rules[index].id,
+      });
+    }
+  });
 });
 
 describe('KNOWN_HOOK_RULES', () => {

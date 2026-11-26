@@ -6,8 +6,11 @@
  * to a separate list, so the caller can tell the user.
  *
  * The pattern map is written by hand: no library reads Claude Code permission
- * strings outside the Claude Code program.
+ * strings outside the Claude Code program. A Bash argument goes through the SDK
+ * `splitOnShellOperators` first, so the pattern is built from the same text the rule
+ * checker sees when it tests a command.
  */
+import { splitOnShellOperators } from '@nimbalyst/extension-sdk/shell-split';
 import type { Rule } from '../schema';
 
 /** The three permission lists, in the order the import reads them. */
@@ -41,43 +44,96 @@ function escapeRegex(s: string): string {
 }
 
 /**
+ * Maps the argument of a `Bash(...)` entry to a command pattern. A bare `*` anywhere
+ * except the trailing `:*` has no exact mapping, so it gives null (ruling R13). The
+ * text goes through `splitOnShellOperators` first, so a quoted argument reads the way
+ * the checker reads the command.
+ *
+ * Args:
+ *     argument::string
+ *         The text between the brackets, such as `rm -rf:*` or `git status`.
+ *
+ * Returns:
+ *     Record<string, string> | null
+ *         The condition, or null when the argument has no mapping.
+ */
+function bashCondition(argument: string): Record<string, string> | null {
+  const isPrefix = argument.endsWith(':*');
+  const body = isPrefix ? argument.slice(0, -2) : argument;
+  if (body.includes('*')) return null;
+  const [text = ''] = splitOnShellOperators(body);
+  if (text.trim() === '') return null;
+  return { tool: 'Bash', command: isPrefix ? `^${escapeRegex(text)}(\\s|$)` : `^${escapeRegex(text)}$` };
+}
+
+/**
+ * Maps the argument of a `Read(...)`, `Edit(...)` or `Write(...)` entry to a path glob.
+ * A path anchored with `~/`, `//` or `/` has no workspace-relative form, and an empty
+ * path matches nothing useful, so both give null (ruling R13). A leading `./` is cut.
+ *
+ * Args:
+ *     tool::string
+ *         The tool name: `Read`, `Edit` or `Write`.
+ *     argument::string
+ *         The text between the brackets, such as `./secrets/**`.
+ *
+ * Returns:
+ *     Record<string, string> | null
+ *         The condition, or null when the argument has no mapping.
+ */
+function pathCondition(tool: string, argument: string): Record<string, string> | null {
+  if (argument.startsWith('~/') || argument.startsWith('/')) return null;
+  const path = argument.startsWith('./') ? argument.slice(2) : argument;
+  return path === '' ? null : { tool, path };
+}
+
+/**
  * Maps one permission entry to the `if` condition of a rule.
  *
  * Args:
  *     entry::string
- *         The entry text, such as `Bash(rm -rf:*)`, `Edit` or `mcp__github`.
+ *         The entry text, such as `Bash(rm -rf:*)`, `Edit`, `mcp__github` or
+ *         `mcp__github__*`.
  *
  * Returns:
  *     Record<string, string> | null
  *         The condition, or null when the entry has no mapping.
  */
 function conditionFor(entry: string): Record<string, string> | null {
-  const bare = /^[\w-]+$/.exec(entry);
-  if (bare) {
-    if (!entry.startsWith('mcp__')) return { tool: entry };
+  if (/^mcp__[\w-]+__[\w*-]+$/.test(entry)) return { tool: entry };
+  if (/^[\w-]+$/.test(entry)) {
     // `mcp__server` has no second `__`, so it names a whole server.
-    return entry.includes('__', 'mcp__'.length) ? { tool: entry } : { tool: `${entry}__*` };
+    const wholeServer = entry.startsWith('mcp__') && !entry.includes('__', 'mcp__'.length);
+    return { tool: wholeServer ? `${entry}__*` : entry };
   }
   const call = /^(\w+)\((.+)\)$/s.exec(entry);
   if (!call) return null;
   const [, tool, argument] = call;
-  if (tool === 'Bash') {
-    if (argument.endsWith(':*')) {
-      const prefix = argument.slice(0, -2);
-      return prefix === '' ? null : { tool, command: `^${escapeRegex(prefix)}(\\s|$)` };
-    }
-    return { tool, command: `^${escapeRegex(argument)}$` };
-  }
-  if (tool === 'Read' || tool === 'Edit' || tool === 'Write') {
-    return { tool, path: argument.startsWith('./') ? argument.slice(2) : argument };
-  }
+  if (tool === 'Bash') return bashCondition(argument);
+  if (tool === 'Read' || tool === 'Edit' || tool === 'Write') return pathCondition(tool, argument);
   return null;
+}
+
+/**
+ * Writes a list item that is not text as a short string for an `unsupported` line.
+ *
+ * Args:
+ *     item::unknown
+ *         The item. A parsed `settings.json` holds only JSON values, so it has no cycle.
+ *
+ * Returns:
+ *     string
+ *         JSON text for an object or array, else the plain string of the value.
+ */
+function describeItem(item: unknown): string {
+  return typeof item === 'object' && item !== null ? JSON.stringify(item) : String(item);
 }
 
 /**
  * Reads the permission lists of a settings value and makes one rule for each entry
  * that has a mapping. A settings value with no `permissions`, or a list that is not
- * an array of text, gives no rules and does not throw.
+ * an array, gives no rules and does not throw. An item that is not text is named in
+ * `unsupported` as `permissions.<list>[<i>]: <item>`; the other items still count.
  *
  * Ids are `settings-<list>-<n>`. The number counts the rules made from that list,
  * starting at 1, so an unsupported entry leaves no gap.
@@ -101,9 +157,13 @@ export function exactImport(settings: unknown): ExactImportResult {
 
   for (const list of LISTS) {
     const entries = (permissions as Record<ListName, unknown>)[list];
-    if (!Array.isArray(entries) || !entries.every((entry) => typeof entry === 'string')) continue;
+    if (!Array.isArray(entries)) continue;
     let count = 0;
-    for (const entry of entries as string[]) {
+    for (const [index, entry] of entries.entries()) {
+      if (typeof entry !== 'string') {
+        unsupported.push(`permissions.${list}[${index}]: ${describeItem(entry)}`);
+        continue;
+      }
       const condition = conditionFor(entry);
       if (!condition) {
         unsupported.push(`permissions.${list}: ${entry}`);

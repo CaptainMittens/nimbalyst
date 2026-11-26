@@ -7,7 +7,7 @@
  * skipped list. No screen and no real session is involved.
  */
 import { describe, expect, it } from 'vitest';
-import { evaluateToolCall } from '../evaluate';
+import { evaluateToolCall, splitCommandParts } from '../evaluate';
 import { parseHarness } from '../schema';
 import type { Harness } from '../schema';
 import { TEMPLATES } from '../templates';
@@ -145,9 +145,84 @@ describe('evaluateToolCall with the lead-and-children template', () => {
     }
   });
 
-  /** Checks that text inside quotes is one part, so a quoted operator does not split a command. */
+  /**
+   * Checks that text inside quotes is one part, so a quoted operator does not split a
+   * command. The proof is the list of parts: a quoted string that leaked out as its own
+   * part would show there. An anchored rule cannot match the quoted text either.
+   *
+   * Args:
+   *     (none)
+   */
   it('a quoted operator does not split a command', () => {
+    expect(splitCommandParts('echo "a && git push --force"')).toEqual(["echo 'a && git push --force'"]);
+    expect(splitCommandParts("echo 'a | git push --force'")).toEqual(["echo 'a | git push --force'"]);
+    expect(splitCommandParts('echo "a; (git push --force)"')).toEqual(["echo 'a; (git push --force)'"]);
     expect(evaluateToolCall(LEAD, bash('echo "a && git push --force"'), {}).decision).toBe('none');
+  });
+
+  /**
+   * Checks that a call with no `input` key at all gives `none` and does not throw.
+   *
+   * Args:
+   *     (none)
+   */
+  it('a hook payload with no input gives none and never throws', () => {
+    const call = { tool: 'Bash' } as unknown as { tool: string; input: Record<string, unknown> };
+    expect(evaluateToolCall(LEAD, call, {}).decision).toBe('none');
+    expect(evaluateToolCall(LEAD, { ...call, tool: 'Write' }, { workspaceRoot: '/w' }).decision).toBe('none');
+  });
+});
+
+describe('evaluateToolCall chained commands', () => {
+  /** The deny wall of the review: an anchored force-push pattern. */
+  const FORCE = make([rule('no-force', { tool: 'Bash', command: '^git push\\b.*(--force|-f\\b)' })]);
+
+  /**
+   * Checks that each way to put a second command in the line is still seen by an
+   * anchored rule: a newline, a heredoc before it, `&`, a pipe and a sub-shell.
+   *
+   * Args:
+   *     _name::string
+   *         The label of the case.
+   *     command::string
+   *         The whole shell command.
+   */
+  it.each([
+    ['a newline', 'ls\ngit push --force origin main'],
+    ['a heredoc before it', 'cat <<EOF\nx\nEOF\ngit push --force origin main'],
+    ['a background ampersand', 'ls & git push --force'],
+    ['a pipe', 'ls | git push --force'],
+    ['a pipe with no spaces', 'ls|git push --force'],
+    ['a pipe-and-error operator', 'ls |& git push --force'],
+    ['a sub-shell', '(git push --force)'],
+  ])('a force-push after %s is a deny', (_name, command) => {
+    const result = evaluateToolCall(FORCE, bash(command), {});
+    expect(result.decision).toBe('deny');
+    expect(result.ruleId).toBe('no-force');
+  });
+
+  /**
+   * Checks that a line inside a heredoc body is data and never matches.
+   *
+   * Args:
+   *     (none)
+   */
+  it('a heredoc body line git push --force is not matched', () => {
+    const command = 'cat <<EOF\ngit push --force\nEOF';
+    expect(evaluateToolCall(FORCE, bash(command), {}).decision).toBe('none');
+  });
+
+  /**
+   * Checks the parts themselves: empty pieces are dropped, and a quoted bare-operator
+   * look-alike stays inside its quotes.
+   *
+   * Args:
+   *     (none)
+   */
+  it('splits into parts with no empty piece and keeps quoted text whole', () => {
+    expect(splitCommandParts('ls | grep x &\n\n(cd a && make)')).toEqual(['ls', 'grep x', 'cd a', 'make']);
+    expect(splitCommandParts("echo '|' | cat")).toEqual(["echo '|'", 'cat']);
+    expect(splitCommandParts('')).toEqual([]);
   });
 });
 
@@ -241,6 +316,38 @@ describe('evaluateToolCall conditions', () => {
     const outside = { tool: 'Read', input: { file_path: '/other/src/a.ts' } };
     expect(evaluateToolCall(harness, inside, ctx).decision).toBe('deny');
     expect(evaluateToolCall(harness, outside, ctx).decision).toBe('none');
+  });
+
+  /**
+   * Checks that a path with `..` or a leading `./` is tidied before the glob runs, so
+   * it cannot slip past a rule on the protected folder.
+   *
+   * Args:
+   *     file_path::string
+   *         The path the agent gave.
+   */
+  it.each([
+    ['/w/src/../.nimbalyst/harnesses/x.harness'],
+    ['./.nimbalyst/harnesses/x.harness'],
+    ['src/../.nimbalyst/harnesses/x.harness'],
+  ])('a path that needs tidying is still denied: %s', (file_path) => {
+    const harness = make([rule('protect', { tool: 'Write', path: '.nimbalyst/harnesses/**' })]);
+    const result = evaluateToolCall(harness, { tool: 'Write', input: { file_path } }, { workspaceRoot: '/w' });
+    expect(result.decision).toBe('deny');
+  });
+
+  /**
+   * Checks that a Windows path with backslashes and a drive letter is made relative.
+   *
+   * Args:
+   *     (none)
+   */
+  it('a Windows path inside a Windows workspace is made relative', () => {
+    const harness = make([rule('protect', { tool: 'Write', path: '.nimbalyst/harnesses/**' })]);
+    const call = { tool: 'Write', input: { file_path: 'C:\\w\\.nimbalyst\\harnesses\\x.harness' } };
+    expect(evaluateToolCall(harness, call, { workspaceRoot: 'C:\\w' }).decision).toBe('deny');
+    const other = { tool: 'Write', input: { file_path: 'C:\\other\\.nimbalyst\\harnesses\\x.harness' } };
+    expect(evaluateToolCall(harness, other, { workspaceRoot: 'C:\\w' }).decision).toBe('none');
   });
 
   /** Checks that a dotfile such as `.env` matches a `**` glob. */

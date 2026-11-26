@@ -7,6 +7,7 @@
  * plain values. The engine of a later sub-project imports it too.
  */
 import { minimatch } from 'minimatch';
+import { isAbsolute, normalize, relative } from 'pathe';
 import { splitOnShellOperators, stripHeredocs } from '@nimbalyst/extension-sdk/shell-split';
 import type { Harness, Rule } from './schema';
 
@@ -95,9 +96,55 @@ function matchTool({ cond, call }: Inputs): Verdict {
   return toList(cond.tool).some((glob) => minimatch(call.tool, glob)) ? 'match' : 'miss';
 }
 
+/** The words that `splitOnShellOperators` leaves in a part and that still join two commands. */
+const BARE_OPERATORS = new Set(['|', '|&', '&', '(', ')']);
+
 /**
- * Tests the command regular expression against each part of a shell command.
- * A pattern that does not compile matches nothing, so the checker never throws.
+ * Matches one shell word of a re-serialised part: plain characters, backslash pairs,
+ * single-quoted text and double-quoted text, glued together. A lone quote mark with no
+ * closing partner is a word character too, so a broken command never loops or throws.
+ */
+const SHELL_WORD = /(?:[^\s'"\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*"|['"\\])+/gs;
+
+/**
+ * Cuts a shell command into the single commands it holds. The heredoc bodies go first,
+ * because they are data. Then each line is split on `&&`, `||` and `;` by the SDK
+ * `splitOnShellOperators`, which keeps quoted text whole. That function leaves `|`,
+ * `|&`, `&`, `(` and `)` as their own words, so each part is split again at those
+ * words. The last step is hand-written: no library gives a split at these operators
+ * and keeps the part text the SDK re-quoted. Empty pieces are dropped.
+ *
+ * Args:
+ *     command::string
+ *         The whole shell command.
+ *
+ * Returns:
+ *     string[]
+ *         The single commands, in order. Empty when the command holds none.
+ */
+export function splitCommandParts(command: string): string[] {
+  const pieces: string[] = [];
+  for (const line of stripHeredocs(command).split('\n')) {
+    for (const part of splitOnShellOperators(line)) {
+      let words: string[] = [];
+      const flush = () => {
+        if (words.length > 0) pieces.push(words.join(' '));
+        words = [];
+      };
+      for (const word of part.match(SHELL_WORD) ?? []) {
+        if (BARE_OPERATORS.has(word)) flush();
+        else words.push(word);
+      }
+      flush();
+    }
+  }
+  return pieces;
+}
+
+/**
+ * Tests the command regular expression against each single command of a shell command.
+ * The schema refuses a pattern that does not compile, so a bad pattern is not caught
+ * here: failing open on a deny wall is worse than a loud error.
  *
  * Args:
  *     pattern::string
@@ -110,19 +157,13 @@ function matchTool({ cond, call }: Inputs): Verdict {
  *         True when at least one part matches.
  */
 function anyPartMatches(pattern: string, command: string): boolean {
-  let regex: RegExp;
-  try {
-    regex = new RegExp(pattern);
-  } catch {
-    return false;
-  }
-  return splitOnShellOperators(stripHeredocs(command)).some((part) => regex.test(part));
+  const regex = new RegExp(pattern);
+  return splitCommandParts(command).some((part) => regex.test(part));
 }
 
 /**
  * Checks the `command` key: the tool is `Bash`, the command is text, and the pattern
- * matches at least one part of it after the heredoc bodies are removed and the
- * command is split on `&&`, `||` and `;`.
+ * matches at least one single command of it (see `splitCommandParts`).
  *
  * Args:
  *     inputs::Inputs
@@ -134,14 +175,31 @@ function anyPartMatches(pattern: string, command: string): boolean {
  */
 function matchCommand({ cond, call }: Inputs): Verdict {
   if (cond.command === undefined) return null;
-  const command = call.input.command;
+  const command = inputOf(call).command;
   if (call.tool !== 'Bash' || typeof command !== 'string') return 'miss';
   return anyPartMatches(cond.command, command) ? 'match' : 'miss';
 }
 
 /**
- * Finds the path of a call: `file_path`, else `path`, else `notebook_path`. An
- * absolute path inside the workspace folder becomes relative to that folder.
+ * Reads the input of a call. A hook payload with no `input` gives an empty map, so
+ * the matchers never throw on it.
+ *
+ * Args:
+ *     call::ToolCall
+ *         The tool call.
+ *
+ * Returns:
+ *     Record<string, unknown>
+ *         The input, or an empty map.
+ */
+function inputOf(call: ToolCall): Record<string, unknown> {
+  return call.input ?? {};
+}
+
+/**
+ * Finds the path of a call: `file_path`, else `path`, else `notebook_path`. The path is
+ * tidied with `pathe` (`\` becomes `/`, `.` and `..` steps go). An absolute path inside
+ * the workspace folder then becomes relative to that folder.
  *
  * Args:
  *     call::ToolCall
@@ -154,11 +212,13 @@ function matchCommand({ cond, call }: Inputs): Verdict {
  *         The path, or undefined when the call has no text path.
  */
 function callPath(call: ToolCall, workspaceRoot: string | undefined): string | undefined {
-  const { file_path, path, notebook_path } = call.input;
+  const { file_path, path, notebook_path } = inputOf(call);
   const raw = [file_path, path, notebook_path].find((v): v is string => typeof v === 'string' && v !== '');
-  if (raw === undefined || !workspaceRoot) return raw;
-  const base = workspaceRoot.endsWith('/') ? workspaceRoot : `${workspaceRoot}/`;
-  return raw.startsWith(base) ? raw.slice(base.length) : raw;
+  if (raw === undefined) return undefined;
+  const tidy = normalize(raw);
+  if (!workspaceRoot || !isAbsolute(tidy)) return tidy;
+  const inside = relative(normalize(workspaceRoot), tidy);
+  return inside === '..' || inside.startsWith('../') || isAbsolute(inside) ? tidy : inside;
 }
 
 /**
