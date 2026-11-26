@@ -125,6 +125,83 @@ describe('buildGraph', () => {
     expect(graph.nodes.find((n) => n.id === 'role:lead')!.ruleIds).toEqual(['both-roles']);
     expect(graph.nodes.find((n) => n.id === 'role:scout')!.ruleIds).toEqual(['both-roles']);
   });
+
+  /** Checks that a rule with both a `phase` key and a `role` key sits on the phase box and on the role box. */
+  it('a rule with both phase and role lands on both nodes', () => {
+    const graph = buildGraph(
+      inline(`harness: mixed
+version: 1
+roles:
+  lead: {}
+phases:
+  - plan
+rules:
+  - id: phase-and-role
+    when: before-tool
+    if:
+      tool: Edit
+      phase: plan
+      role:
+        - lead
+    then: deny
+    reason: x
+    strength: wall
+`),
+    );
+    expect(graph.nodes.find((n) => n.id === 'phase:plan')!.ruleIds).toEqual(['phase-and-role']);
+    expect(graph.nodes.find((n) => n.id === 'role:lead')!.ruleIds).toEqual(['phase-and-role']);
+    expect(graph.nodes.find((n) => n.id === 'global-rules')!.ruleIds).toEqual([]);
+  });
+
+  /** Checks that a `phase` written as one string, not a list, sits on that one phase. */
+  it('a phase given as a single string attaches to that phase', () => {
+    const graph = buildGraph(
+      inline(`harness: single
+version: 1
+phases:
+  - plan
+  - build
+rules:
+  - id: one-phase
+    when: before-tool
+    if:
+      tool: Edit
+      phase: build
+    then: deny
+    reason: x
+    strength: wall
+`),
+    );
+    expect(graph.nodes.find((n) => n.id === 'phase:build')!.ruleIds).toEqual(['one-phase']);
+    expect(graph.nodes.find((n) => n.id === 'phase:plan')!.ruleIds).toEqual([]);
+  });
+
+  /** Checks that a harness with nothing in it still gives the one global box and no arrows. */
+  it('an empty harness gives only the global-rules node and no edges', () => {
+    const graph = buildGraph(inline('harness: empty\nversion: 1\n'));
+    expect(graph.nodes.map((n) => n.id)).toEqual(['global-rules']);
+    expect(graph.edges).toEqual([]);
+  });
+
+  /** Checks that two gates between the same two phases get different arrow ids: the first keeps the plain id, the repeat gets `-2`. */
+  it('two gates with the same from and to get different edge ids', () => {
+    const graph = buildGraph(
+      inline(`harness: twice
+version: 1
+phases:
+  - plan
+  - build
+gates:
+  - from: plan
+    to: build
+    needs: plan-approved
+  - from: plan
+    to: build
+    needs: tests-green
+`),
+    );
+    expect(graph.edges.map((e) => e.id)).toEqual(['gate:plan->build', 'gate:plan->build-2']);
+  });
 });
 
 describe('layoutGraph', () => {
@@ -132,13 +209,25 @@ describe('layoutGraph', () => {
   it('layoutGraph puts phases in one row, roles in a second row and global-rules apart', async () => {
     const graph = buildGraph(LEAD);
     const positions = await layoutGraph(graph);
-    const ys =(prefix: string) =>
-      graph.nodes.filter((n) => n.id.startsWith(prefix)).map((n) => positions[n.id].y);
+    /**
+     * Collects the `y` position of every box whose id starts with a given prefix.
+     *
+     * Args:
+     *     prefix::string
+     *         The start of the box ids to keep, for example `phase:`.
+     *
+     * Returns:
+     *     number[]
+     *         The `y` of each matching box, in graph order.
+     */
+    const ys = (prefix: string) => graph.nodes.filter((n) => n.id.startsWith(prefix)).map((n) => positions[n.id].y);
     const phaseYs = new Set(ys('phase:'));
     const roleYs = new Set(ys('role:'));
     expect(phaseYs.size).toBe(1);
     expect(roleYs.size).toBe(1);
     expect([...phaseYs][0]).not.toBe([...roleYs][0]);
+    // The phase row is above the role row: a smaller `y` is higher on the screen.
+    expect([...phaseYs][0]).toBeLessThan([...roleYs][0]);
     const spots = graph.nodes.map((n) => `${positions[n.id].x},${positions[n.id].y}`);
     expect(new Set(spots).size).toBe(graph.nodes.length);
     expect(positions['global-rules']).toBeDefined();

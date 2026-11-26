@@ -8,7 +8,7 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import type { CSSProperties, JSX } from 'react';
-import { Background, Controls, ReactFlow } from '@xyflow/react';
+import { Background, Controls, Position, ReactFlow } from '@xyflow/react';
 import type { Edge, Node } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import type { HarnessGraph } from './buildGraph';
@@ -54,7 +54,9 @@ function boxStyle(selected: boolean): CSSProperties {
 
 /**
  * Shows a graph with React Flow. While elk works out the positions, the canvas shows
- * a short waiting line. If the layout fails, it shows the error text.
+ * a short waiting line. If the layout fails, it shows the error text and nothing else.
+ * The layout runs again only when the box ids or the arrow ids change, so an edit to
+ * a rule does not move the boxes.
  *
  * Args:
  *     props::HarnessCanvasProps
@@ -67,6 +69,12 @@ function boxStyle(selected: boolean): CSSProperties {
 export function HarnessCanvas({ graph, selectedNodeId, onSelect }: HarnessCanvasProps): JSX.Element {
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }> | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // The layout depends only on which boxes and arrows exist, so the key is their ids.
+  const layoutKey = useMemo(
+    () => `${graph.nodes.map((node) => node.id).join('\n')}\u0000${graph.edges.map((edge) => edge.id).join('\n')}`,
+    [graph],
+  );
 
   useEffect(() => {
     let current = true;
@@ -82,7 +90,9 @@ export function HarnessCanvas({ graph, selectedNodeId, onSelect }: HarnessCanvas
     return () => {
       current = false;
     };
-  }, [graph]);
+    // `graph` is left out on purpose: `layoutKey` says when the ids changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layoutKey]);
 
   const nodes = useMemo<Node[]>(
     () =>
@@ -96,6 +106,9 @@ export function HarnessCanvas({ graph, selectedNodeId, onSelect }: HarnessCanvas
               data: { label: node.ruleIds.length === 0 ? node.label : `${node.label}\n${node.ruleIds.length} rule(s)` },
               style: boxStyle(node.id === selectedNodeId),
               selected: node.id === selectedNodeId,
+              // The phases share one row, so arrows run from the right side of one box
+              // to the left side of the next.
+              ...(node.kind === 'phase' ? { sourcePosition: Position.Right, targetPosition: Position.Left } : {}),
             })),
     [graph, positions, selectedNodeId],
   );
@@ -109,7 +122,7 @@ export function HarnessCanvas({ graph, selectedNodeId, onSelect }: HarnessCanvas
     <div className="harness-canvas" style={{ width: '100%', height: '100%', minHeight: 240 }}>
       {error !== null && <div className="harness-canvas-error">Could not lay out the canvas: {error}</div>}
       {error === null && positions === null && <div className="harness-canvas-loading">Drawing the canvas...</div>}
-      {positions !== null && (
+      {error === null && positions !== null && (
         <ReactFlow
           nodes={nodes}
           edges={edges}

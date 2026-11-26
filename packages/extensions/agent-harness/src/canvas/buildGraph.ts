@@ -7,37 +7,66 @@
  */
 import type { Harness, Rule } from '../schema';
 
-/** One box on the canvas. */
+/**
+ * One box on the canvas.
+ *
+ * Fields:
+ *     id::string
+ *         The name of the box, unique on the canvas: `phase:<name>`, `role:<name>`
+ *         or `global-rules`.
+ *     kind::'phase' | 'role' | 'global'
+ *         Which kind of box this is. The layout uses it to pick the row.
+ *     label::string
+ *         The text shown on the box, for example the phase name.
+ *     ruleIds::string[]
+ *         The ids of the rules that sit on this box, in the order of the file.
+ */
 export interface GraphNode {
-  /** `phase:<name>`, `role:<name>` or `global-rules`. */
   id: string;
-  /** Which kind of box this is. */
   kind: 'phase' | 'role' | 'global';
-  /** The text shown on the box. */
   label: string;
-  /** The ids of the rules that sit on this box, in file order. */
   ruleIds: string[];
 }
 
-/** One arrow on the canvas, drawn for a gate. */
+/**
+ * One arrow on the canvas, drawn for one gate.
+ *
+ * Fields:
+ *     id::string
+ *         The name of the arrow, unique on the canvas: `gate:<from>-><to>`. When a
+ *         later gate joins the same two phases, `-2`, `-3` and so on follow.
+ *     source::string
+ *         The id of the box where the arrow starts.
+ *     target::string
+ *         The id of the box where the arrow ends.
+ *     label::string
+ *         The text on the arrow: what the gate needs.
+ */
 export interface GraphEdge {
-  /** `gate:<from>-><to>`. */
   id: string;
-  /** The id of the box where the arrow starts. */
   source: string;
-  /** The id of the box where the arrow ends. */
   target: string;
-  /** The text on the arrow: what the gate needs. */
   label: string;
 }
 
-/** All the boxes and arrows of one harness. */
+/**
+ * All the boxes and arrows of one harness.
+ *
+ * Fields:
+ *     nodes::GraphNode[]
+ *         The boxes: each phase in order, each role, then the global box last.
+ *     edges::GraphEdge[]
+ *         The arrows: one for each gate, in the order of the file.
+ */
 export interface HarnessGraph {
   nodes: GraphNode[];
   edges: GraphEdge[];
 }
 
-/** The id of the box for rules that belong to no single phase or role. */
+/**
+ * The id of the one box that holds the rules that belong to no single phase or role.
+ * Every graph has this box, even when the harness has no rules.
+ */
 const GLOBAL_ID = 'global-rules';
 
 /**
@@ -87,13 +116,15 @@ export function buildGraph(harness: Harness): HarnessGraph {
   for (const rule of harness.rules ?? []) {
     for (const id of nodeIdsForRule(rule)) byId.get(id)?.ruleIds.push(rule.id);
   }
-  const edges = (harness.gates ?? []).map(
-    (gate): GraphEdge => ({
-      id: `gate:${gate.from}->${gate.to}`,
-      source: `phase:${gate.from}`,
-      target: `phase:${gate.to}`,
-      label: gate.needs,
-    }),
-  );
+  // Two gates can join the same two phases. The first keeps the plain id. A repeat
+  // gets `-2`, `-3` and so on, so no two arrows share an id.
+  const usedEdgeIds = new Set<string>();
+  const edges = (harness.gates ?? []).map((gate): GraphEdge => {
+    const wanted = `gate:${gate.from}->${gate.to}`;
+    let id = wanted;
+    for (let n = 2; usedEdgeIds.has(id); n++) id = `${wanted}-${n}`;
+    usedEdgeIds.add(id);
+    return { id, source: `phase:${gate.from}`, target: `phase:${gate.to}`, label: gate.needs };
+  });
   return { nodes, edges };
 }

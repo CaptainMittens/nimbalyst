@@ -15,9 +15,16 @@ export const NODE_WIDTH = 180;
 /** The height of every box, in pixels. The canvas draws each box at this size. */
 export const NODE_HEIGHT = 64;
 
+/**
+ * The elk engine that works out the positions. One engine serves every layout call,
+ * so the canvas does not start a new one each time it draws.
+ */
 const elk = new ELK();
 
-/** The row of each kind of box, from top to bottom. */
+/**
+ * The row number of each kind of box. Row 0 is the top. Elk reads the number as the
+ * partition of a box, so phases sit on top, then roles, then the global box.
+ */
 const ROW_OF_KIND = { phase: 0, role: 1, global: 2 } as const;
 
 /**
