@@ -5,6 +5,7 @@
  * `checkPastCalls` is a pure function. The panel runs the two queries of `sql.ts` and
  * passes the rows in, so a test passes plain rows and needs no database.
  */
+import { z } from 'zod';
 import { evaluateToolCall } from '../evaluate';
 import type { Evaluation, ToolCall } from '../evaluate';
 import type { Harness } from '../schema';
@@ -86,19 +87,20 @@ function parseContent(content: unknown): unknown {
 }
 
 /**
- * Tells whether a value is a plain object (not null, not a list).
- *
- * Args:
- *     value::unknown
- *         The value to test.
- *
- * Returns:
- *     boolean
- *         True for an object that is not null and not an array.
+ * The shape of one parsed message: an object whose `message.content` is a list. Each
+ * list item stays unchecked here, so one bad block never drops the other blocks.
  */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+const MessageSchema = z.object({ message: z.object({ content: z.array(z.unknown()) }) });
+
+/**
+ * The shape of one tool call block: `type: 'tool_use'` and a text `name`. An `input`
+ * that is missing or is not an object becomes `{}`.
+ */
+const ToolUseSchema = z.object({
+  type: z.literal('tool_use'),
+  name: z.string(),
+  input: z.record(z.string(), z.unknown()).catch({}),
+});
 
 /**
  * Finds the tool calls in one parsed message: each block of `message.content[]` with
@@ -114,12 +116,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  *         The calls, in block order.
  */
 function callsOf(parsed: unknown): ToolCall[] {
-  const blocks = isRecord(parsed) && isRecord(parsed.message) ? parsed.message.content : undefined;
-  if (!Array.isArray(blocks)) return [];
+  const message = MessageSchema.safeParse(parsed);
+  if (!message.success) return [];
   const calls: ToolCall[] = [];
-  for (const block of blocks) {
-    if (!isRecord(block) || block.type !== 'tool_use' || typeof block.name !== 'string') continue;
-    calls.push({ tool: block.name, input: isRecord(block.input) ? block.input : {} });
+  for (const block of message.data.message.content) {
+    const use = ToolUseSchema.safeParse(block);
+    if (use.success) calls.push({ tool: use.data.name, input: use.data.input });
   }
   return calls;
 }

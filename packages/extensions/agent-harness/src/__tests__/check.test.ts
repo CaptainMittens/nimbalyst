@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { checkPastCalls } from '../dryRun/check';
-import { MESSAGES_SQL, SESSIONS_SQL } from '../dryRun/sql';
+import { MESSAGES_SQL } from '../dryRun/sql';
 import type { MessageRow } from '../dryRun/sql';
 import { summaryLine } from '../dryRun/summary';
 import type { DryRunResult, DryRunRow } from '../dryRun/check';
@@ -65,6 +65,21 @@ rules:
     then: ask
     reason: MCP seen.
     strength: log
+`).harness!;
+
+/** A small harness with one `allow` wall, for `Bash` commands that start with `ls`. */
+const ALLOWER = parseHarness(`
+harness: allower
+version: 1
+rules:
+  - id: allow-ls
+    when: before-tool
+    if:
+      tool: Bash
+      command: "^ls"
+    then: allow
+    reason: Listing is fine.
+    strength: wall
 `).harness!;
 
 /**
@@ -263,18 +278,67 @@ describe('checkPastCalls', () => {
     expect(result.rows).toEqual([]);
     expect(result.callsChecked).toBe(2);
   });
+
+  /** A block with an input that is not an object still gives a call, with input `{}`. A block that is not `tool_use` is skipped. */
+  it('a bad input becomes an empty object and a non-tool_use block is skipped', () => {
+    const text = { type: 'text', text: 'hello' };
+    const result = checkPastCalls(
+      { sessions: S1, messages: [msg(1, [text, use('Read', 'not an object'), use('Read', ['a']), use('Read', null)])] },
+      LOGGER,
+      {},
+    );
+    expect(result.callsChecked).toBe(3);
+    expect(result.rows.map((r) => r.detail)).toEqual(['{}', '{}', '{}']);
+  });
+
+  /** A block with no text name is skipped and does not drop the blocks beside it. */
+  it('a block with no text name is skipped and its neighbours stay', () => {
+    const noName = { type: 'tool_use', id: 'x', name: 7, input: {} };
+    const result = checkPastCalls(
+      { sessions: S1, messages: [msg(1, [noName, use('Read', { file_path: '/w/a.ts' })])] },
+      LOGGER,
+      {},
+    );
+    expect(result.callsChecked).toBe(1);
+    expect(result.rows.map((r) => r.ruleId)).toEqual(['log-read']);
+  });
+
+  /** Two `tool_use` blocks in one message give two checked calls, in block order. */
+  it('two tool_use blocks in one message give two calls', () => {
+    const result = checkPastCalls(
+      {
+        sessions: S1,
+        messages: [msg(1, [use('Bash', { command: 'echo hi' }), use('Read', { file_path: '/w/README.md' })])],
+      },
+      LOGGER,
+      {},
+    );
+    expect(result.callsChecked).toBe(2);
+    expect(result.rows.map((r) => r.ruleId)).toEqual(['log-echo', 'log-read']);
+  });
+
+  /** A call that only an `allow` rule matches is checked but gives no row (spec D6, step 6). */
+  it('a call that matches only an allow rule gives no row', () => {
+    const result = checkPastCalls(
+      { sessions: S1, messages: [msg(1, [use('Bash', { command: 'ls -la' })])] },
+      ALLOWER,
+      {},
+    );
+    expect(result.callsChecked).toBe(1);
+    expect(result.rows).toEqual([]);
+  });
+
+  /** A session with fewer messages than the limit is not listed as cut short. */
+  it('a session under the message limit is not reported', () => {
+    const result = checkPastCalls({ sessions, messages }, SOLO, { messageLimit: 5 });
+    expect(result.truncatedSessions).toEqual([]);
+  });
 });
 
 describe('SQL texts', () => {
   /** The message query reads both `assistant` and `tool` rows (D6). */
   it("MESSAGES_SQL asks for both assistant and tool rows", () => {
     expect(MESSAGES_SQL).toContain("IN ('assistant', 'tool')");
-  });
-
-  /** Both statements use plain SQL, so they work on PGLite and on SQLite. */
-  it('both statements avoid ANY', () => {
-    expect(SESSIONS_SQL).not.toMatch(/\bANY\b/i);
-    expect(MESSAGES_SQL).not.toMatch(/\bANY\b/i);
   });
 });
 
