@@ -37,14 +37,16 @@ describe('templates', () => {
   });
 
   /**
-   * Checks that the two larger templates parse with no warnings.
+   * Checks that every template parses with no warnings.
    *
    * Args:
-   *     name::string
-   *         The template name.
+   *     _n::string
+   *         The template name, used only in the test title.
+   *     text::string
+   *         The template text.
    */
-  it.each(['solo-build', 'lead-and-children'])('%s gives 0 warnings', (name) => {
-    expect(parseHarness(TEMPLATES.find((t) => t.name === name)!.text).warnings).toEqual([]);
+  it.each(TEMPLATES.map((t) => [t.name, t.text] as const))('%s gives 0 warnings', (_n, text) => {
+    expect(parseHarness(text).warnings).toEqual([]);
   });
 
   /**
