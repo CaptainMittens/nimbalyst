@@ -43,6 +43,7 @@ function declarationFiles(directory) {
 const EXTENSION_SDK_SOURCE_NAMES = {
   'file-tree': 'fileDirectoryTree',
   'file-mask': 'fileMask',
+  'shell-split': 'shellSplit',
 };
 
 function internalTarget(specifier) {

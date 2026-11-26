@@ -84,6 +84,10 @@ const alias = [
     replacement: path.resolve(__dirname, './packages/extension-sdk/src/fileMask.ts'),
   },
   {
+    find: '@nimbalyst/extension-sdk/shell-split',
+    replacement: path.resolve(__dirname, './packages/extension-sdk/src/shellSplit.ts'),
+  },
+  {
     find: '@nimbalyst/extension-sdk/git-operation-log',
     replacement: path.resolve(__dirname, './packages/extension-sdk/src/gitOperationLog.ts'),
   },

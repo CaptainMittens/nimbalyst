@@ -32,6 +32,7 @@
       // keep these two lists in step.
       "@nimbalyst/extension-sdk/file-tree": ["../extension-sdk/src/fileDirectoryTree.ts"],
       "@nimbalyst/extension-sdk/file-mask": ["../extension-sdk/src/fileMask.ts"],
+      "@nimbalyst/extension-sdk/shell-split": ["../extension-sdk/src/shellSplit.ts"],
       "@nimbalyst/extension-sdk/*": ["../extension-sdk/src/*"]
     }
   },

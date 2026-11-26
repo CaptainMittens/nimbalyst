@@ -150,6 +150,7 @@ const extensionSdkElectronMainEntry = resolve(extensionSdkSrcDir, 'electronMain.
  */
 const extensionSdkSourceSubpaths = [
   { find: /^@nimbalyst\/extension-sdk\/git-operation-log$/, replacement: resolve(extensionSdkSrcDir, 'gitOperationLog.ts') },
+  { find: /^@nimbalyst\/extension-sdk\/shell-split$/, replacement: resolve(extensionSdkSrcDir, 'shellSplit.ts') },
 ];
 
 // Plugin to resolve workspace package subpaths correctly in production

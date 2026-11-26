@@ -1,0 +1,112 @@
+# Lead and children: a lead plans and ships; children scout, build and review.
+harness: lead-and-children
+version: 1
+description: A lead session plans and ships. Children scout, build and review. Only the lead and ship roles write to git.
+roles:
+  lead:
+    model: opus
+    effort: high
+  scout:
+    model: haiku
+    effort: low
+    tools: read
+  builder:
+    model: sonnet
+    effort: medium
+    tools: full
+  reviewer:
+    model: sonnet
+    effort: medium
+    tools: read
+  ship:
+    model: opus
+    effort: low
+    tools: full
+budgets:
+  children_at_once: 4
+  auto_continues_in_a_row: 8
+  auto_continues_per_window: 15
+  max_turns: 200
+  max_cost_usd: 25
+phases:
+  - design
+  - plan
+  - build
+  - verify
+  - ship
+gates:
+  - from: plan
+    to: build
+    needs: plan-approved
+  - from: verify
+    to: ship
+    needs: tests-green
+rules:
+  - id: only-opus-git
+    when: before-tool
+    if:
+      tool: Bash
+      command: "^git (commit|push|merge|rebase|tag|cherry-pick|revert|am)\\b"
+      role_not:
+        - lead
+        - ship
+    then: deny
+    reason: Only the lead or ship role may commit, push or merge. Hand the git step to your lead.
+    strength: wall
+  - id: no-force-push
+    when: before-tool
+    if:
+      tool: Bash
+      command: "^git push\\b.*(--force|-f\\b)"
+    then: deny
+    reason: Never force-push. Ask the user.
+    strength: wall
+  - id: plan-before-edit
+    when: before-tool
+    if:
+      tool:
+        - Edit
+        - Write
+      phase_before: build
+    then: deny
+    reason: State the plan and get it approved before you edit.
+    strength: wall
+  - id: protect-harness
+    when: before-tool
+    if:
+      tool:
+        - Edit
+        - Write
+        - NotebookEdit
+      path:
+        - "**/*.harness"
+        - ".nimbalyst/harnesses/**"
+    then: deny
+    reason: An agent may not change its own harness.
+    strength: wall
+    locked: true
+  - id: protect-harness-shell
+    when: before-tool
+    if:
+      tool: Bash
+      command: "\\.harness\\b|\\.nimbalyst/harnesses"
+    then: deny
+    reason: An agent may not change its own harness from the shell.
+    strength: wall
+    locked: true
+  - id: no-wait-for-next
+    when: stop
+    if:
+      next_step_known: true
+    then: require
+    reason: You named a safe next step. Start it now. Do not wait for "next".
+    strength: warn
+brief:
+  - "Rule 1: use existing libraries first. Ask before you add a dependency. Your report lists the library for each part, or 'hand-written: <reason>'."
+  - Send git steps to your lead with send_prompt.
+report:
+  required:
+    - changed_files
+    - tests_red_then_green
+    - libraries
+    - next_step

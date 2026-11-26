@@ -1,0 +1,50 @@
+# Solo build: one session plans, builds and checks its own work.
+harness: solo-build
+version: 1
+description: One session plans, builds and tests. No children.
+phases:
+  - plan
+  - build
+  - verify
+gates:
+  - from: plan
+    to: build
+    needs: plan-approved
+  - from: build
+    to: verify
+    needs: tests-green
+budgets:
+  max_turns: 200
+rules:
+  - id: no-force-push
+    when: before-tool
+    if:
+      tool: Bash
+      command: "^git push\\b.*(--force|-f\\b)"
+    then: deny
+    reason: Never force-push. Ask the user.
+    strength: wall
+  - id: plan-before-edit
+    when: before-tool
+    if:
+      tool:
+        - Edit
+        - Write
+      phase_before: build
+    then: deny
+    reason: State the plan and get it approved before you edit.
+    strength: wall
+  - id: protect-harness
+    when: before-tool
+    if:
+      tool:
+        - Edit
+        - Write
+        - NotebookEdit
+      path:
+        - "**/*.harness"
+        - ".nimbalyst/harnesses/**"
+    then: deny
+    reason: An agent may not change its own harness.
+    strength: wall
+    locked: true
