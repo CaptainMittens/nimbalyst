@@ -32,12 +32,35 @@ function templateRule(id: string): Rule {
   return rule;
 }
 
+/** The table of ready rules. It stays empty until the first lookup builds it. */
+let table: Record<string, Rule> | undefined;
+
 /**
- * Maps a hook file name to its ready rule: `model-gate-git.py` gives `only-opus-git`
- * and `pretool-plan-gate.sh` gives `plan-before-edit`. Any other hook name has no
- * entry. The caller reports "no known rule for hook <name>" for those.
+ * Finds the ready rule for a hook file name: `model-gate-git.py` gives `only-opus-git`
+ * and `pretool-plan-gate.sh` gives `plan-before-edit`. Any other hook name gives
+ * `undefined`. The caller reports "no known rule for hook <name>" for those.
+ *
+ * The table builds on the first call, not when the module loads. A broken template
+ * then fails the call that needs it, and the rest of the extension still loads. A
+ * failed build leaves no table, so the next call tries again.
+ *
+ * Args:
+ *     name::string
+ *         The base name of the hook file, such as `model-gate-git.py`.
+ *
+ * Returns:
+ *     Rule | undefined
+ *         A copy of the rule, so no caller can change the shared table. Only a name
+ *         that the table holds itself counts, so `constructor` gives `undefined`.
+ *
+ * Raises:
+ *     Error
+ *         When the template or one of its rules is missing.
  */
-export const KNOWN_HOOK_RULES: Record<string, Rule> = {
-  'model-gate-git.py': templateRule('only-opus-git'),
-  'pretool-plan-gate.sh': templateRule('plan-before-edit'),
-};
+export function knownHookRule(name: string): Rule | undefined {
+  table ??= {
+    'model-gate-git.py': templateRule('only-opus-git'),
+    'pretool-plan-gate.sh': templateRule('plan-before-edit'),
+  };
+  return Object.prototype.hasOwnProperty.call(table, name) ? structuredClone(table[name]) : undefined;
+}

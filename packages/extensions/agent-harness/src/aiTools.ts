@@ -11,16 +11,18 @@
  * Every tool checks its arguments with `zod` and never throws. A bad call gives
  * `success: false` and a message that names the argument.
  *
- * Import chain: this file loads `import/knownHooks`, which throws at load when its
- * template lacks a rule. The entry file (`index.tsx`, a later task) must export
- * `aiTools` from here. No editor panel file imports this file.
+ * Import chain: this file loads `import/knownHooks`, which builds its table of ready
+ * rules on the first lookup, not at load. A broken template then fails one call with
+ * `success: false`, and the rest of the extension still loads. The entry file
+ * (`index.tsx`, a later task) must export `aiTools` from here. No editor panel file
+ * imports this file.
  */
 import type { ExtensionAITool } from '@nimbalyst/extension-sdk';
-import { basename, dirname } from 'pathe';
+import { basename, dirname, extname } from 'pathe';
 import { z } from 'zod';
 import { addImportedRules } from './import/addImportedRules';
 import { exactImport } from './import/exactImport';
-import { KNOWN_HOOK_RULES } from './import/knownHooks';
+import { knownHookRule } from './import/knownHooks';
 import { lineCandidates } from './import/lineCandidates';
 import type { Candidate } from './import/lineCandidates';
 import { parseHarness, RuleSchema, serializeHarness } from './schema';
@@ -40,7 +42,7 @@ const CandidateSchema = z.object({
   line: z.number().int(),
   text: z.string(),
   keyword: z.string(),
-});
+}) satisfies z.ZodType<Candidate>;
 
 /** The arguments of `add_imported_rules`: the file text, the exact rules and the ticked candidates. */
 const AddArgs = z.object({
@@ -104,29 +106,39 @@ function readArgs<T>(
     : { ok: false, error: `Bad arguments:\n${z.prettifyError(parsed.error)}` };
 }
 
+/** The result object that a handler gives back. */
+type ToolResult = Awaited<ReturnType<ExtensionAITool['handler']>>;
+
 /**
- * Finds the ready rule for a hook file name. Only a name that the table holds itself
- * counts, so a name such as `constructor` finds nothing. The rule is a copy, so no
- * caller can change the shared table.
+ * Wraps a handler so that it never throws. A throw inside the handler becomes a
+ * failed result with the message of the error.
  *
  * Args:
- *     name::string
- *         The base name of the hook file, such as `model-gate-git.py`.
+ *     run::(params: Record<string, unknown>) => ToolResult | Promise<ToolResult>
+ *         The work of the handler.
  *
  * Returns:
- *     Rule | undefined
- *         A copy of the rule, or undefined when the hook has no ready rule.
+ *     ExtensionAITool['handler']
+ *         A handler that gives `success: false` and the message when `run` throws.
  */
-function knownHookRule(name: string): Rule | undefined {
-  return Object.prototype.hasOwnProperty.call(KNOWN_HOOK_RULES, name)
-    ? structuredClone(KNOWN_HOOK_RULES[name])
-    : undefined;
+function guarded(
+  run: (params: Record<string, unknown>) => ToolResult | Promise<ToolResult>,
+): ExtensionAITool['handler'] {
+  return async (params) => {
+    try {
+      return await run(params);
+    } catch (error) {
+      return failure(`The tool failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
 }
 
 /**
  * Reads the user files and sorts what they hold. A path that ends in `settings.json`
  * goes to `exactImport`. A hook name with a ready rule gives that rule. A `.md` path
- * goes to `lineCandidates`. Any other file goes to `unsupported` with a reason.
+ * (any letter case) goes to `lineCandidates`. Any other file goes to `unsupported`
+ * with a reason. The lists grow with plain loops, because a spread into `push` fails
+ * on a very large file.
  *
  * Args:
  *     files::{ path: string; text: string }[]
@@ -150,15 +162,18 @@ function sortFiles(files: { path: string; text: string }[]): {
     if (path.endsWith('settings.json')) {
       try {
         const result = exactImport(JSON.parse(text));
-        rules.push(...result.rules);
-        unsupported.push(...result.unsupported);
+        for (const rule of result.rules) rules.push(rule);
+        for (const line of result.unsupported) unsupported.push(line);
       } catch (error) {
         unsupported.push(`${path}: is not valid JSON (${(error as Error).message})`);
       }
-    } else if (knownHookRule(name)) {
-      rules.push(knownHookRule(name)!);
-    } else if (path.endsWith('.md')) {
-      candidates.push(...lineCandidates(text, path));
+      continue;
+    }
+    const hookRule = knownHookRule(name);
+    if (hookRule) {
+      rules.push(hookRule);
+    } else if (extname(path).toLowerCase() === '.md') {
+      for (const candidate of lineCandidates(text, path)) candidates.push(candidate);
     } else if (dirname(path).split('/').includes('hooks')) {
       unsupported.push(`no known rule for hook ${name}`);
     } else {
@@ -171,11 +186,14 @@ function sortFiles(files: { path: string; text: string }[]): {
 /**
  * The 4 tools, in the SDK `aiTools` contract. The names have no prefix here. The
  * manifest lists each one as `agent-harness.<name>`. Every tool has
- * `access: { kind: 'filesystem' }`, because none needs an open editor.
+ * `access: { kind: 'filesystem' }` and `scope: 'global'`, because none needs an open
+ * editor. Without `scope: 'global'` the host makes a tool editor-scoped and adds a
+ * required `filePath` argument.
  */
 export const aiTools: ExtensionAITool[] = [
   {
     name: 'validate',
+    scope: 'global' as const,
     access: { kind: 'filesystem' },
     description: `Check the text of a .harness file. Use this after you write or change a harness file.
 
@@ -187,7 +205,19 @@ ${ORDER_OF_USE}`,
       properties: { text: { type: 'string', description: 'The full text of the .harness file.' } },
       required: ['text'],
     },
-    handler: async (params) => {
+    /**
+     * Checks the text of a harness file and lists its errors and warnings.
+     *
+     * Args:
+     *     params::Record<string, unknown>
+     *         The arguments of the call. `text` holds the full text of the file.
+     *
+     * Returns:
+     *     Promise<ToolResult>
+     *         `success: true` when the file has no errors, with `data.errors` and
+     *         `data.warnings`. A bad argument or a failure gives `success: false`.
+     */
+    handler: guarded((params) => {
       const args = readArgs(ValidateArgs, params);
       if (!args.ok) return failure(args.error);
       const { errors, warnings } = parseHarness(args.value.text);
@@ -196,23 +226,37 @@ ${ORDER_OF_USE}`,
         message: `${errors.length} error(s) and ${warnings.length} warning(s).`,
         data: { errors, warnings },
       };
-    },
-  },
-
-  {
-    name: 'list_templates',
-    access: { kind: 'filesystem' },
-    description: `List the 4 starter templates for a new .harness file. Each item has a name, a label, a short description and the full text. Use this when the user has no harness file yet and wants a place to start.`,
-    inputSchema: { type: 'object', properties: {} },
-    handler: async () => ({
-      success: true,
-      message: `${TEMPLATES.length} templates.`,
-      data: TEMPLATES.map(({ name, label, description, text }) => ({ name, label, description, text })),
     }),
   },
 
   {
+    name: 'list_templates',
+    scope: 'global' as const,
+    access: { kind: 'filesystem' },
+    description: `List the 4 starter templates for a new .harness file. Each item has a name, a label, a short description and the full text. Use this when the user has no harness file yet and wants a place to start.`,
+    inputSchema: { type: 'object', properties: {} },
+    /**
+     * Lists the starter templates.
+     *
+     * Args:
+     *     (none)
+     *         The tool takes no arguments.
+     *
+     * Returns:
+     *     Promise<ToolResult>
+     *         `success: true` and `data` with the name, label, description and full
+     *         text of each template.
+     */
+    handler: guarded(() => ({
+      success: true,
+      message: `${TEMPLATES.length} templates.`,
+      data: TEMPLATES.map(({ name, label, description, text }) => ({ name, label, description, text })),
+    })),
+  },
+
+  {
     name: 'import_candidates',
+    scope: 'global' as const,
     access: { kind: 'filesystem' },
     description: `Find rules in files the user already has. Pass the path and the text of each file. This tool does not read files.
 
@@ -238,7 +282,21 @@ ${ORDER_OF_USE}`,
       },
       required: ['files'],
     },
-    handler: async (params) => {
+    /**
+     * Finds rules and candidates in the files that the AI passes in.
+     *
+     * Args:
+     *     params::Record<string, unknown>
+     *         The arguments of the call. `files` is a list, and each item has a `path`
+     *         and the `text` of that file.
+     *
+     * Returns:
+     *     Promise<ToolResult>
+     *         `success: true` and `data` with `rules`, `candidates` and `unsupported`.
+     *         A bad argument, or a hook template that lacks its rule, gives
+     *         `success: false` and a message.
+     */
+    handler: guarded((params) => {
       const args = readArgs(ImportArgs, params);
       if (!args.ok) return failure(args.error);
       const data = sortFiles(args.value.files);
@@ -247,11 +305,12 @@ ${ORDER_OF_USE}`,
         message: `${data.rules.length} rule(s), ${data.candidates.length} candidate(s), ${data.unsupported.length} not supported.`,
         data,
       };
-    },
+    }),
   },
 
   {
     name: 'add_imported_rules',
+    scope: 'global' as const,
     access: { kind: 'filesystem' },
     description: `Add the rules the user picked to the text of a .harness file. It returns the new text and does not write a file. Comments and key order stay.
 
@@ -264,12 +323,44 @@ ${ORDER_OF_USE}`,
       type: 'object',
       properties: {
         harnessText: { type: 'string', description: 'The full text of the .harness file to add to.' },
-        rules: { type: 'array', description: 'Exact rules from import_candidates that the user ticked.' },
-        candidates: { type: 'array', description: 'Candidates from import_candidates that the user ticked.' },
+        rules: {
+          type: 'array',
+          description: 'Exact rules from import_candidates that the user ticked.',
+          items: { type: 'object', description: 'One rule, exactly as import_candidates gave it.' },
+        },
+        candidates: {
+          type: 'array',
+          description: 'Candidates from import_candidates that the user ticked.',
+          items: {
+            type: 'object',
+            description: 'One candidate, exactly as import_candidates gave it.',
+            properties: {
+              id: { type: 'string', description: 'The file name and the line number, joined with a colon.' },
+              file: { type: 'string', description: 'The file name of the candidate.' },
+              line: { type: 'number', description: 'The line number in the file, a whole number. The first line is 1.' },
+              text: { type: 'string', description: 'The text of the line.' },
+              keyword: { type: 'string', description: 'The rule word that matched.' },
+            },
+            required: ['id', 'file', 'line', 'text', 'keyword'],
+          },
+        },
       },
       required: ['harnessText'],
     },
-    handler: async (params) => {
+    /**
+     * Adds the ticked rules and candidates to the text of a harness file.
+     *
+     * Args:
+     *     params::Record<string, unknown>
+     *         The arguments of the call. `harnessText` is the full file text. `rules`
+     *         and `candidates` hold the items the user ticked, and each may be left out.
+     *
+     * Returns:
+     *     Promise<ToolResult>
+     *         `success: true` and `data.text`, the new file text. When `harnessText` does
+     *         not parse, `success: false` with the parse errors and no new text.
+     */
+    handler: guarded((params) => {
       const args = readArgs(AddArgs, params);
       if (!args.ok) return failure(args.error);
       const { harnessText, rules = [], candidates = [] } = args.value;
@@ -283,6 +374,6 @@ ${ORDER_OF_USE}`,
       } catch (error) {
         return failure(`Could not add the rules: ${(error as Error).message}`);
       }
-    },
+    }),
   },
 ];

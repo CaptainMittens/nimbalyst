@@ -2,13 +2,13 @@
 /**
  * Tests for the exact import of `settings.json` permissions and of known hooks.
  *
- * Each test calls `exactImport` or reads `KNOWN_HOOK_RULES` with plain data. No file,
+ * Each test calls `exactImport` or `knownHookRule` with plain data. No file,
  * screen or network is involved.
  */
 import { describe, it, expect } from 'vitest';
 import { evaluateToolCall } from '../evaluate';
 import { exactImport } from '../import/exactImport';
-import { KNOWN_HOOK_RULES } from '../import/knownHooks';
+import { knownHookRule } from '../import/knownHooks';
 import { RuleSchema, parseHarness } from '../schema';
 import type { Harness } from '../schema';
 import { TEMPLATES } from '../templates';
@@ -405,7 +405,10 @@ describe('exactImport', () => {
   });
 });
 
-describe('KNOWN_HOOK_RULES', () => {
+/** The two hook file names that have a ready rule. */
+const KNOWN_HOOK_NAMES = ['model-gate-git.py', 'pretool-plan-gate.sh'];
+
+describe('knownHookRule', () => {
   /**
    * Checks that each known hook name maps to the rule with the expected id.
    *
@@ -413,8 +416,35 @@ describe('KNOWN_HOOK_RULES', () => {
    *     (none)
    */
   it('maps the two known hooks to their rule ids', () => {
-    expect(KNOWN_HOOK_RULES['model-gate-git.py'].id).toBe('only-opus-git');
-    expect(KNOWN_HOOK_RULES['pretool-plan-gate.sh'].id).toBe('plan-before-edit');
+    expect(knownHookRule('model-gate-git.py')?.id).toBe('only-opus-git');
+    expect(knownHookRule('pretool-plan-gate.sh')?.id).toBe('plan-before-edit');
+  });
+
+  /**
+   * Checks that an unknown name, and a name from the object chain, give `undefined`.
+   *
+   * Args:
+   *     (none)
+   */
+  it('gives undefined for an unknown name and for constructor', () => {
+    expect(knownHookRule('other-hook.sh')).toBeUndefined();
+    expect(knownHookRule('constructor')).toBeUndefined();
+    expect(knownHookRule('__proto__')).toBeUndefined();
+  });
+
+  /**
+   * Checks that a returned rule is a copy: a change to it does not reach the next lookup.
+   *
+   * Args:
+   *     (none)
+   */
+  it('returns a copy, so a change to it does not reach the next lookup', () => {
+    const first = knownHookRule('model-gate-git.py')!;
+    const before = structuredClone(first);
+    first.reason = 'changed by a caller';
+    const second = knownHookRule('model-gate-git.py')!;
+    expect(second).not.toBe(first);
+    expect(second).toEqual(before);
   });
 
   /**
@@ -427,7 +457,8 @@ describe('KNOWN_HOOK_RULES', () => {
   it('each stored rule equals the same rule in the lead-and-children template', () => {
     const template = TEMPLATES.find((t) => t.name === 'lead-and-children')!;
     const templateRules = parseHarness(template.text).harness!.rules!;
-    for (const rule of Object.values(KNOWN_HOOK_RULES)) {
+    for (const name of KNOWN_HOOK_NAMES) {
+      const rule = knownHookRule(name)!;
       expect(rule).toEqual(templateRules.find((r) => r.id === rule.id));
       expect(RuleSchema.safeParse(rule).success).toBe(true);
     }

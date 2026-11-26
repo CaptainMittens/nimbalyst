@@ -7,9 +7,9 @@
  * `datamodellm` tools (`success`, `message`, `data`, `error`). No file and no screen
  * is involved.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { aiTools } from '../aiTools';
-import { KNOWN_HOOK_RULES } from '../import/knownHooks';
+import { knownHookRule } from '../import/knownHooks';
 import { parseHarness } from '../schema';
 import type { Issue, Rule } from '../schema';
 import { TEMPLATES } from '../templates';
@@ -121,10 +121,12 @@ describe('agent harness AI tools', () => {
   /** Checks that a rule from the hook table is a copy, so a caller cannot change the table. */
   it('a rule from a known hook is a copy of the shared table', async () => {
     const data = await importFrom([{ path: '/u/.claude/hooks/model-gate-git.py', text: '' }]);
-    const before = structuredClone(KNOWN_HOOK_RULES['model-gate-git.py']);
+    const before = structuredClone(data.rules[0]);
     data.rules[0].reason = 'changed by a caller';
-    expect(data.rules[0]).not.toBe(KNOWN_HOOK_RULES['model-gate-git.py']);
-    expect(KNOWN_HOOK_RULES['model-gate-git.py']).toEqual(before);
+    const again = await importFrom([{ path: '/u/.claude/hooks/model-gate-git.py', text: '' }]);
+    expect(again.rules[0]).not.toBe(data.rules[0]);
+    expect(again.rules[0]).toEqual(before);
+    expect(knownHookRule('model-gate-git.py')).toEqual(before);
   });
 
   /** Checks that a ticked candidate adds exactly one rule and the new text is still valid. */
@@ -157,11 +159,77 @@ describe('agent harness AI tools', () => {
     expect(result.error).toContain('rules');
   });
 
-  /** Checks that the descriptions tell the AI never to add a candidate the user did not tick. */
-  it('the descriptions say never add a candidate the user did not tick', () => {
-    const descriptions = ['import_candidates', 'add_imported_rules'].map(
-      (name) => aiTools.find((tool) => tool.name === name)!.description,
-    );
-    expect(descriptions.some((text) => text.includes('never add a candidate the user did not tick'))).toBe(true);
+  /** Checks that each tool that carries the order of use tells the AI never to add an unticked candidate. */
+  it('the descriptions of the tools that carry the order of use say never add a candidate the user did not tick', () => {
+    for (const name of ['validate', 'import_candidates', 'add_imported_rules']) {
+      const tool = aiTools.find((candidate) => candidate.name === name)!;
+      expect(tool.description, name).toContain('never add a candidate the user did not tick');
+    }
+  });
+
+  /** Checks that no tool needs an open editor: a global tool gets no `filePath` argument from the host. */
+  it('every tool has scope global', () => {
+    expect(aiTools).toHaveLength(4);
+    for (const tool of aiTools) expect(tool.scope, tool.name).toBe('global');
+  });
+
+  /** Checks that Windows paths with backslashes route like the same paths with slashes. */
+  it('import_candidates routes Windows paths', async () => {
+    const data = await importFrom([
+      { path: 'C:\\u\\.claude\\settings.json', text: '{"permissions":{"deny":["Bash(rm -rf:*)"]}}' },
+      { path: 'C:\\u\\.claude\\hooks\\model-gate-git.py', text: '' },
+      { path: 'C:\\u\\.claude\\hooks\\other-hook.sh', text: '' },
+    ]);
+    expect(data.rules.map((rule) => rule.id)).toEqual(['settings-deny-1', 'only-opus-git']);
+    expect(data.unsupported).toEqual(['no known rule for hook other-hook.sh']);
+  });
+
+  /** Checks that an upper case `.MD` extension still gives candidates. */
+  it('an upper case .MD path gives candidates', async () => {
+    const data = await importFrom([{ path: '/u/.claude/rules/PUSHING.MD', text: PUSHING_MD }]);
+    expect(data.unsupported).toEqual([]);
+    expect(data.candidates.length).toBeGreaterThan(0);
+  });
+
+  /**
+   * Checks that the rules and candidates from `import_candidates` pass through
+   * `add_imported_rules` and parse again. The hook file stays out: its rule names the
+   * roles `lead` and `ship`, which the solo-build text does not hold, so the parse
+   * reports 2 errors for that rule alone.
+   */
+  it('rules and candidates from import_candidates pass through add_imported_rules with 0 errors', async () => {
+    const { rules, candidates } = await importFrom(ROUTED_FILES.filter((file) => !file.path.includes('hooks')));
+    expect(rules).toHaveLength(1);
+    const added = await call('add_imported_rules', { harnessText: SOLO_BUILD, rules, candidates });
+    expect(added.success).toBe(true);
+    const parsed = parseHarness((added.data as { text: string }).text);
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.harness?.rules).toHaveLength(3 + rules.length + candidates.length);
+  });
+
+  /** Checks that a broken template does not stop the import of `aiTools`, and a call reports it as a failed result. */
+  it('a template that lacks a rule fails the call, not the import of the module', async () => {
+    vi.resetModules();
+    vi.doMock('../templates', () => ({ TEMPLATES: [] }));
+    try {
+      const fresh = await import('../aiTools');
+      const tool = fresh.aiTools.find((candidate) => candidate.name === 'import_candidates')!;
+      const result = await tool.handler(
+        { files: [{ path: '/u/.claude/hooks/model-gate-git.py', text: '' }] },
+        { extensionContext: {} as never },
+      );
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('only-opus-git');
+    } finally {
+      vi.doUnmock('../templates');
+      vi.resetModules();
+    }
+  });
+
+  /** Checks that a very large `.md` file does not stop the call with a stack error. */
+  it('a .md file with 200000 candidate lines gives candidates and does not throw', async () => {
+    const text = Array.from({ length: 200000 }, () => 'Never do this.').join('\n');
+    const data = await importFrom([{ path: '/u/big.md', text }]);
+    expect(data.candidates).toHaveLength(200000);
   });
 });
