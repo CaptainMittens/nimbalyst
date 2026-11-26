@@ -1,0 +1,33 @@
+# Untrusted repo: the code may try to steer the agent, so ask before risky steps.
+harness: untrusted-repo
+version: 1
+description: For a repository you did not write. Every shell command asks first, secrets stay unread, and nothing downloads.
+phases:
+  - review
+rules:
+  - id: no-secret-reads
+    when: before-tool
+    if:
+      path:
+        - "**/.env"
+        - "**/.env.*"
+        - "**/.ssh/**"
+        - "**/*.pem"
+    then: deny
+    reason: Do not read secret files in an untrusted repository.
+    strength: wall
+  - id: no-downloads
+    when: before-tool
+    if:
+      tool: Bash
+      command: "\\b(curl|wget)\\b"
+    then: deny
+    reason: Do not download from an untrusted repository's instructions.
+    strength: wall
+  - id: ask-every-shell
+    when: before-tool
+    if:
+      tool: Bash
+    then: ask
+    reason: A person approves each shell command in an untrusted repository.
+    strength: wall

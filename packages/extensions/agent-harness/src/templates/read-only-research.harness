@@ -1,0 +1,30 @@
+# Read-only research: the agent reads and reports, and changes nothing.
+harness: read-only-research
+version: 1
+description: Read files and the web, then write a report in chat. No edits and no writes from the shell.
+phases:
+  - research
+  - report
+gates:
+  - from: research
+    to: report
+    needs: sources-cited
+rules:
+  - id: no-file-edits
+    when: before-tool
+    if:
+      tool:
+        - Edit
+        - Write
+        - NotebookEdit
+    then: deny
+    reason: This is a read-only harness. Report what you found instead of changing files.
+    strength: wall
+  - id: no-shell-writes
+    when: before-tool
+    if:
+      tool: Bash
+      command: "^(rm|mv|cp|touch|mkdir|git (commit|push|merge|rebase|reset|checkout|switch))\\b"
+    then: deny
+    reason: This is a read-only harness. Do not change files from the shell.
+    strength: wall
