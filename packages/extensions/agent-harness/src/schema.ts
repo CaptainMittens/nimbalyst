@@ -297,7 +297,7 @@ function extraWarnings(data: unknown, doc: Document, lineCounter: LineCounter): 
   const top = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
   if (top.extends !== undefined) {
     out.push({
-      message: 'extends is kept but not resolved yet',
+      message: 'extends is not checked yet',
       line: lineAt(doc, lineCounter, ['extends']),
       path: ['extends'],
     });

@@ -26,8 +26,8 @@ const BANNER = 'Not enforced yet — this harness is a draft until enforcement s
 const GLOBAL_ID = 'global-rules';
 
 /**
- * Makes the text of one warning. The `extends` warning gets the words of the design, and
- * every other warning keeps the message that `parseHarness` wrote.
+ * Makes the text of one warning: the message that `parseHarness` wrote, with the line
+ * number added when the warning has one.
  *
  * Args:
  *     warning::Issue
@@ -38,9 +38,26 @@ const GLOBAL_ID = 'global-rules';
  *         The message with its line number, for example `Unknown key "colour" (line 12)`.
  */
 function warningText(warning: Issue): string {
-  const isExtends = warning.path.length === 1 && warning.path[0] === 'extends';
-  const message = isExtends ? 'extends is not checked yet' : warning.message;
-  return warning.line === null ? message : `${message} (line ${warning.line})`;
+  return warning.line === null ? warning.message : `${warning.message} (line ${warning.line})`;
+}
+
+/**
+ * Puts a template under the text that the file already holds. A blank file gets the
+ * template alone. A file with comments keeps them above the template, so a pick never
+ * throws the comments away.
+ *
+ * Args:
+ *     current::string
+ *         The text of the file now.
+ *     templateText::string
+ *         The full text of the template that the user picked.
+ *
+ * Returns:
+ *     string
+ *         The new text of the file.
+ */
+function withTemplate(current: string, templateText: string): string {
+  return current.trim() === '' ? templateText : `${current.trimEnd()}\n\n${templateText}`;
 }
 
 /**
@@ -49,6 +66,9 @@ function warningText(warning: Issue): string {
  * The file text is the only state that the editor owns. Each screen is worked out from
  * that text, so the canvas, the panel and the warnings never disagree with the file.
  * `readOnly` follows `host.readOnly` and `host.onReadOnlyChanged` and nothing else.
+ * The editor also remembers the last text that it sent to the host, so the echo of its
+ * own save never overwrites newer text, and a save never leaves newer text unsaved.
+ * A template pick keeps any comments that the file already holds.
  *
  * Args:
  *     props::EditorHostProps
@@ -70,23 +90,42 @@ export function HarnessEditor({ host }: EditorHostProps): JSX.Element {
   // The file text. The ref always holds the newest text, so a save never reads an old copy.
   const [text, setText] = useState('');
   const textRef = useRef('');
+  // The last text that the file holds on disk as far as the editor knows: the text of the
+  // newest load, outside change or save. The hook cannot know it for a custom save, so the
+  // editor keeps its own record. `null` means nothing loaded yet.
+  const diskTextRef = useRef<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState(GLOBAL_ID);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const { markDirty, isLoading, error: loadError } = useEditorLifecycle<string>(host, {
-    // A load or an outside change gives new text. The echo of our own save has the same
-    // text as the ref, so it changes nothing.
+    // A load, an outside change or the echo of our own save gives text. The echo has the
+    // text that we sent, so the editor ignores it: it is older than the text on screen
+    // when the user typed after the save. The hook clears the changed mark right after
+    // this call, so when the screen holds newer text the editor marks it again in the next
+    // microtask, which runs after that clear.
     applyContent: (raw) => {
-      if (raw === textRef.current) return;
+      if (raw === diskTextRef.current) {
+        queueMicrotask(() => {
+          if (textRef.current !== diskTextRef.current) markDirty();
+        });
+        return;
+      }
+      diskTextRef.current = raw;
       textRef.current = raw;
       setText(raw);
     },
     getCurrentContent: () => textRef.current,
     // The save is custom, so a failed `saveContent` shows in the editor. The hook keeps
-    // the file dirty when this function throws.
+    // the file dirty when this function throws. The loop saves again when the user typed
+    // while a save was open, so the hook never clears the mark over unsaved text.
     onSave: async () => {
       try {
-        await host.saveContent(textRef.current);
+        let sent: string;
+        do {
+          sent = textRef.current;
+          diskTextRef.current = sent;
+          await host.saveContent(sent);
+        } while (textRef.current !== sent);
         setSaveError(null);
       } catch (failure) {
         setSaveError(failure instanceof Error ? failure.message : String(failure));
@@ -131,7 +170,7 @@ export function HarnessEditor({ host }: EditorHostProps): JSX.Element {
   } else if (parsed.errors.length > 0) {
     body = <ErrorView errors={parsed.errors} />;
   } else if (harness === null || graph === null) {
-    body = <TemplatePicker readOnly={readOnly} onPick={commit} />;
+    body = <TemplatePicker readOnly={readOnly} onPick={(templateText) => commit(withTemplate(textRef.current, templateText))} />;
   } else {
     body = (
       <>

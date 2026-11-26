@@ -51,13 +51,19 @@ afterEach(cleanup);
  *         `saveContent` reject with an error that has this message.
  *
  * Returns:
- *     { host: EditorHost; saveContent: ReturnType<typeof vi.fn>; requestSave: () => Promise<void>; setReadOnly: (value: boolean) => void }
+ *     { host: EditorHost; saveContent: ReturnType<typeof vi.fn>; requestSave: () => Promise<void>; startSave: () => Promise<void>; fireFileChanged: (text: string) => Promise<void>; unsubscribeReadOnly: ReturnType<typeof vi.fn>; setReadOnly: (value: boolean) => void }
  *         The host, its `saveContent` spy, a function that acts like the host asking for
- *         a save (autosave), and a function that acts like the host flipping read only.
+ *         a save (autosave), a version of that function that does not wait inside `act`
+ *         (for a save that stays open), a function that acts like the host telling the
+ *         editor that the file changed on disk (a real change or the echo of a save), the
+ *         spy that the read only subscription returns as its unsubscribe, and a function
+ *         that acts like the host flipping read only.
  */
 function makeHost(content: string, options: { readOnly?: boolean; saveFails?: string } = {}) {
   let saveHandler: (() => void | Promise<void>) | null = null;
   let readOnlyHandler: ((readOnly: boolean) => void) | null = null;
+  let fileChangedHandler: ((text: string) => void) | null = null;
+  const unsubscribeReadOnly = vi.fn();
   const saveContent = vi.fn(async (_text: string | ArrayBuffer) => {
     if (options.saveFails !== undefined) throw new Error(options.saveFails);
   });
@@ -72,7 +78,10 @@ function makeHost(content: string, options: { readOnly?: boolean; saveFails?: st
     saveContent,
     setDirty: vi.fn(),
     openHistory: vi.fn(),
-    onFileChanged: vi.fn(() => () => {}),
+    onFileChanged: vi.fn((callback: (text: string) => void) => {
+      fileChangedHandler = callback;
+      return () => {};
+    }),
     onThemeChanged: vi.fn(() => () => {}),
     onSaveRequested: vi.fn((callback: () => void | Promise<void>) => {
       saveHandler = callback;
@@ -80,15 +89,24 @@ function makeHost(content: string, options: { readOnly?: boolean; saveFails?: st
     }),
     onReadOnlyChanged: vi.fn((callback: (readOnly: boolean) => void) => {
       readOnlyHandler = callback;
-      return () => {};
+      return unsubscribeReadOnly;
     }),
   } as unknown as EditorHost;
   return {
     host,
     saveContent,
+    unsubscribeReadOnly,
     requestSave: async () => {
       await act(async () => {
         await saveHandler?.();
+      });
+    },
+    startSave: async () => {
+      await saveHandler?.();
+    },
+    fireFileChanged: async (text: string) => {
+      await act(async () => {
+        fileChangedHandler?.(text);
       });
     },
     setReadOnly: (value: boolean) => act(() => readOnlyHandler?.(value)),
@@ -105,15 +123,16 @@ function makeHost(content: string, options: { readOnly?: boolean; saveFails?: st
  *         Passed on to `makeHost`.
  *
  * Returns:
- *     ReturnType<typeof makeHost> & { container: HTMLElement }
- *         The fake host parts and the root of the rendered editor.
+ *     ReturnType<typeof makeHost> & { container: HTMLElement; unmount: () => void }
+ *         The fake host parts, the root of the rendered editor and a function that
+ *         removes the editor from the page.
  */
 async function openEditor(content: string, options: { readOnly?: boolean; saveFails?: string } = {}) {
   const fake = makeHost(content, options);
-  const { container } = render(<HarnessEditor host={fake.host} />);
+  const { container, unmount } = render(<HarnessEditor host={fake.host} />);
   await waitFor(() => expect(fake.host.loadContent).toHaveBeenCalled());
   await waitFor(() => expect(container.querySelector('.harness-editor-loading')).toBeNull());
-  return { ...fake, container };
+  return { ...fake, container, unmount };
 }
 
 /**
@@ -217,5 +236,82 @@ describe('HarnessEditor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete no-force-push' }));
     await requestSave();
     await waitFor(() => expect(container.querySelector('.harness-editor-save-error')?.textContent).toContain('disk is full'));
+  });
+
+  /** A file that holds only comments keeps them when the user picks a template. */
+  it.each(TEMPLATES)('picking $label on a comment-only file keeps the comments and parses', async (template) => {
+    const comment = '# my notes\n# keep these\n';
+    const { saveContent, requestSave } = await openEditor(comment);
+    fireEvent.click(screen.getByRole('button', { name: template.label }));
+    await requestSave();
+    const saved = saveContent.mock.calls[0][0] as string;
+    expect(saved).toBe(`# my notes\n# keep these\n\n${template.text}`);
+    expect(parseHarness(saved).errors).toEqual([]);
+  });
+
+  /** The echo of our own save must not overwrite text that the user typed after the save. */
+  it('the echo of a save keeps newer text, which stays dirty and gets saved', async () => {
+    const { saveContent, requestSave, fireFileChanged, host, container } = await openEditor(SOLO);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete no-force-push' }));
+    await requestSave();
+    const sentA = saveContent.mock.calls[0][0] as string;
+    fireEvent.click(screen.getByRole('button', { name: 'Delete protect-harness' }));
+    await fireFileChanged(sentA);
+    expect(cardOf(container, 'protect-harness')).toBeNull();
+    expect(cardOf(container, 'no-force-push')).toBeNull();
+    expect(host.setDirty).toHaveBeenLastCalledWith(true);
+    await requestSave();
+    expect(saveContent).toHaveBeenCalledTimes(2);
+    const sentB = saveContent.mock.calls[1][0] as string;
+    expect(sentB).not.toContain('protect-harness');
+    expect(sentB).not.toContain('no-force-push');
+  });
+
+  /** An edit made while a save is still open is saved by a second write, not lost. */
+  it('an edit made during a save is saved after it and leaves the file clean', async () => {
+    const { saveContent, startSave, host } = await openEditor(SOLO);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete no-force-push' }));
+    let release!: () => void;
+    saveContent.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const saving = startSave();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete protect-harness' }));
+    await act(async () => {
+      release();
+      await saving;
+    });
+    expect(saveContent).toHaveBeenCalledTimes(2);
+    expect(saveContent.mock.calls[1][0] as string).not.toContain('protect-harness');
+    expect(host.setDirty).toHaveBeenLastCalledWith(false);
+  });
+
+  /** A real change on disk, with no local edit, is shown. */
+  it('an outside change with no local edit is applied', async () => {
+    const { fireFileChanged, container } = await openEditor(SOLO);
+    await fireFileChanged(`${SOLO}colour: red\n`);
+    expect(container.querySelectorAll('.harness-editor-warning')).toHaveLength(1);
+    expect(container.querySelector('.harness-editor-warning')?.textContent).toContain('colour');
+  });
+
+  /** Pins the behavior of the lifecycle hook: an outside change wins over unsaved edits. */
+  it('an outside change replaces unsaved edits and clears the changed mark', async () => {
+    const { fireFileChanged, container, host } = await openEditor(SOLO);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete no-force-push' }));
+    expect(host.setDirty).toHaveBeenLastCalledWith(true);
+    await fireFileChanged(`${SOLO}colour: red\n`);
+    expect(cardOf(container, 'no-force-push')).not.toBeNull();
+    expect(host.setDirty).toHaveBeenLastCalledWith(false);
+  });
+
+  /** The read only subscription ends when the editor leaves the page. */
+  it('removes the read-only subscription on unmount', async () => {
+    const { unmount, unsubscribeReadOnly } = await openEditor(SOLO);
+    expect(unsubscribeReadOnly).not.toHaveBeenCalled();
+    unmount();
+    expect(unsubscribeReadOnly).toHaveBeenCalledTimes(1);
   });
 });
