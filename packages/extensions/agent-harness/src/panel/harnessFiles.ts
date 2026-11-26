@@ -81,11 +81,42 @@ async function listFolder(
     .map((name) => ({ folder, dir, name }));
 }
 
+/** The harness files that were found, and the reason a folder was left out. */
+export interface HarnessFileList {
+  /** The project files first, then the user files. */
+  files: HarnessFileRef[];
+  /** Why the user folder was not searched, in words. Null when no folder was left out. */
+  skipped: string | null;
+}
+
 /**
  * Lists the harness files of the project folder and then of the user folder.
  * A folder that fails to list gives no entries. A user folder path with a single
- * quote is refused, and its `ls` never runs. A file with the same name in both
- * folders gives two entries.
+ * quote is refused, its `ls` never runs, and the reason comes back in `skipped`.
+ * A file with the same name in both folders gives two entries.
+ *
+ * Args:
+ *     host::Pick<PanelHost, 'exec' | 'files'>
+ *         The host that runs the shell commands and tells the global folder path.
+ *
+ * Returns:
+ *     Promise<HarnessFileList>
+ *         The files, and the reason a folder was left out (or null). The promise
+ *         rejects when `exec` or `getGlobalBasePath` itself fails.
+ */
+export async function findHarnessFiles(host: Pick<PanelHost, 'exec' | 'files'>): Promise<HarnessFileList> {
+  const project = await listFolder(host, 'project', PROJECT_DIR, `ls -1 ${PROJECT_DIR}`);
+  const userDir = join(await host.files.getGlobalBasePath(), 'harnesses');
+  if (!isQuotable(userDir)) {
+    return { files: project, skipped: `The user folder was not searched: its path has a single quote (${userDir}).` };
+  }
+  const user = await listFolder(host, 'user', userDir, `ls -1 -- '${userDir}'`);
+  return { files: [...project, ...user], skipped: null };
+}
+
+/**
+ * Lists the harness files of the project folder and then of the user folder, without
+ * the reason a folder was left out. `findHarnessFiles` gives both.
  *
  * Args:
  *     host::Pick<PanelHost, 'exec' | 'files'>
@@ -97,11 +128,7 @@ async function listFolder(
  *         `exec` or `getGlobalBasePath` itself fails.
  */
 export async function listHarnessFiles(host: Pick<PanelHost, 'exec' | 'files'>): Promise<HarnessFileRef[]> {
-  const project = await listFolder(host, 'project', PROJECT_DIR, `ls -1 ${PROJECT_DIR}`);
-  const userDir = join(await host.files.getGlobalBasePath(), 'harnesses');
-  if (!isQuotable(userDir)) return project;
-  const user = await listFolder(host, 'user', userDir, `ls -1 -- '${userDir}'`);
-  return [...project, ...user];
+  return (await findHarnessFiles(host)).files;
 }
 
 /**

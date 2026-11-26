@@ -2,7 +2,7 @@
  * The dry run panel: checks the tool calls of past Claude Code sessions against a
  * harness file and lists the rule hits.
  *
- * The panel finds the harness files with `listHarnessFiles`, reads the chosen file
+ * The panel finds the harness files with `findHarnessFiles`, reads the chosen file
  * with `readHarnessFile` and parses it with `parseHarness`. It then asks the host
  * database for the newest sessions and for the messages of each Claude Code session,
  * and hands the rows to `checkPastCalls`. Nothing is enforced by this panel. It only
@@ -13,20 +13,26 @@ import type { JSX } from 'react';
 import type { PanelHost } from '@nimbalyst/extension-sdk';
 import { checkPastCalls } from '../dryRun/check';
 import type { DryRunResult } from '../dryRun/check';
+import type { Evaluation } from '../evaluate';
 import { MESSAGES_SQL, SESSIONS_SQL } from '../dryRun/sql';
 import type { MessageRow, SessionRow } from '../dryRun/sql';
 import { summaryLine } from '../dryRun/summary';
 import { parseHarness } from '../schema';
 import type { Harness } from '../schema';
-import { listHarnessFiles, readHarnessFile } from './harnessFiles';
+import { findHarnessFiles, readHarnessFile } from './harnessFiles';
 import type { HarnessFileRef } from './harnessFiles';
 
 /** The text above the panel that says no rule is enforced yet. */
 const BANNER = 'Not enforced yet — this harness is a draft until enforcement ships.';
 
 /** The text shown when the picker finds no harness file. */
-const EMPTY_PICKER =
-  'No harness files found. Add one to .nimbalyst/harnesses/. On Windows the picker does not work in this version.';
+const EMPTY_PICKER = 'No harness files found. Add one to .nimbalyst/harnesses/.';
+
+/** The extra text when no folder was skipped: the shell commands of the picker fail on Windows. */
+const WINDOWS_NOTE = ' On Windows the picker does not work in this version.';
+
+/** The summary when every session was left out because of its provider. */
+const NO_CLAUDE_SESSIONS = 'No Claude Code sessions to check';
 
 /** How many sessions a run checks when the user types nothing. */
 const DEFAULT_SESSIONS = 20;
@@ -37,8 +43,15 @@ const MAX_SESSIONS = 200;
 /** The most messages the panel reads for one session. */
 const MESSAGE_LIMIT = 5000;
 
+/**
+ * The `why` values of the checker. `evaluate.ts` does not export this union, so it is
+ * taken from the exported `Evaluation` type. A new `why` value there fails the type
+ * check of `SKIP_REASON` until a reason is added.
+ */
+type SkipWhy = Evaluation['skipped'][number]['why'];
+
 /** Why a rule was skipped, in words for the note. The keys are the `why` values of the checker. */
-const SKIP_REASON: Record<string, string> = {
+const SKIP_REASON: Record<SkipWhy, string> = {
   'phase not known': 'past sessions have no phase',
   'role not known': 'no role is chosen',
   'rule has no condition': 'the rule has no condition',
@@ -46,7 +59,7 @@ const SKIP_REASON: Record<string, string> = {
 
 /**
  * Turns the text in the number field into a session count between 1 and 200.
- * Text that is not a number gives the default of 20.
+ * An empty field, or text that is not a number, gives the default of 20.
  *
  * Args:
  *     text::string
@@ -57,6 +70,7 @@ const SKIP_REASON: Record<string, string> = {
  *         The count to use.
  */
 function sessionCount(text: string): number {
+  if (text.trim() === '') return DEFAULT_SESSIONS;
   const n = Math.floor(Number(text));
   if (!Number.isFinite(n)) return DEFAULT_SESSIONS;
   return Math.min(MAX_SESSIONS, Math.max(1, n));
@@ -104,8 +118,24 @@ async function loadHarness(host: Pick<PanelHost, 'exec'>, ref: HarnessFileRef): 
 }
 
 /**
- * Makes the notes about what the run could not check: the skipped rules and the
- * sessions that were cut at the message limit.
+ * Counts the sessions that the run left out because they are not Claude Code sessions.
+ *
+ * Args:
+ *     result::DryRunResult
+ *         The result of `checkPastCalls`.
+ *
+ * Returns:
+ *     number
+ *         The sum over all other providers.
+ */
+function skippedSessionCount(result: DryRunResult): number {
+  return Object.values(result.skippedByProvider).reduce((sum, n) => sum + n, 0);
+}
+
+/**
+ * Makes the notes about what the run could not check: the sessions of other
+ * providers, the messages that could not be read, the skipped rules and the sessions
+ * that were cut at the message limit.
  *
  * Args:
  *     result::DryRunResult
@@ -116,10 +146,21 @@ async function loadHarness(host: Pick<PanelHost, 'exec'>, ref: HarnessFileRef): 
  *         One note per line. Empty when nothing was skipped.
  */
 function notesOf(result: DryRunResult): string[] {
-  const notes = Object.entries(result.skippedRules).map(([ruleId, { why, count }]) => {
+  const notes: string[] = [];
+  for (const [provider, count] of Object.entries(result.skippedByProvider)) {
+    if (count > 0) {
+      notes.push(`${count} ${provider} ${count === 1 ? 'session' : 'sessions'} not checked: only Claude Code transcripts are read`);
+    }
+  }
+  if (result.unreadableRows > 0) {
+    const n = result.unreadableRows;
+    notes.push(`${n} ${n === 1 ? 'message' : 'messages'} could not be read`);
+  }
+  for (const [ruleId, { why, count }] of Object.entries(result.skippedRules)) {
     const calls = count === 1 ? 'call' : 'calls';
-    return `${ruleId}: ${count} ${calls} not checked — ${SKIP_REASON[why] ?? why}`;
-  });
+    const reason = (SKIP_REASON as Record<string, string | undefined>)[why] ?? why;
+    notes.push(`${ruleId}: ${count} ${calls} not checked — ${reason}`);
+  }
   const cut = result.truncatedSessions.length;
   if (cut > 0) {
     const sessions = cut === 1 ? 'session had' : 'sessions had';
@@ -147,6 +188,7 @@ function notesOf(result: DryRunResult): string[] {
 export function DryRunPanel(props: { host: PanelHost }): JSX.Element {
   const { host } = props;
   const [files, setFiles] = useState<HarnessFileRef[] | null>(null);
+  const [skippedFolder, setSkippedFolder] = useState<string | null>(null);
   const [picked, setPicked] = useState(0);
   const [count, setCount] = useState(String(DEFAULT_SESSIONS));
   const [roles, setRoles] = useState<string[]>([]);
@@ -159,9 +201,11 @@ export function DryRunPanel(props: { host: PanelHost }): JSX.Element {
   // Find the harness files once, when the panel opens.
   useEffect(() => {
     let live = true;
-    listHarnessFiles(host)
+    findHarnessFiles(host)
       .then((found) => {
-        if (live) setFiles(found);
+        if (!live) return;
+        setFiles(found.files);
+        setSkippedFolder(found.skipped);
       })
       .catch((e: unknown) => {
         if (!live) return;
@@ -178,6 +222,7 @@ export function DryRunPanel(props: { host: PanelHost }): JSX.Element {
   // Read the chosen file to fill the role picker.
   useEffect(() => {
     let live = true;
+    setError(null);
     setRole('');
     setRoles([]);
     if (!chosen) return undefined;
@@ -229,6 +274,14 @@ export function DryRunPanel(props: { host: PanelHost }): JSX.Element {
 
   const Transcript = host.components?.SessionTranscript;
   const notes = result ? notesOf(result) : [];
+  // `summaryLine` says "No sessions found" for zero checked sessions. That is wrong when
+  // sessions exist and only their provider kept them out.
+  const summary =
+    result === null
+      ? ''
+      : result.sessionsChecked === 0 && skippedSessionCount(result) > 0
+        ? NO_CLAUDE_SESSIONS
+        : summaryLine(result);
 
   return (
     <div
@@ -249,6 +302,13 @@ export function DryRunPanel(props: { host: PanelHost }): JSX.Element {
         {files !== null && files.length === 0 && (
           <div className="dry-run-empty-picker" style={{ color: 'var(--nim-text-muted)' }}>
             {EMPTY_PICKER}
+            {skippedFolder === null ? WINDOWS_NOTE : ` ${skippedFolder}`}
+          </div>
+        )}
+
+        {files !== null && files.length > 0 && skippedFolder !== null && (
+          <div className="dry-run-skipped-folder" style={{ color: 'var(--nim-text-muted)' }}>
+            {skippedFolder}
           </div>
         )}
 
@@ -302,7 +362,7 @@ export function DryRunPanel(props: { host: PanelHost }): JSX.Element {
         {result !== null && (
           <>
             <div className="dry-run-summary" style={{ fontWeight: 600 }}>
-              {summaryLine(result)}
+              {summary}
             </div>
             {notes.map((note) => (
               <div key={note} className="dry-run-note" style={{ color: 'var(--nim-text-muted)' }}>

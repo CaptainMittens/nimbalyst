@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as rtl from '@testing-library/react';
 import type { ExecResult, PanelHost } from '@nimbalyst/extension-sdk';
 import { MESSAGES_SQL, SESSIONS_SQL } from '../dryRun/sql';
-import { listHarnessFiles, readHarnessFile } from '../panel/harnessFiles';
+import { findHarnessFiles, listHarnessFiles, readHarnessFile } from '../panel/harnessFiles';
 import { DryRunPanel } from '../panel/DryRunPanel';
 
 const { render, screen, fireEvent, cleanup, waitFor } = rtl;
@@ -35,6 +35,23 @@ rules:
 /** The text shown when the picker finds no file. */
 const EMPTY_PICKER =
   'No harness files found. Add one to .nimbalyst/harnesses/. On Windows the picker does not work in this version.';
+
+/** A harness with a role and a wall rule that applies to that role only. */
+const ROLE_HARNESS_TEXT = `harness: role-check
+version: 1
+roles:
+  builder: {}
+rules:
+  - id: builder-no-force-push
+    when: before-tool
+    then: deny
+    strength: wall
+    reason: Builders never force push.
+    if:
+      tool: Bash
+      command: 'git push.*--force'
+      role: [builder]
+`;
 
 /**
  * Builds the answer of a command that ended well or badly.
@@ -63,6 +80,8 @@ interface FakeHostOptions {
   lsExit?: number;
   /** The text `cat` prints. Default: the force-push harness. */
   fileText?: string;
+  /** The answer of `cat`, from the command. Wins over `fileText`. */
+  cat?: (cmd: string) => ExecResult;
   /** The folder `getGlobalBasePath` returns. Default: `/g`. */
   globalBase?: string;
   /** The answer of `data.query`, from the SQL text and the parameters. Default: no rows. */
@@ -86,7 +105,7 @@ function fakeHost(options: FakeHostOptions = {}) {
   const exec = vi.fn(async (cmd: string): Promise<ExecResult> => {
     if (cmd.startsWith('ls -1 -- ')) return execResult(options.userLs ?? '', options.lsExit);
     if (cmd.startsWith('ls -1 ')) return execResult(options.projectLs ?? 'team.harness\n', options.lsExit);
-    if (cmd.startsWith('cat -- ')) return execResult(options.fileText ?? HARNESS_TEXT);
+    if (cmd.startsWith('cat -- ')) return options.cat ? options.cat(cmd) : execResult(options.fileText ?? HARNESS_TEXT);
     return execResult('', 127);
   });
   const query = vi.fn(async (sql: string, params?: unknown[]) => (options.query ? options.query(sql, params) : []));
@@ -168,6 +187,21 @@ function summaryText(container: HTMLElement): string | undefined {
   return container.querySelector('.dry-run-summary')?.textContent ?? undefined;
 }
 
+/**
+ * Reads the notes of the panel as one text.
+ *
+ * Args:
+ *     container::HTMLElement
+ *         The root of the rendered panel.
+ *
+ * Returns:
+ *     string
+ *         The text of every note, one per line.
+ */
+function notesText(container: HTMLElement): string {
+  return Array.from(container.querySelectorAll('.dry-run-note'), (el) => el.textContent).join('\n');
+}
+
 describe('listHarnessFiles', () => {
   /** A name with a `;` or a wrong ending never reaches a later shell command. */
   it('listHarnessFiles keeps only valid names', async () => {
@@ -187,6 +221,16 @@ describe('listHarnessFiles', () => {
     const files = await listHarnessFiles(host);
     expect(exec.mock.calls.some(([cmd]) => String(cmd).includes("/g'x"))).toBe(false);
     expect(files.some((file) => file.folder === 'user')).toBe(false);
+  });
+
+  /** A skipped user folder comes back with a reason, so the panel can say why the list is short. */
+  it('findHarnessFiles gives a skip reason when the base path has a single quote', async () => {
+    const { host } = fakeHost({ globalBase: "/Users/O'Brien", projectLs: 'a.harness\n' });
+    const found = await findHarnessFiles(host);
+    expect(found.files).toEqual([{ folder: 'project', dir: '.nimbalyst/harnesses', name: 'a.harness' }]);
+    expect(found.skipped).toContain('single quote');
+    const normal = await findHarnessFiles(fakeHost().host);
+    expect(normal.skipped).toBeNull();
   });
 
   /** The two commands have the exact form of the spec. */
@@ -218,6 +262,24 @@ describe('readHarnessFile', () => {
 
     const failing = { exec: vi.fn(async () => execResult('', 1)) };
     await expect(readHarnessFile(failing, ref)).rejects.toThrow();
+  });
+});
+
+describe('readHarnessFile guard', () => {
+  /** A name that is not plain `.harness` text never reaches the shell. */
+  it('a bad name throws and exec does not run', async () => {
+    const { host, exec } = fakeHost();
+    const ref = { folder: 'project' as const, dir: '.nimbalyst/harnesses', name: 'x;y.harness' };
+    await expect(readHarnessFile(host, ref)).rejects.toThrow('not allowed');
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  /** A single quote in the folder would break out of the quotes, so the read is refused. */
+  it('a single quote in the folder throws and exec does not run', async () => {
+    const { host, exec } = fakeHost();
+    const ref = { folder: 'user' as const, dir: "/g'x/harnesses", name: 'team.harness' };
+    await expect(readHarnessFile(host, ref)).rejects.toThrow('not allowed');
+    expect(exec).not.toHaveBeenCalled();
   });
 });
 
@@ -305,5 +367,110 @@ describe('DryRunPanel', () => {
     const { host } = fakeHost({ lsExit: 1 });
     const { container } = render(<DryRunPanel host={host} />);
     await waitFor(() => expect(container.querySelector('.dry-run-empty-picker')?.textContent).toBe(EMPTY_PICKER));
+  });
+
+  /** Sessions of another provider must show as a note, not as "No sessions found". */
+  it('shows a note for sessions skipped by provider and not the empty state', async () => {
+    const { host } = fakeHost({
+      query: (sql) =>
+        sql === SESSIONS_SQL
+          ? [1, 2, 3].map((n) => ({ id: `c${n}`, title: `C${n}`, provider: 'codex', created_at: '2026-11-20T10:00:00Z' }))
+          : [],
+    });
+    const container = await renderAndRun(host);
+    await waitFor(() => expect(container.querySelector('.dry-run-summary')).not.toBeNull());
+    expect(summaryText(container)).not.toBe('No sessions found');
+    expect(notesText(container)).toContain('3 codex sessions not checked: only Claude Code transcripts are read');
+  });
+
+  /** A message that is not JSON shows as a note, with the right singular and plural. */
+  it('shows a note for messages that could not be read', async () => {
+    const rows = (bad: number) => (sql: string) =>
+      sql === SESSIONS_SQL
+        ? [{ id: 's1', title: 'A', provider: 'claude-code', created_at: '2026-11-20T10:00:00Z' }]
+        : Array.from({ length: bad }, (_, i) => ({
+            id: i + 1,
+            session_id: 's1',
+            created_at: '2026-11-20T10:00:01Z',
+            hidden: 0,
+            content: 'not json',
+          }));
+    const two = await renderAndRun(fakeHost({ query: rows(2) }).host);
+    await waitFor(() => expect(notesText(two)).toContain('2 messages could not be read'));
+    cleanup();
+    const one = await renderAndRun(fakeHost({ query: rows(1) }).host);
+    await waitFor(() => expect(notesText(one)).toContain('1 message could not be read'));
+  });
+
+  /** The skip note names the rule, the count and the reason; a chosen role reaches the checker. */
+  it('shows the skipped-rule note, and the chosen role turns the call into a hit', async () => {
+    const { host } = fakeHost({ fileText: ROLE_HARNESS_TEXT, query: oneSessionRows });
+    const container = await renderAndRun(host);
+    await waitFor(() =>
+      expect(notesText(container)).toContain('builder-no-force-push: 1 call not checked — no role is chosen'),
+    );
+    expect(container.querySelectorAll('tr.dry-run-row')).toHaveLength(0);
+    cleanup();
+
+    const second = fakeHost({ fileText: ROLE_HARNESS_TEXT, query: oneSessionRows });
+    const { container: root } = render(<DryRunPanel host={second.host} />);
+    await screen.findByRole('option', { name: 'builder' });
+    fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'builder' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    await waitFor(() => expect(root.querySelectorAll('tr.dry-run-row')).toHaveLength(1));
+    expect(notesText(root)).toBe('');
+  });
+
+  /** A session that reaches the message limit gets a note. */
+  it('shows the truncated-session note', async () => {
+    const { host } = fakeHost({
+      query: (sql) =>
+        sql === SESSIONS_SQL
+          ? [{ id: 's1', title: 'A', provider: 'claude-code', created_at: '2026-11-20T10:00:00Z' }]
+          : Array.from({ length: 5000 }, (_, i) => ({
+              id: i + 1,
+              session_id: 's1',
+              created_at: '2026-11-20T10:00:01Z',
+              hidden: 1,
+              content: '{}',
+            })),
+    });
+    const container = await renderAndRun(host);
+    await waitFor(() =>
+      expect(notesText(container)).toContain('1 session had more than 5000 tool messages; only the first 5000 were checked'),
+    );
+  });
+
+  /** An empty number field means the default of 20, not 1. */
+  it('an empty N field uses the default of 20', async () => {
+    const { host, query } = fakeHost({ query: () => [] });
+    render(<DryRunPanel host={host} />);
+    await screen.findByLabelText('Harness file');
+    fireEvent.change(screen.getByLabelText('Sessions to check'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    await waitFor(() => expect(query).toHaveBeenCalledWith(SESSIONS_SQL, ['/ws', 20]));
+  });
+
+  /** A good file picked after a bad one clears the old error. */
+  it('picking a good file clears the error of the bad file', async () => {
+    const { host } = fakeHost({
+      projectLs: 'bad.harness\ngood.harness\n',
+      cat: (cmd) => (cmd.includes('bad.harness') ? execResult('', 1) : execResult(HARNESS_TEXT)),
+    });
+    render(<DryRunPanel host={host} />);
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('bad.harness');
+    fireEvent.change(screen.getByLabelText('Harness file'), { target: { value: '1' } });
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  /** A skipped user folder shows its reason, and the Windows note stays away. */
+  it('a base path with a single quote shows the skip reason instead of the Windows note', async () => {
+    const { host } = fakeHost({ globalBase: "/Users/O'Brien", projectLs: '' });
+    const { container } = render(<DryRunPanel host={host} />);
+    await waitFor(() => expect(container.querySelector('.dry-run-empty-picker')).not.toBeNull());
+    const text = container.querySelector('.dry-run-empty-picker')?.textContent ?? '';
+    expect(text).toContain('single quote');
+    expect(text).not.toContain('Windows');
   });
 });
