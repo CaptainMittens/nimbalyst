@@ -10,7 +10,7 @@ import * as rtl from '@testing-library/react';
 import type { Document } from 'yaml';
 import { RulePanel } from '../canvas/RulePanel';
 import { parseHarness, serializeHarness } from '../schema';
-import type { Rule } from '../schema';
+import type { Harness, Rule } from '../schema';
 import { TEMPLATES } from '../templates';
 
 const { render, screen, fireEvent, cleanup, within } = rtl;
@@ -28,26 +28,43 @@ afterEach(cleanup);
  * Args:
  *     nodeId::string
  *         The id of the box, for example `phase:build`.
- *     options::{ readOnly?: boolean; doc?: Document }
+ *     options::{ readOnly?: boolean; doc?: Document; harness?: Harness }
  *         `readOnly` turns the panel read only. `doc` replaces the document, so a test
- *         can show a panel whose file no longer holds a rule.
+ *         can show a panel whose file no longer holds a rule. `harness` replaces the
+ *         typed content in the same way.
  *
  * Returns:
- *     { onChange: ReturnType<typeof vi.fn>; container: HTMLElement }
- *         The spy that receives each new document, and the root of the rendered panel.
+ *     { onChange: ReturnType<typeof vi.fn>; container: HTMLElement; show: (nodeId: string, doc?: Document, harness?: Harness) => void }
+ *         The spy that receives each new document, the root of the rendered panel, and
+ *         `show`, which draws the same panel again with a new box, document or harness
+ *         (the way the parent does after a change to the file).
  */
-function renderPanel(nodeId: string, options: { readOnly?: boolean; doc?: Document } = {}) {
+function renderPanel(nodeId: string, options: { readOnly?: boolean; doc?: Document; harness?: Harness } = {}) {
   const onChange = vi.fn();
-  const { container } = render(
-    <RulePanel
-      doc={options.doc ?? DOC}
-      harness={HARNESS}
-      nodeId={nodeId}
-      readOnly={options.readOnly ?? false}
-      onChange={onChange}
-    />,
+  const panel = (id: string, doc: Document, harness: Harness) => (
+    <RulePanel doc={doc} harness={harness} nodeId={id} readOnly={options.readOnly ?? false} onChange={onChange} />
   );
-  return { onChange, container };
+  const { container, rerender } = render(panel(nodeId, options.doc ?? DOC, options.harness ?? HARNESS));
+  const show = (id: string, doc: Document = options.doc ?? DOC, harness: Harness = options.harness ?? HARNESS) =>
+    rerender(panel(id, doc, harness));
+  return { onChange, container, show };
+}
+
+/**
+ * Makes a copy of the lead-and-children file with one change, and reads it back.
+ *
+ * Args:
+ *     change::(doc: Document) => void
+ *         Changes the copy of the document.
+ *
+ * Returns:
+ *     { doc: Document; harness: Harness }
+ *         The changed document and its re-parsed typed content.
+ */
+function changedFile(change: (doc: Document) => void): { doc: Document; harness: Harness } {
+  const doc = PARSED.doc.clone();
+  change(doc);
+  return { doc, harness: parseHarness(serializeHarness(doc)).harness! };
 }
 
 /**
@@ -146,10 +163,9 @@ describe('RulePanel', () => {
   it('Delete on a card calls onChange with a Document that has no plan-before-edit', () => {
     const { onChange, container } = renderPanel('phase:build');
     fireEvent.click(within(cardOf(container, 'plan-before-edit')).getByRole('button', { name: /^Delete / }));
-    expect(onChange).toHaveBeenCalledTimes(1);
-    const text = serializeHarness(onChange.mock.calls[0][0] as Document);
-    expect(text).not.toContain('plan-before-edit');
-    expect(text).toContain('only-opus-git');
+    const file = savedFile(onChange);
+    expect(file.errors).toEqual([]);
+    expect(file.harness?.rules?.map((r) => r.id)).toEqual(HARNESS.rules!.map((r) => r.id).filter((id) => id !== 'plan-before-edit'));
   });
 
   /** Success criterion 9: a read only panel cannot add, edit or delete. */
@@ -212,6 +228,7 @@ describe('RulePanel', () => {
     openAddForm({ id: 'my-rule', then: 'allow', strength: 'log' });
     fireEvent.click(screen.getByRole('button', { name: /save/i }));
     expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toBe('strength: A rule with then: allow needs strength: wall');
   });
 
   /** An edit puts the new rule in the old place and keeps the fields the form does not show. */
@@ -234,7 +251,7 @@ describe('RulePanel', () => {
     const { onChange, container } = renderPanel('phase:build', { doc: withoutRule });
     fireEvent.click(within(cardOf(container, 'plan-before-edit')).getByRole('button', { name: /^Delete / }));
     expect(onChange).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert').textContent).toMatch(/plan-before-edit/);
+    expect(screen.getByRole('alert').textContent).toBe('The rule "plan-before-edit" is not in the file any more.');
   });
 
   /** A new rule cannot take the id of a rule that the file already has. */
@@ -244,5 +261,162 @@ describe('RulePanel', () => {
     fireEvent.click(screen.getByRole('button', { name: /save/i }));
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByRole('alert').textContent).toMatch(/only-opus-git/);
+  });
+
+  /** A rule added on a phase box starts on that phase, so the new card stays on the box the user clicked. */
+  it('a rule added on a phase box saves with that phase and the box lists it', () => {
+    const { onChange, container, show } = renderPanel('phase:build');
+    openAddForm({ id: 'my-rule' });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    const file = savedFile(onChange);
+    expect(file.errors).toEqual([]);
+    expect((ruleOf(file, 'my-rule').if as { phase?: unknown }).phase).toBe('build');
+    show('phase:build', onChange.mock.calls[0][0] as Document, file.harness!);
+    cardOf(container, 'my-rule');
+  });
+
+  /** A rule added on a role box starts with that role as a list. */
+  it('a rule added on a role box saves with that role in a list', () => {
+    const { onChange } = renderPanel('role:scout');
+    openAddForm({ id: 'my-rule' });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(ruleOf(savedFile(onChange), 'my-rule').if).toEqual({ role: ['scout'] });
+  });
+
+  /** A rule added on the global box starts with no condition. */
+  it('a rule added on the global box saves with an empty condition', () => {
+    const { onChange } = renderPanel('global-rules');
+    openAddForm({ id: 'my-rule' });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(ruleOf(savedFile(onChange), 'my-rule').if).toEqual({});
+  });
+
+  /** A new id on an edited rule renames it and leaves it where it was in the list. */
+  it('renaming a rule keeps its place in the file', () => {
+    const { onChange, container } = renderPanel('phase:build');
+    fireEvent.click(within(cardOf(container, 'plan-before-edit')).getByRole('button', { name: /^Edit / }));
+    fill('Id', 'plan-first');
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    const file = savedFile(onChange);
+    expect(file.errors).toEqual([]);
+    expect(file.harness?.rules?.map((r) => r.id)).toEqual(HARNESS.rules!.map((r) => (r.id === 'plan-before-edit' ? 'plan-first' : r.id)));
+  });
+
+  /** A rename onto the id of another rule would repeat an id, so nothing saves. */
+  it('renaming a rule to an id that another rule has does not save', () => {
+    const { onChange, container } = renderPanel('phase:build');
+    fireEvent.click(within(cardOf(container, 'plan-before-edit')).getByRole('button', { name: /^Edit / }));
+    fill('Id', 'only-opus-git');
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toMatch(/only-opus-git/);
+  });
+
+  /** A phase that the harness does not have is an error in the file, so nothing saves. */
+  it('a rule for an unknown phase does not save', () => {
+    const { onChange } = renderPanel('global-rules');
+    openAddForm({ id: 'my-rule' });
+    fill('phase', 'nope');
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toMatch(/"nope" is not in phases/);
+  });
+
+  /** The `role` key is always a list in the file, even for one name. */
+  it('a single role value saves as a list', () => {
+    const { onChange } = renderPanel('global-rules');
+    openAddForm({ id: 'my-rule' });
+    fill('role', 'lead');
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(ruleOf(savedFile(onChange), 'my-rule').if).toEqual({ role: ['lead'] });
+  });
+
+  /** Empty words between commas drop out of the list. */
+  it('a list with an empty word between commas saves the other words', () => {
+    const { onChange } = renderPanel('global-rules');
+    openAddForm({ id: 'my-rule' });
+    fill('role_not', 'lead, , ship');
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(ruleOf(savedFile(onChange), 'my-rule').if).toEqual({ role_not: ['lead', 'ship'] });
+  });
+
+  /** A command of only spaces is an empty input, so its key stays out of the file. */
+  it('a command of only spaces leaves the command key out', () => {
+    const { onChange } = renderPanel('global-rules');
+    openAddForm({ id: 'my-rule' });
+    fill('command', '   ');
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(ruleOf(savedFile(onChange), 'my-rule').if).toEqual({});
+  });
+
+  /** A field that was a list in the file stays a list after an edit, even with one value. */
+  it('editing a rule keeps a one value list as a list', () => {
+    const index = HARNESS.rules!.findIndex((r) => r.id === 'plan-before-edit');
+    const file = changedFile((doc) => doc.setIn(['rules', index, 'if', 'tool'], doc.createNode(['Edit'])));
+    const { onChange, container } = renderPanel('phase:build', file);
+    fireEvent.click(within(cardOf(container, 'plan-before-edit')).getByRole('button', { name: /^Edit / }));
+    fill('Reason', 'Plan first.');
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(ruleOf(savedFile(onChange), 'plan-before-edit').if).toEqual({ tool: ['Edit'], phase_before: 'build' });
+  });
+
+  /** The form does not show `locked` and `source`, and an edit must not drop them. */
+  it('editing a rule keeps its locked and source fields', () => {
+    const index = HARNESS.rules!.findIndex((r) => r.id === 'protect-harness');
+    const file = changedFile((doc) => doc.setIn(['rules', index, 'source'], 'imported:CLAUDE.md'));
+    const { onChange, container } = renderPanel('global-rules', file);
+    fireEvent.click(within(cardOf(container, 'protect-harness')).getByRole('button', { name: /^Edit / }));
+    fill('Reason', 'Hands off.');
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    const rule = ruleOf(savedFile(onChange), 'protect-harness');
+    expect(rule.locked).toBe(true);
+    expect(rule.source).toBe('imported:CLAUDE.md');
+  });
+
+  /** When the file changes under an open edit form (for example an undo), Save must not bring the old values back. */
+  it('an open edit form follows a change to its rule in the file', () => {
+    const { onChange, container, show } = renderPanel('phase:build');
+    fireEvent.click(within(cardOf(container, 'plan-before-edit')).getByRole('button', { name: /^Edit / }));
+    const index = HARNESS.rules!.findIndex((r) => r.id === 'plan-before-edit');
+    const file = changedFile((doc) => doc.setIn(['rules', index, 'reason'], 'Changed elsewhere.'));
+    show('phase:build', file.doc, file.harness);
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(ruleOf(savedFile(onChange), 'plan-before-edit').reason).toBe('Changed elsewhere.');
+  });
+
+  /** A message from a failed save goes away when the user starts to edit another rule. */
+  it('starting an edit clears the message of an earlier failed save', () => {
+    const { container } = renderPanel('global-rules');
+    openAddForm({ id: 'only-opus-git' });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(screen.getByRole('alert').textContent).toMatch(/only-opus-git/);
+    fireEvent.click(within(cardOf(container, 'no-wait-for-next')).getByRole('button', { name: /^Edit / }));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  /** A new box starts with no open form. */
+  it('showing another box closes the open form', () => {
+    const { show } = renderPanel('phase:build');
+    fireEvent.click(screen.getByRole('button', { name: /add rule/i }));
+    expect(screen.queryByLabelText('Id')).not.toBeNull();
+    show('global-rules');
+    expect(screen.queryByLabelText('Id')).toBeNull();
+  });
+
+  /** The global box lists the budgets of the file. */
+  it('the global box shows the budgets', () => {
+    const { container } = renderPanel('global-rules');
+    const text = container.querySelector('.rule-panel-budgets')?.textContent ?? '';
+    expect(text).toContain('children_at_once: 4');
+    expect(text).toContain('max_cost_usd: 25');
+  });
+
+  /** A file with no budgets shows no Budgets header. */
+  it('the global box shows no Budgets header when the file has no budgets', () => {
+    const file = changedFile((doc) => {
+      doc.delete('budgets');
+    });
+    renderPanel('global-rules', file);
+    expect(screen.queryByText(/Budgets/)).toBeNull();
   });
 });

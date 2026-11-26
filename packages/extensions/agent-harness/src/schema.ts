@@ -420,7 +420,8 @@ export function addRule(doc: Document, rule: Rule): Document {
 }
 
 /**
- * Finds where the rule with an id sits in the rules list of a document.
+ * Finds where the rule with an id sits in the rules list of a document. `setRule`
+ * uses it, and so does the rule side panel, to check that a rule is still in the file.
  *
  * Args:
  *     doc::Document
@@ -432,7 +433,7 @@ export function addRule(doc: Document, rule: Rule): Document {
  *     number
  *         The position in the list, or -1 when no rule has that id.
  */
-function indexOfRule(doc: Document, id: string): number {
+export function indexOfRule(doc: Document, id: string): number {
   const rules = doc.get('rules', true);
   return isSeq(rules) ? rules.items.findIndex((item) => isMap(item) && item.get('id') === id) : -1;
 }

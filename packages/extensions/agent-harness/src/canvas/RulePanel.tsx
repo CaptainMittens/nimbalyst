@@ -10,14 +10,16 @@
  * that would leave the file with an error (for example a repeated rule id) does not
  * reach `onChange`.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import type { Document } from 'yaml';
-import { addRule, deleteRule, parseHarness, serializeHarness, setRule } from '../schema';
+import { addRule, deleteRule, indexOfRule, parseHarness, serializeHarness, setRule } from '../schema';
 import type { Harness, Rule } from '../schema';
 import { buildGraph } from './buildGraph';
+import type { GraphNode } from './buildGraph';
 import { RuleCard } from './RuleCard';
 import { RuleForm } from './RuleForm';
+import type { RuleFormProps } from './RuleForm';
 
 /** What the panel needs from its parent. */
 export interface RulePanelProps {
@@ -37,26 +39,26 @@ export interface RulePanelProps {
 type Mode = { kind: 'add' } | { kind: 'edit'; id: string } | null;
 
 /**
- * Checks whether the document holds a rule with an id. `setRule` and `deleteRule`
- * do nothing when the id is missing, so the panel asks first.
+ * Chooses what a new rule starts with, so the new card stays on the box that the user
+ * clicked. A phase box sets `phase`. A role box sets `role`. The global box sets nothing.
  *
  * Args:
- *     doc::Document
- *         The document to read.
- *     id::string
- *         The rule id.
+ *     node::GraphNode
+ *         The chosen box.
  *
  * Returns:
- *     boolean
- *         True when the rules list of the document has a rule with that id.
+ *     RuleFormProps['preset']
+ *         The text for the `phase` or `role` input, or an empty object for the global box.
  */
-function fileHasRule(doc: Document, id: string): boolean {
-  const rules = (doc.toJS() as { rules?: { id?: unknown }[] } | null)?.rules;
-  return Array.isArray(rules) && rules.some((rule) => rule?.id === id);
+function presetFor(node: GraphNode): RuleFormProps['preset'] {
+  if (node.kind === 'phase') return { phase: node.label };
+  if (node.kind === 'role') return { role: node.label };
+  return {};
 }
 
 /**
  * Shows the rule cards, the add and edit form, and (on the global box) the budgets.
+ * Each box gets its own state, so a new box starts with no open form and no message.
  *
  * Args:
  *     props::RulePanelProps
@@ -67,16 +69,27 @@ function fileHasRule(doc: Document, id: string): boolean {
  *     JSX.Element
  *         The panel. Its root has the class `rule-panel`.
  */
-export function RulePanel({ doc, harness, nodeId, readOnly, onChange }: RulePanelProps): JSX.Element {
+export function RulePanel(props: RulePanelProps): JSX.Element {
+  return <RulePanelBox key={props.nodeId} {...props} />;
+}
+
+/**
+ * Shows the panel for one box. The parent keys it by the box id, so the form and the
+ * message reset when the box changes.
+ *
+ * Args:
+ *     props::RulePanelProps
+ *         The document, the typed harness, the chosen box, the read only flag and the
+ *         change handler.
+ *
+ * Returns:
+ *     JSX.Element
+ *         The panel. Its root has the class `rule-panel`.
+ */
+function RulePanelBox({ doc, harness, nodeId, readOnly, onChange }: RulePanelProps): JSX.Element {
   const [mode, setMode] = useState<Mode>(null);
   const [error, setError] = useState<string | null>(null);
   const node = useMemo(() => buildGraph(harness).nodes.find((n) => n.id === nodeId), [harness, nodeId]);
-
-  // A new box starts with no open form and no message.
-  useEffect(() => {
-    setMode(null);
-    setError(null);
-  }, [nodeId]);
 
   if (!node) {
     return <div className="rule-panel">No box has the id {nodeId}.</div>;
@@ -95,7 +108,7 @@ export function RulePanel({ doc, harness, nodeId, readOnly, onChange }: RulePane
    *         The id of the rule on the clicked card.
    */
   function handleDelete(id: string): void {
-    if (!fileHasRule(doc, id)) {
+    if (indexOfRule(doc, id) === -1) {
       setError(`The rule "${id}" is not in the file any more.`);
       return;
     }
@@ -114,7 +127,7 @@ export function RulePanel({ doc, harness, nodeId, readOnly, onChange }: RulePane
   function handleSave(rule: Rule): void {
     let next: Document;
     if (mode?.kind === 'edit') {
-      if (!fileHasRule(doc, mode.id)) {
+      if (indexOfRule(doc, mode.id) === -1) {
         setError(`The rule "${mode.id}" is not in the file any more.`);
         return;
       }
@@ -160,8 +173,11 @@ export function RulePanel({ doc, harness, nodeId, readOnly, onChange }: RulePane
       )}
       {mode !== null && !readOnly && (mode.kind === 'add' || editing !== null) && (
         <RuleForm
-          key={mode.kind === 'edit' ? `edit:${mode.id}` : 'add'}
+          // The key holds the current text of the rule, so a change to the file under
+          // an open edit form (for example an undo) opens the form again with the new values.
+          key={mode.kind === 'edit' ? `edit:${mode.id}:${JSON.stringify(editing)}` : 'add'}
           initial={editing}
+          preset={presetFor(node)}
           phases={harness.phases ?? []}
           roles={Object.keys(harness.roles ?? {})}
           onSave={handleSave}
@@ -184,7 +200,7 @@ export function RulePanel({ doc, harness, nodeId, readOnly, onChange }: RulePane
           onDelete={() => handleDelete(rule.id)}
         />
       ))}
-      {node.kind === 'global' && (
+      {node.kind === 'global' && Object.keys(harness.budgets ?? {}).length > 0 && (
         <div className="rule-panel-budgets">
           <h4 style={{ margin: 0 }}>Budgets (read only)</h4>
           {Object.entries(harness.budgets ?? {}).map(([name, value]) => (

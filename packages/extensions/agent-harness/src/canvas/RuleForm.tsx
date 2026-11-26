@@ -13,7 +13,7 @@
  * any `package.json` of the repo.
  */
 import { useId, useState } from 'react';
-import type { FormEvent, JSX } from 'react';
+import type { JSX, SubmitEvent } from 'react';
 import { RuleSchema } from '../schema';
 import type { Rule } from '../schema';
 
@@ -25,6 +25,12 @@ export interface RuleFormProps {
   phases: string[];
   /** The role names of the harness, offered as suggestions. */
   roles: string[];
+  /**
+   * The text to put in the `phase` and `role` inputs of a new rule, so the new card
+   * stays on the box that the user clicked. Ignored when `initial` is set. The user
+   * can still clear the inputs.
+   */
+  preset?: { phase?: string; role?: string };
   /** Called with a rule that passed the checks. */
   onSave: (rule: Rule) => void;
   /** Called when the user clicks Cancel. */
@@ -71,34 +77,62 @@ function toText(value: unknown): string {
  * Args:
  *     initial::Rule | null
  *         The rule to edit, or null for a new rule.
+ *     preset::{ phase?: string; role?: string } | undefined
+ *         The `phase` and `role` text for a new rule. Used only when `initial` is null.
  *
  * Returns:
  *     ConditionText
- *         The text of each input. All empty unless the rule is a `before-tool` rule.
+ *         The text of each input. All empty, except the preset, unless the rule is a
+ *         `before-tool` rule.
  */
-function initialConditionText(initial: Rule | null): ConditionText {
+function initialConditionText(initial: Rule | null, preset?: RuleFormProps['preset']): ConditionText {
   const out = Object.fromEntries(CONDITION_KEYS.map((key) => [key, ''])) as ConditionText;
-  if (initial?.when !== 'before-tool') return out;
+  if (initial === null) {
+    out.phase = preset?.phase ?? '';
+    out.role = preset?.role ?? '';
+    return out;
+  }
+  if (initial.when !== 'before-tool') return out;
   for (const key of CONDITION_KEYS) out[key] = toText(initial.if[key]);
   return out;
 }
 
 /**
+ * Finds the condition keys that the rule to edit stores as a list.
+ *
+ * Args:
+ *     initial::Rule | null
+ *         The rule to edit, or null for a new rule.
+ *
+ * Returns:
+ *     Set<ConditionKey>
+ *         The keys whose stored value is a list. Empty for a new rule and for a rule
+ *         that is not a `before-tool` rule.
+ */
+function listKeysOf(initial: Rule | null): Set<ConditionKey> {
+  if (initial?.when !== 'before-tool') return new Set();
+  return new Set(CONDITION_KEYS.filter((key) => Array.isArray(initial.if[key])));
+}
+
+/**
  * Turns the text of the condition inputs into the `if` map of a rule.
  *
- * `tool`, `path` and `phase` take one value, or a list when the text holds a comma.
- * `role` and `role_not` always make a list. `command` and `phase_before` stay one
- * string. An empty input leaves its key out.
+ * `tool`, `path` and `phase` take one value, or a list when the text holds a comma
+ * or when the rule stored that key as a list before the edit. `role` and `role_not`
+ * always make a list. `command` and `phase_before` stay one string. An input with
+ * only spaces counts as empty. An empty input leaves its key out.
  *
  * Args:
  *     text::ConditionText
  *         The text of each input.
+ *     listKeys::Set<ConditionKey>
+ *         The keys that must save as a list even with one value.
  *
  * Returns:
  *     Record<string, string | string[]>
  *         The `if` map.
  */
-function buildCondition(text: ConditionText): Record<string, string | string[]> {
+function buildCondition(text: ConditionText, listKeys: Set<ConditionKey>): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {};
   for (const key of CONDITION_KEYS) {
     const raw = text[key];
@@ -107,11 +141,12 @@ function buildCondition(text: ConditionText): Record<string, string | string[]> 
       .map((word) => word.trim())
       .filter((word) => word !== '');
     if (key === 'command') {
-      if (raw !== '') out.command = raw;
+      if (raw.trim() !== '') out.command = raw;
     } else if (key === 'phase_before') {
       if (raw.trim() !== '') out.phase_before = raw.trim();
     } else if (words.length > 0) {
-      out[key] = key === 'role' || key === 'role_not' || raw.includes(',') ? words : words[0];
+      const asList = key === 'role' || key === 'role_not' || raw.includes(',') || listKeys.has(key);
+      out[key] = asList ? words : words[0];
     }
   }
   return out;
@@ -122,20 +157,22 @@ function buildCondition(text: ConditionText): Record<string, string | string[]> 
  *
  * Args:
  *     props::RuleFormProps
- *         The rule to edit (or null), the phase and role names, and the two handlers.
+ *         The rule to edit (or null), the phase and role names, the text for a new
+ *         rule to start with, and the two handlers.
  *
  * Returns:
  *     JSX.Element
  *         The form. Its root has the class `rule-form`.
  */
-export function RuleForm({ initial, phases, roles, onSave, onCancel }: RuleFormProps): JSX.Element {
+export function RuleForm({ initial, phases, roles, preset, onSave, onCancel }: RuleFormProps): JSX.Element {
   const uid = useId();
   const [id, setId] = useState(initial?.id ?? '');
   const [when, setWhen] = useState<string>(initial?.when ?? 'before-tool');
   const [then, setThen] = useState<string>(initial?.then ?? 'deny');
   const [strength, setStrength] = useState<string>(initial?.strength ?? 'wall');
   const [reason, setReason] = useState(initial?.reason ?? '');
-  const [condition, setCondition] = useState<ConditionText>(() => initialConditionText(initial));
+  const [condition, setCondition] = useState<ConditionText>(() => initialConditionText(initial, preset));
+  const [listKeys] = useState(() => listKeysOf(initial));
   const [errors, setErrors] = useState<string[]>([]);
 
   /**
@@ -143,15 +180,15 @@ export function RuleForm({ initial, phases, roles, onSave, onCancel }: RuleFormP
    * order of the file: id, when, if, then, reason, strength, then the extra keys.
    *
    * Args:
-   *     event::FormEvent
+   *     event::SubmitEvent<HTMLFormElement>
    *         The submit event. Its default action stops.
    */
-  function submit(event: FormEvent): void {
+  function submit(event: SubmitEvent<HTMLFormElement>): void {
     event.preventDefault();
     const candidate = {
       id: id.trim(),
       when,
-      if: when === 'before-tool' ? buildCondition(condition) : (initial?.if ?? {}),
+      if: when === 'before-tool' ? buildCondition(condition, listKeys) : (initial?.if ?? {}),
       then,
       reason,
       strength,
