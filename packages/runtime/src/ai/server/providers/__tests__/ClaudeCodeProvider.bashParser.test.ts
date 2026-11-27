@@ -4,10 +4,10 @@ import { parseBashForFileOps } from '../../permissions/BashCommandAnalyzer';
 
 /**
  * Unit tests for Bash command file operation parser
- * Tests the parseBashForFileOps function from bashUtils.ts
+ * Tests the parseBashForFileOps function from BashCommandAnalyzer
  */
 
-describe('bashUtils - Bash Parser', () => {
+describe('BashCommandAnalyzer - Bash Parser', () => {
   const testWorkspace = '/test/workspace';
 
   describe('Output Redirects', () => {
