@@ -1,37 +1,44 @@
 /**
  * Agent Harness extension: the entry point that the host loads.
  *
- * The extension has a custom editor for `.harness` files, a dry run panel and 4 AI
- * tools. The names in `manifest.json` point at the exports of this file. The rules of
- * a harness are not enforced yet: the editor writes them and the dry run only shows
- * which past calls a rule matches.
+ * The extension has a custom editor for `.harness` files, one Agent Harness panel and 4
+ * AI tools. The names in `manifest.json` point at the exports of this file. The rules of
+ * a harness are not enforced yet: the editor and the panel write them, and the dry run
+ * only shows which past calls a rule matches.
  */
 import { HarnessEditor } from './HarnessEditor';
 import { aiTools as harnessAITools } from './aiTools';
-import { DryRunPanel } from './panel/DryRunPanel';
+import { HarnessPanel } from './panel/HarnessPanel';
+import { setFileService, type HarnessFileService } from './panel/fileService';
 
 /**
- * Runs when the host loads the extension. It does nothing, because the editor and
- * the panel start on their first mount.
+ * Runs when the host loads the extension. It stores the host file service, so the
+ * panel can read and write harness files. The editor and the panel start on their
+ * first mount and hold their own state.
+ *
+ * Args:
+ *     context::{ services?: { filesystem?: HarnessFileService } } | undefined
+ *         The context from the host. `services.filesystem` is the file service. When it
+ *         is missing, the panel finds no file service and shows a plain message.
  *
  * Returns:
  *     Promise<void>
  *         A promise that resolves at once.
  */
-export async function activate(): Promise<void> {
-  // No-op. The editor and the panel hold their own state.
+export async function activate(context?: { services?: { filesystem?: HarnessFileService } }): Promise<void> {
+  setFileService(context?.services?.filesystem ?? null);
 }
 
 /**
- * Runs when the host unloads the extension. It does nothing, because the extension
- * holds no resource outside its components.
+ * Runs when the host unloads the extension. It clears the stored file service. The
+ * extension holds no other resource outside its components.
  *
  * Returns:
  *     Promise<void>
  *         A promise that resolves at once.
  */
 export async function deactivate(): Promise<void> {
-  // No-op.
+  setFileService(null);
 }
 
 /**
@@ -42,12 +49,13 @@ export const components = {
 };
 
 /**
- * The panels that `manifest.json` names. The key matches the panel `id`, so `dry-run`
- * is the panel that checks past sessions against a harness.
+ * The panels that `manifest.json` names. The key matches the panel `id`, so `harness`
+ * is the one Agent Harness panel. It holds the file list, the Rules tab and the Dry run
+ * tab, and the Dry run tab checks past sessions against a harness.
  */
 export const panels = {
-  'dry-run': {
-    component: DryRunPanel,
+  harness: {
+    component: HarnessPanel,
   },
 };
 
