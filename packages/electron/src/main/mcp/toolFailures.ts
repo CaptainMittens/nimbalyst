@@ -708,10 +708,23 @@ export interface HabitKeyInput {
   activatedAt: string;
 }
 
-/** The calls of a tool and the failures of a habit key in one window. */
+/**
+ * Holds the counts of one habit key in one window
+ *
+ * Attributes:
+ *     calls::number
+ *         The calls of the tool in the window.
+ *     failures::number
+ *         The failures of the habit key in the window.
+ *     activeDays::number
+ *         The UTC days in the window with a call of any tool. Set for the class
+ *         `no-such-tool` only, because that class is judged by failures per active
+ *         day. A missing tool fails every call, so its failure rate is always 100%.
+ */
 export interface WindowCounts {
   calls: number;
   failures: number;
+  activeDays?: number;
 }
 
 /** The three verdicts. `effective` and `ineffective` are final verdicts. */
@@ -754,8 +767,10 @@ export type ToolFailuresResult = ToolFailureCounts & {
 const NO_CALLS: WindowCounts = { calls: 0, failures: 0 };
 const WINDOW_DAYS = 14;
 const MIN_CALLS = 20;
+const MIN_ACTIVE_DAYS = 3;
 const MIN_BEFORE_FAILURES = 5;
 const MIN_AFTER_FAILURES = 3;
+const NO_SUCH_TOOL_SUFFIX = ':no-such-tool';
 
 /**
  * Moves a UTC day forward or back
@@ -782,23 +797,33 @@ function shiftDay(day: string, offset: number): string {
  * after rate is at most 0.5 times the before rate. `ineffective` means the after
  * window has 3 or more failures and its rate is at least 0.9 times the before rate.
  *
+ * The rate is failures per call. For the class `no-such-tool` it is failures per
+ * active day instead, because a missing tool fails every call and the failures per
+ * call stay at 100% before and after a lesson that works.
+ *
  * Args:
  *     before::WindowCounts
  *         The before window.
  *     after::WindowCounts
  *         The after window.
+ *     perActiveDay::boolean
+ *         True to use failures per active day. False to use failures per call.
  *
  * Returns:
  *     Verdict
- *         `inconclusive` when either window has under 20 calls or the before
- *         window has under 5 failures, or when neither cut-off is met.
+ *         `inconclusive` when either window has under 20 calls (under 3 active
+ *         days for `perActiveDay`) or the before window has under 5 failures, or
+ *         when neither cut-off is met.
  */
-function judge(before: WindowCounts, after: WindowCounts): Verdict {
-  if (before.calls < MIN_CALLS || after.calls < MIN_CALLS) return 'inconclusive';
+function judge(before: WindowCounts, after: WindowCounts, perActiveDay: boolean): Verdict {
+  const base = (w: WindowCounts): number => (perActiveDay ? (w.activeDays ?? 0) : w.calls);
+  const minBase = perActiveDay ? MIN_ACTIVE_DAYS : MIN_CALLS;
+  const [beforeBase, afterBase] = [base(before), base(after)];
+  if (beforeBase < minBase || afterBase < minBase) return 'inconclusive';
   if (before.failures < MIN_BEFORE_FAILURES) return 'inconclusive';
-  if (2 * after.failures * before.calls <= before.failures * after.calls) return 'effective';
-  const tenTimesAfter = 10 * after.failures * before.calls;
-  if (after.failures >= MIN_AFTER_FAILURES && tenTimesAfter >= 9 * before.failures * after.calls) {
+  if (2 * after.failures * beforeBase <= before.failures * afterBase) return 'effective';
+  const tenTimesAfter = 10 * after.failures * beforeBase;
+  if (after.failures >= MIN_AFTER_FAILURES && tenTimesAfter >= 9 * before.failures * afterBase) {
     return 'ineffective';
   }
   return 'inconclusive';
@@ -844,7 +869,9 @@ function sessionStartTimes(rows: ToolFailureRow[]): Map<string, number> {
  *
  * Returns:
  *     WindowCounts
- *         The calls of the tool and the failures of the key in the window.
+ *         The calls of the tool and the failures of the key in the window. For a
+ *         `no-such-tool` key it also holds `activeDays`, the days with a call of
+ *         any tool.
  */
 function countWindow(
   calls: PairedCall[],
@@ -859,10 +886,14 @@ function countWindow(
     c.day <= window.last &&
     (window.startedAfter === undefined ||
       (starts.get(c.sessionId) ?? Number.NEGATIVE_INFINITY) > window.startedAfter);
-  return {
+  const counts: WindowCounts = {
     calls: calls.filter((c) => c.tool === tool && inWindow(c)).length,
     failures: sorted.filter((f) => f.bucket === 'habit' && f.key === habitKey && inWindow(f.call)).length,
   };
+  if (habitKey.endsWith(NO_SUCH_TOOL_SUFFIX)) {
+    counts.activeDays = new Set(calls.filter(inWindow).map((c) => c.day)).size;
+  }
+  return counts;
 }
 
 /**
@@ -898,6 +929,6 @@ export function evaluateHabitKeys(rows: ToolFailureRow[], habitKeys: HabitKeyInp
       { first: shiftDay(day, 1), last: shiftDay(day, WINDOW_DAYS), startedAfter: Date.parse(activatedAt) },
       starts,
     );
-    return { habitKey, before, after, verdict: judge(before, after) };
+    return { habitKey, before, after, verdict: judge(before, after, habitKey.endsWith(NO_SUCH_TOOL_SUFFIX)) };
   });
 }
