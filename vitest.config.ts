@@ -133,7 +133,10 @@ const setupFiles = ['./test-utils/setup.ts', './packages/electron/vitest.setup.t
 // declaratively here instead -- and in each project, since `test.projects`
 // entries do NOT inherit root-level `test` timeouts.
 const TEST_TIMEOUT_MS = 20000;
-const HOOK_TIMEOUT_MS = 20000;
+// The Forgejo CI runner is slow: its SQLite and PGLite `beforeAll`/`beforeEach`
+// hooks run past 20s under load. ci.yml sets NIM_VITEST_HOOK_TIMEOUT_MS for that
+// run only; every other run keeps 20s.
+const HOOK_TIMEOUT_MS = Number(process.env.NIM_VITEST_HOOK_TIMEOUT_MS) || 20000;
 
 // A full `vitest --run` used to emit ~1MB of output, ~90% of it console noise
 // from tests that PASSED (a single info-level log in a hot path can add half a

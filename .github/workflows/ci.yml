@@ -147,6 +147,10 @@ jobs:
 
       - name: Run unit tests
         if: needs.changes.outputs.docs-only != 'true'
+        env:
+          # The Forgejo runner is slow; its database test hooks time out at 20s.
+          # Empty on GitHub, so vitest keeps its 20s default there.
+          NIM_VITEST_HOOK_TIMEOUT_MS: ${{ github.server_url != 'https://github.com' && '120000' || '' }}
         run: |
           set -o pipefail
           node scripts/run-validation.mjs unit 2>&1 | tee /tmp/vitest-ci.log
