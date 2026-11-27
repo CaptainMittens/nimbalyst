@@ -125,6 +125,29 @@ export const ExtensionBackendModulesSection: React.FC<ExtensionBackendModulesSec
     [api, extensionId, reload, workspacePath]
   );
 
+  // Recovery path for a module that never started (for example a first-use
+  // prompt nobody answered): the user enables it here, and the host grants the
+  // listed permissions and starts the module.
+  const handleEnable = useCallback(
+    async (moduleId: string, scope: 'workspace' | 'global') => {
+      if (!api) return;
+      if (!workspacePath && scope === 'workspace') return;
+      setBusyModuleId(moduleId);
+      try {
+        await api.enableModule({
+          extensionId,
+          moduleId,
+          scope,
+          workspacePath: scope === 'workspace' ? workspacePath : undefined,
+        });
+        await reload();
+      } finally {
+        setBusyModuleId(null);
+      }
+    },
+    [api, extensionId, reload, workspacePath]
+  );
+
   if (modules.length === 0) return null;
   if (!api) {
     return (
@@ -214,12 +237,14 @@ export const ExtensionBackendModulesSection: React.FC<ExtensionBackendModulesSec
                   disabledReason={workspacePath ? undefined : 'No workspace open'}
                   busy={busyModuleId === mod.id}
                   onRevoke={() => handleRevoke(mod.id, 'workspace')}
+                  onEnable={() => handleEnable(mod.id, 'workspace')}
                 />
                 <ScopePill
                   label="All workspaces"
                   enabled={globalEnabled}
                   busy={busyModuleId === mod.id}
                   onRevoke={() => handleRevoke(mod.id, 'global')}
+                  onEnable={() => handleEnable(mod.id, 'global')}
                 />
               </div>
             </div>
@@ -236,7 +261,8 @@ const ScopePill: React.FC<{
   disabledReason?: string;
   busy: boolean;
   onRevoke: () => void;
-}> = ({ label, enabled, disabledReason, busy, onRevoke }) => {
+  onEnable: () => void;
+}> = ({ label, enabled, disabledReason, busy, onRevoke, onEnable }) => {
   if (disabledReason) {
     return (
       <span
@@ -249,8 +275,16 @@ const ScopePill: React.FC<{
   }
   if (!enabled) {
     return (
-      <span className="ext-backend-module-scope-pill px-2 py-1 text-xs rounded border border-[var(--nim-border)] text-[var(--nim-text-muted)]">
+      <span className="ext-backend-module-scope-pill inline-flex items-center gap-1 px-2 py-1 text-xs rounded border border-[var(--nim-border)] text-[var(--nim-text-muted)]">
         {label}: not enabled
+        <button
+          type="button"
+          className="ext-backend-module-enable-button ml-1 text-[var(--nim-primary)] hover:underline disabled:opacity-50"
+          onClick={onEnable}
+          disabled={busy}
+        >
+          enable
+        </button>
       </span>
     );
   }

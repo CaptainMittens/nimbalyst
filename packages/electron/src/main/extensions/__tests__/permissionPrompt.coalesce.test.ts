@@ -15,6 +15,7 @@ vi.mock('../../utils/logger', () => ({
 }));
 
 import {
+  listWaitingWorkspacePaths,
   raisePermissionPrompt,
   setPermissionPromptResolver,
   type PermissionPromptRequest,
@@ -77,6 +78,69 @@ describe('raisePermissionPrompt coalescing', () => {
     ]);
 
     expect(calls).toHaveLength(2);
+  });
+
+  it('asks again for each other workspace when the shared answer enabled only the first one', async () => {
+    const calls: PermissionPromptRequest[] = [];
+    const releases: Array<(r: PermissionPromptResolution) => void> = [];
+    setPermissionPromptResolver((r) => {
+      calls.push(r);
+      return new Promise<PermissionPromptResolution>((resolve) => releases.push(resolve));
+    });
+
+    const a = raisePermissionPrompt(req({ workspacePath: '/ws/a' }));
+    const b = raisePermissionPrompt(req({ workspacePath: '/ws/b' }));
+    expect(listWaitingWorkspacePaths('com.example.jupyter', 'jupyter-runtime')).toEqual(['/ws/a', '/ws/b']);
+
+    // "Enable for this workspace" on the shared dialog covers /ws/a only.
+    releases[0]({ decision: 'enable-workspace' });
+    expect(await a).toEqual({ decision: 'enable-workspace' });
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].workspacePath).toBe('/ws/b');
+
+    releases[1]({ decision: 'enable-workspace' });
+    expect(await b).toEqual({ decision: 'enable-workspace' });
+    expect(listWaitingWorkspacePaths('com.example.jupyter', 'jupyter-runtime')).toEqual([]);
+  });
+
+  it('does not ask again for a workspace that is already enabled by another route', async () => {
+    const calls: PermissionPromptRequest[] = [];
+    let release!: (r: PermissionPromptResolution) => void;
+    setPermissionPromptResolver((r) => {
+      calls.push(r);
+      return new Promise<PermissionPromptResolution>((resolve) => {
+        release = resolve;
+      });
+    });
+
+    const a = raisePermissionPrompt(req({ workspacePath: '/ws/a' }));
+    // The user enabled /ws/b in Settings while the dialog was open.
+    const b = raisePermissionPrompt(req({ workspacePath: '/ws/b' }), {
+      isAlreadyGranted: () => true,
+    });
+
+    release({ decision: 'enable-workspace' });
+    expect(await a).toEqual({ decision: 'enable-workspace' });
+    expect(await b).toEqual({ decision: 'enable-workspace' });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('shares a "not now" answer with every waiter instead of asking once per workspace', async () => {
+    let calls = 0;
+    let release!: (r: PermissionPromptResolution) => void;
+    setPermissionPromptResolver(() => {
+      calls++;
+      return new Promise<PermissionPromptResolution>((resolve) => {
+        release = resolve;
+      });
+    });
+
+    const a = raisePermissionPrompt(req({ workspacePath: '/ws/a' }));
+    const b = raisePermissionPrompt(req({ workspacePath: '/ws/b' }));
+    release({ decision: 'not-now' });
+
+    expect(await Promise.all([a, b])).toEqual([{ decision: 'not-now' }, { decision: 'not-now' }]);
+    expect(calls).toBe(1);
   });
 
   it('re-raises after the prior dialog resolved', async () => {

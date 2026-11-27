@@ -15,8 +15,8 @@
  * host directly. The renderer should never load `PrivilegedExtensionHost`.
  */
 
-import { BrowserWindow } from 'electron';
-import type { ExtensionPermissionId } from '@nimbalyst/extension-sdk';
+import { app, BrowserWindow } from 'electron';
+import { effectiveModulePermissions, type ExtensionPermissionId } from '@nimbalyst/extension-sdk';
 import { safeHandle, safeOn } from '../utils/ipcRegistry';
 import { logger } from '../utils/logger';
 import {
@@ -31,6 +31,7 @@ import {
 import { listPermissionDescriptors } from '../extensions/permissionRegistry';
 import {
   setPermissionPromptResolver,
+  listWaitingWorkspacePaths,
   type PermissionPromptRequest,
   type PermissionPromptResolution,
 } from '../extensions/permissionPrompt';
@@ -42,10 +43,14 @@ import { getPermissionUsageTracker } from '../extensions/permissionUsageTracker'
 import { windowStates } from '../window/windowState';
 import {
   selectPromptTargetWindowIds,
-  canWindowResolvePrompt,
-  windowBindsWorkspace,
+  windowMayHandlePrompt,
   type WindowForTargeting,
 } from '../extensions/permissionPromptTargeting';
+import {
+  getDefaultBackendModuleLifecycleDeps,
+  startBackendModule,
+} from '../extensions/backendModuleLifecycle';
+import { resolveExtensionBackendModules } from './ExtensionHandlers';
 
 interface PendingPrompt {
   request: PermissionPromptRequest;
@@ -82,6 +87,54 @@ function sendToWindowIds(channel: string, ids: number[], payload: unknown): void
     if (win.isDestroyed()) continue;
     if (!ids.includes(win.id)) continue;
     win.webContents.send(channel, payload);
+  }
+}
+
+/**
+ * Every workspace whose module start waits on this prompt: the workspace the
+ * prompt was raised for, plus each workspace that joined the same shared dialog
+ * afterwards. A window that hosts any of them may show and answer the prompt.
+ */
+function waitingPathsFor(entry: PendingPrompt): string[] {
+  const { extensionId, moduleId, workspacePath } = entry.request;
+  return Array.from(
+    new Set([workspacePath, ...listWaitingWorkspacePaths(extensionId, moduleId)])
+  );
+}
+
+/**
+ * Settle one pending prompt: forget it, hand the answer to the host, and tell
+ * the windows that got the modal to close it. Does nothing if the prompt is
+ * already settled.
+ */
+function settlePending(promptId: string, resolution: PermissionPromptResolution): void {
+  const entry = pending.get(promptId);
+  if (!entry) return;
+  pending.delete(promptId);
+  entry.resolve(resolution);
+  sendToWindowIds('ext-permission-prompt:resolved', entry.targetWindowIds, { promptId });
+}
+
+/**
+ * A window closed. Any prompt that no longer has a live window to show it in
+ * is sent again to the best remaining windows, so closing the one window that
+ * held the modal does not leave the prompt stuck.
+ */
+function handleWindowClosed(closedWindowId: number): void {
+  for (const entry of pending.values()) {
+    if (!entry.targetWindowIds.includes(closedWindowId)) continue;
+    const remaining = collectWindowsForTargeting().filter((w) => w.id !== closedWindowId);
+    const liveIds = new Set(remaining.map((w) => w.id));
+    entry.targetWindowIds = entry.targetWindowIds.filter((id) => id !== closedWindowId);
+    if (entry.targetWindowIds.some((id) => liveIds.has(id))) continue;
+
+    const nextTargets = selectPromptTargetWindowIds(remaining, waitingPathsFor(entry));
+    entry.targetWindowIds = nextTargets;
+    if (nextTargets.length === 0) continue;
+    sendToWindowIds('ext-permission-prompt:raise', nextTargets, entry.request);
+    logger.main.info(
+      `[ExtensionPermissionHandlers] Window ${closedWindowId} closed; re-delivered prompt ${entry.request.id} to windows ${nextTargets.join(', ')}`
+    );
   }
 }
 
@@ -201,6 +254,85 @@ export function registerExtensionPermissionHandlers(): void {
     }
   );
 
+  // Enable a module from Settings. This is the recovery path for a module
+  // stuck waiting for consent: the Settings section lists the module's
+  // permissions next to the button, so the click is the user's explicit
+  // consent and no extra prompt is raised.
+  //
+  //   workspace scope -> grant for that workspace, start the module there
+  //   global scope    -> grant everywhere, start the module in every open workspace
+  //
+  // Prompts already open for this module that the new grant covers are settled,
+  // so their modals close and the module starts that wait on them go on.
+  safeHandle(
+    'ext-permissions:enable-module',
+    async (
+      _event,
+      args: {
+        extensionId: string;
+        moduleId: string;
+        scope: 'workspace' | 'global';
+        workspacePath?: string;
+      }
+    ) => {
+      const { extensionId, moduleId, scope, workspacePath } = args;
+      if (!extensionId) throw new Error('ext-permissions:enable-module: extensionId is required');
+      if (!moduleId) throw new Error('ext-permissions:enable-module: moduleId is required');
+      if (scope !== 'workspace' && scope !== 'global') {
+        throw new Error(`ext-permissions:enable-module: unknown scope "${String(scope)}"`);
+      }
+      if (scope === 'workspace' && !workspacePath) {
+        throw new Error('ext-permissions:enable-module: workspacePath is required for workspace scope');
+      }
+
+      // The manifest, not the renderer, says which permissions the module declares.
+      const resolved = await resolveExtensionBackendModules(extensionId);
+      const module = resolved?.modules.find((m) => m.id === moduleId);
+      if (!module) {
+        throw new Error(
+          `ext-permissions:enable-module: module ${extensionId}/${moduleId} is not declared by an installed extension`
+        );
+      }
+
+      grantModulePermissions({
+        extensionId,
+        moduleId,
+        // The same filter the host uses before it asks: unknown or retired ids
+        // drop out, so the grant store does not refuse the whole grant.
+        permissions: effectiveModulePermissions(module.permissions),
+        scope,
+        workspacePath: scope === 'workspace' ? workspacePath : undefined,
+      });
+
+      // Settle prompts the grant covers. A global grant covers every waiting
+      // prompt for the module; a workspace grant covers only that workspace's.
+      const decision = scope === 'global' ? 'enable-global' : 'enable-workspace';
+      for (const [promptId, entry] of Array.from(pending.entries())) {
+        if (entry.request.extensionId !== extensionId || entry.request.moduleId !== moduleId) continue;
+        if (scope === 'workspace' && entry.request.workspacePath !== workspacePath) continue;
+        settlePending(promptId, { decision });
+      }
+
+      // Do not wait for the start. When this workspace's start already waits on
+      // a shared prompt raised for another workspace, the start only goes on
+      // after that prompt is answered, and the Settings button must not hang
+      // until then. The section updates from the host state-changed event.
+      void startBackendModule(
+        extensionId,
+        moduleId,
+        // undefined = every open workspace, as the lifecycle counts them
+        scope === 'workspace' ? [workspacePath!] : undefined,
+        getDefaultBackendModuleLifecycleDeps()
+      ).catch((error) => {
+        logger.main.error(
+          `[ExtensionPermissionHandlers] enable-module could not start ${extensionId}/${moduleId}:`,
+          error
+        );
+      });
+      return { success: true };
+    }
+  );
+
   // Used by the extension uninstall flow. Stops running modules and clears
   // grants. Workspace is required so the workspace-scope rows can be
   // wiped for this project; other workspaces' rows are inert (extension
@@ -257,12 +389,14 @@ export function registerExtensionPermissionHandlers(): void {
   // workspace A's grant.
   setPermissionPromptResolver(async (request) => {
     return new Promise<PermissionPromptResolution>((resolve) => {
+      const entry: PendingPrompt = { request, resolve, targetWindowIds: [] };
       const targetWindowIds = selectPromptTargetWindowIds(
         collectWindowsForTargeting(),
-        request.workspacePath
+        waitingPathsFor(entry)
       );
+      entry.targetWindowIds = targetWindowIds;
       sendToWindowIds('ext-permission-prompt:raise', targetWindowIds, request);
-      pending.set(request.id, { request, resolve, targetWindowIds });
+      pending.set(request.id, entry);
       if (targetWindowIds.length === 0) {
         logger.main.info(
           `[ExtensionPermissionHandlers] No open window for prompt ${request.id} (workspace ${request.workspacePath}); awaiting a window to backfill via list-pending`
@@ -281,11 +415,10 @@ export function registerExtensionPermissionHandlers(): void {
       return;
     }
     // Sender validation: a window may resolve a prompt only if it was actually
-    // delivered the modal, or it binds the prompt's workspace (the late-window
-    // backfill case, where the prompt was raised before any binding window
-    // existed). This prevents a multi-window setup where workspace B's renderer
-    // resolves workspace A's prompt -- B's window neither received A's modal nor
-    // binds A.
+    // delivered the modal, or it hosts a workspace whose module start waits on
+    // this prompt (the late-window backfill case, and the case where the modal
+    // went to another workspace's window and nobody there answered it). This
+    // prevents a window that has nothing to do with the prompt from resolving it.
     const senderWindowId = event.sender ? BrowserWindow.fromWebContents(event.sender)?.id ?? null : null;
     if (senderWindowId === null) {
       logger.main.warn(
@@ -293,22 +426,20 @@ export function registerExtensionPermissionHandlers(): void {
       );
       return;
     }
-    const authorized =
-      canWindowResolvePrompt(entry.targetWindowIds, senderWindowId) ||
-      windowBindsWorkspace(windowStates.get(senderWindowId), entry.request.workspacePath);
+    const authorized = windowMayHandlePrompt(
+      entry.targetWindowIds,
+      senderWindowId,
+      windowStates.get(senderWindowId),
+      waitingPathsFor(entry)
+    );
     if (!authorized) {
       logger.main.warn(
-        `[ExtensionPermissionHandlers] Dropping prompt resolve ${args.promptId} from window ${senderWindowId}: not a delivered-to or workspace-binding window`
+        `[ExtensionPermissionHandlers] Dropping prompt resolve ${args.promptId} from window ${senderWindowId}: not a delivered-to or waiting-workspace window`
       );
       return;
     }
-    pending.delete(args.promptId);
-    entry.resolve(args.resolution);
-    // Notify the windows the prompt was delivered to so they can close their
-    // modal. Other windows never saw it.
-    sendToWindowIds('ext-permission-prompt:resolved', entry.targetWindowIds, {
-      promptId: args.promptId,
-    });
+    // Also tells the windows that got the modal to close it.
+    settlePending(args.promptId, args.resolution);
   });
 
   // Renderer asks: "are there any prompts still pending for me?" - used on
@@ -320,18 +451,47 @@ export function registerExtensionPermissionHandlers(): void {
     const senderWindowId = event.sender ? BrowserWindow.fromWebContents(event.sender)?.id ?? null : null;
     if (senderWindowId === null) return [];
     const senderState = windowStates.get(senderWindowId);
-    // A window sees a pending prompt if it was delivered the modal, or it binds
-    // the prompt's workspace (so a window that opens after the prompt was raised
-    // can backfill and render it). Scoped so a window bound only to workspace B
-    // cannot enumerate workspace A's pending prompts.
-    return Array.from(pending.values())
-      .filter(
-        (p) =>
-          p.targetWindowIds.includes(senderWindowId) ||
-          windowBindsWorkspace(senderState, p.request.workspacePath)
-      )
-      .map((p) => p.request);
+    // A window sees a pending prompt if it was delivered the modal, or it hosts
+    // a workspace whose module start waits on the prompt (so a window that opens
+    // after the prompt was raised can backfill and render it). Scoped so a
+    // window with no waiting workspace cannot enumerate the pending prompts.
+    const visible: PermissionPromptRequest[] = [];
+    for (const p of pending.values()) {
+      if (!windowMayHandlePrompt(p.targetWindowIds, senderWindowId, senderState, waitingPathsFor(p))) {
+        continue;
+      }
+      // Remember the window that got the prompt this way, so the later
+      // `resolved` event closes its modal as well.
+      if (!p.targetWindowIds.includes(senderWindowId)) p.targetWindowIds.push(senderWindowId);
+      visible.push(p.request);
+    }
+    return visible;
   });
+
+  // Show an open prompt in a window that gains focus, if that window hosts a
+  // workspace waiting on it. The modal first goes only to the first
+  // requester's windows; this lets another waiting workspace's window pick it
+  // up as soon as the user switches to it. The renderer ignores a prompt id it
+  // already shows, so a repeat send is harmless.
+  app.on('browser-window-focus', (_event, win) => {
+    if (win.isDestroyed()) return;
+    const state = windowStates.get(win.id);
+    for (const entry of pending.values()) {
+      if (entry.targetWindowIds.includes(win.id)) continue;
+      if (!windowMayHandlePrompt(entry.targetWindowIds, win.id, state, waitingPathsFor(entry))) continue;
+      entry.targetWindowIds.push(win.id);
+      sendToWindowIds('ext-permission-prompt:raise', [win.id], entry.request);
+    }
+  });
+
+  // Watch each window so a prompt is not lost when the window that held its
+  // modal closes.
+  const watchWindowClose = (win: BrowserWindow): void => {
+    const id = win.id;
+    win.once('closed', () => handleWindowClosed(id));
+  };
+  for (const win of BrowserWindow.getAllWindows()) watchWindowClose(win);
+  app.on('browser-window-created', (_event, win) => watchWindowClose(win));
 
   logger.main.info('[ExtensionPermissionHandlers] Handlers registered');
 }
