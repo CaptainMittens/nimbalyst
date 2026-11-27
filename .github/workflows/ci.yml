@@ -151,6 +151,10 @@ jobs:
           # The Forgejo runner is slow; its database test hooks time out at 20s.
           # Empty on GitHub, so vitest keeps its 20s default there.
           NIM_VITEST_HOOK_TIMEOUT_MS: ${{ github.server_url != 'https://github.com' && '120000' || '' }}
+          # About 23 workers on the 24-core Forgejo host starve timing-bound tests
+          # (a 3 s hook deadline, file-time checks); every run lost a different one.
+          # Empty on GitHub, so vitest keeps its default worker count there.
+          VITEST_MAX_WORKERS: ${{ github.server_url != 'https://github.com' && '8' || '' }}
         run: |
           set -o pipefail
           node scripts/run-validation.mjs unit 2>&1 | tee /tmp/vitest-ci.log
