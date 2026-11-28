@@ -127,6 +127,8 @@ export class OpenCodeHarnessHostImpl implements OpenCodeHarnessHost {
   private port = 0;
   /** OpenCode session id to the Nimbalyst session that owns its root. Filled by registration and by parent reads. */
   private readonly rootByOpenCodeId = new Map<string, string>();
+  /** The Nimbalyst root sessions that this host saw with at least one harness layer. */
+  private readonly harnessedRoots = new Set<string>();
   /** The server process ids from which a plugin load call arrived. */
   private readonly loadedPids = new Set<number>();
   private readonly readSession: NonNullable<OpenCodeHarnessHostDeps['getOpenCodeSession']>;
@@ -236,16 +238,20 @@ export class OpenCodeHarnessHostImpl implements OpenCodeHarnessHost {
    *
    * Throws:
    *     Error
-   *         When the stack cannot be read, or the session has a harness and no load call matches.
+   *         When the session has a harness and its stack cannot be read, or the session has a
+   *         harness and no load call matches. A session never seen with a harness is not refused
+   *         when its stack cannot be read.
    */
   async assertPluginLoaded(sessionId: string, serverPid: number | undefined): Promise<void> {
     let layerCount: number;
     try {
       layerCount = (await getSessionHarness(sessionId)).layers.length;
     } catch (error) {
+      if (!this.harnessedRoots.has(sessionId)) return;
       throw new Error(`The harness stack could not be read: ${messageOf(error)}`);
     }
     if (layerCount === 0) return;
+    this.harnessedRoots.add(sessionId);
     if (serverPid === undefined || !this.loadedPids.has(serverPid)) throw new Error(PLUGIN_MISSING_TEXT);
   }
 
@@ -305,8 +311,11 @@ export class OpenCodeHarnessHostImpl implements OpenCodeHarnessHost {
 
   /**
    * Runs the harness checks for one call in the fixed order (D1): map to the root session,
-   * stopped, empty stack, then the stack checks. It does not throw. A stack that cannot be read
-   * or a check that throws gives deny `harness:error`.
+   * stopped, empty stack, then the stack checks. It does not throw. A session with no harness
+   * gets no-decision, so its call goes on through the normal path. That holds for an empty stack,
+   * for a stack that cannot be read (when the session was never seen with a harness) and for an
+   * OpenCode session id that no root owns (when no registered root has a harness). A session with
+   * a harness gets deny `harness:error` for a stack that cannot be read or a check that throws.
    *
    * Args:
    *     call::PluginCall
@@ -319,6 +328,7 @@ export class OpenCodeHarnessHostImpl implements OpenCodeHarnessHost {
   private async decide(call: PluginCall): Promise<EndpointAnswer> {
     const rootId = await this.resolveRoot(call.sessionID);
     if (rootId === null) {
+      if (!(await this.anyRootHarnessed())) return NO_DECISION_ANSWER;
       return denyAnswer('harness:error', 'The harness cannot tell which Nimbalyst session owns this OpenCode session.');
     }
     if (isHarnessStopped(rootId)) {
@@ -326,10 +336,35 @@ export class OpenCodeHarnessHostImpl implements OpenCodeHarnessHost {
     }
     try {
       if ((await getSessionHarness(rootId)).layers.length === 0) return NO_DECISION_ANSWER;
+      this.harnessedRoots.add(rootId);
       return await this.decideForHarnessedStack(rootId, call);
     } catch (error) {
+      if (!this.harnessedRoots.has(rootId)) return NO_DECISION_ANSWER;
       return denyAnswer('harness:error', `The harness check failed: ${messageOf(error)}`);
     }
+  }
+
+  /**
+   * Tells if any registered root session has a harness. An OpenCode session id that no root owns
+   * is denied only when this is true. A root counts when this host saw it with a layer, or when
+   * its stored stack has a layer now. A root whose stack cannot be read does not count.
+   *
+   * Returns:
+   *     Promise<boolean>
+   *         True when at least one registered root session has a harness. It does not throw.
+   */
+  private async anyRootHarnessed(): Promise<boolean> {
+    if (this.harnessedRoots.size > 0) return true;
+    for (const rootId of new Set(this.rootByOpenCodeId.values())) {
+      try {
+        if ((await getSessionHarness(rootId)).layers.length === 0) continue;
+        this.harnessedRoots.add(rootId);
+        return true;
+      } catch {
+        // A root with an unreadable stack is not known to have a harness.
+      }
+    }
+    return false;
   }
 
   /**
@@ -363,7 +398,7 @@ export class OpenCodeHarnessHostImpl implements OpenCodeHarnessHost {
     if (takeOneTimeAllow(rootId, harnessInputHash(normalized))) return { decision: 'allow-once' };
 
     const decision = await decideWithGate(
-      { sessionId: rootId, provider: 'opencode', toolName: call.tool, toolInput: call.args, cwd },
+      { sessionId: rootId, provider: 'opencode', toolName: call.tool, toolInput: call.args, cwd, harnessed: true },
       getSessionHarness,
     );
     if (decision.kind === 'deny') return denyAnswer(decision.ruleId, decision.reason);

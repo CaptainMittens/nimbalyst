@@ -21,7 +21,19 @@ import { normalizeToolCall, OPENCODE_TOOL_TABLE } from './normalizeToolCall';
 import { bashTouchesProtected, isRecord, isProtectedTarget, mcpTouchesProtected, writeTargets } from './protectedTargets';
 
 /** One tool call that an adapter asks the gate about. */
-export type HarnessInput = { sessionId: string; provider: string; toolName: string; toolInput: unknown; cwd: string };
+export type HarnessInput = {
+  sessionId: string;
+  provider: string;
+  toolName: string;
+  toolInput: unknown;
+  cwd: string;
+  /**
+   * True when the adapter knows the session started with a harness (it read the stored stack at
+   * the start of the turn). When the stack cannot be read later, a harnessed session is denied and
+   * any other session gets no decision. Left out when the adapter does not know.
+   */
+  harnessed?: boolean;
+};
 
 /** The answer of the gate. `no-decision` means the gate has nothing to say, so the normal flow goes on. */
 export type HarnessDecision = { kind: 'deny' | 'ask'; ruleId: string; reason: string } | { kind: 'no-decision' };
@@ -95,6 +107,8 @@ function messageOf(error: unknown): string {
 /** The gate. One instance serves every session of the app. */
 export class HarnessGate {
   private readonly compiled = new Map<string, Compiled>();
+  /** The sessions that this gate saw with at least one layer. The oldest entry goes first. */
+  private readonly seenHarnessed = new Set<string>();
 
   /**
    * Args:
@@ -104,8 +118,35 @@ export class HarnessGate {
   constructor(private readonly deps: HarnessGateDeps) {}
 
   /**
-   * Decides what to do with one tool call. It never throws: an error or a check that
-   * takes longer than 2,000 ms gives deny `harness:error`.
+   * Tells if a session counts as harnessed: the adapter said so, or this gate saw the session
+   * with at least one layer.
+   *
+   * Args:
+   *     input::HarnessInput
+   *         The tool call.
+   *
+   * Returns:
+   *     boolean
+   *         True when the session has a harness as far as the gate knows.
+   */
+  private isKnownHarnessed(input: HarnessInput): boolean {
+    return input.harnessed === true || this.seenHarnessed.has(input.sessionId);
+  }
+
+  /** Remembers a session that has at least one layer. The set keeps the newest 500 sessions. */
+  private rememberHarnessed(sessionId: string): void {
+    this.seenHarnessed.delete(sessionId);
+    this.seenHarnessed.add(sessionId);
+    if (this.seenHarnessed.size > MAX_CACHED_SESSIONS) {
+      const oldest = this.seenHarnessed.values().next().value;
+      if (oldest !== undefined) this.seenHarnessed.delete(oldest);
+    }
+  }
+
+  /**
+   * Decides what to do with one tool call. It never throws. An error, or a check that takes
+   * longer than 2,000 ms, gives deny `harness:error` for a session that has a harness. A session
+   * with no known harness gets no-decision then, so its call goes on through the normal path.
    *
    * Args:
    *     input::HarnessInput
@@ -117,16 +158,19 @@ export class HarnessGate {
    */
   async decide(input: HarnessInput): Promise<HarnessDecision> {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // The session may turn out harnessed while the check runs, so the timer asks at the end.
     const timeout = new Promise<HarnessDecision>((resolve) => {
       timer = setTimeout(
-        () => resolve(deny('harness:error', `The harness check took longer than ${GATE_BUDGET_MS} ms.`)),
+        () => resolve(this.isKnownHarnessed(input)
+          ? deny('harness:error', `The harness check took longer than ${GATE_BUDGET_MS} ms.`)
+          : NO_DECISION),
         GATE_BUDGET_MS,
       );
     });
     try {
       return await Promise.race([this.run(input), timeout]);
     } catch (error) {
-      return deny('harness:error', `The harness check failed: ${messageOf(error)}`);
+      return this.isKnownHarnessed(input) ? deny('harness:error', `The harness check failed: ${messageOf(error)}`) : NO_DECISION;
     } finally {
       clearTimeout(timer);
     }
@@ -140,6 +184,7 @@ export class HarnessGate {
     }
     const stack = await this.deps.getStack(sessionId);
     if (stack.layers.length === 0) return NO_DECISION;
+    this.rememberHarnessed(sessionId);
 
     const call = normalizeToolCall(input.provider, input.toolName, input.toolInput, input.cwd);
     if (call === null) {
@@ -268,7 +313,8 @@ export function getHarnessGate(): HarnessGate | null {
 /**
  * The call every adapter makes. With a gate set, the gate decides. With no gate set, a
  * non-empty stack gives deny `harness:error` (a missing gate must not let a call run) and an
- * empty stack gives no-decision.
+ * empty stack gives no-decision. A stack that cannot be read gives deny only when
+ * `input.harnessed` is true, else no-decision.
  *
  * Args:
  *     input::HarnessInput
@@ -291,6 +337,7 @@ export async function decideWithGate(
     if (stack.layers.length === 0) return NO_DECISION;
     return deny('harness:error', 'The harness gate is not running, so the harness denies the call.');
   } catch (error) {
+    if (input.harnessed !== true) return NO_DECISION;
     return deny('harness:error', `The harness stack could not be read: ${messageOf(error)}`);
   }
 }

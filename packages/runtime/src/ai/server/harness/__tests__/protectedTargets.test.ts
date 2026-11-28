@@ -62,6 +62,15 @@ describe('protected targets', () => {
     expect(bashTouchesProtected(`cat ${STACK} | head -n 3`, '/w', PROT)).toBe(false));
   it('11 git show --output is denied', () =>
     expect(bashTouchesProtected(`git show --output=${STACK} HEAD`, '/w', PROT)).toBe(true));
+  it.each(['rg --pre rm x', 'rg --pre=rm x'])('11a %s names the harness file and is not read-only, so it is denied', (head) =>
+    expect(bashTouchesProtected(`${head} ${STACK}`, '/w', PROT)).toBe(true));
+  it('11b a plain rg that names the harness file is still read-only', () =>
+    expect(bashTouchesProtected(`rg foo ${STACK}`, '/w', PROT)).toBe(false));
+  it('11c darwin and win32 fold letter case for a protected path; linux does not', () => {
+    const winPath = 'C:\\WS\\.HARNESS';
+    expect(isProtectedTarget(winPath, ['C:\\ws\\.harness'], 'win32')).toBe(true);
+    expect(isProtectedTarget(winPath, ['C:\\ws\\.harness'], 'linux')).toBe(false);
+  });
   it('12 Read runs', () => expect(hit('Read', { file_path: STACK })).toBe(false));
   it('13 a symlink to a protected file hits', () => expect(hit('Write', { file_path: LINK })).toBe(true));
   it('14 darwin folds letter case; linux does not', () => {

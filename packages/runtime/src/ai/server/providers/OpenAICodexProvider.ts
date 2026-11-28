@@ -1187,6 +1187,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
           permissionsPath,
           signal: abortController.signal,
           agentVerified: permissionDecision.agentVerified === true,
+          harnessed: harnessStack.layers.length > 0,
         });
       }
 
@@ -1786,6 +1787,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
         toolName: elicited.toolName,
         toolInput,
         cwd: this.codexApprovalTurns.get(sessionId)?.workspacePath ?? '',
+        harnessed: this.codexApprovalTurns.get(sessionId)?.harnessed,
       },
       getSessionHarness,
     );

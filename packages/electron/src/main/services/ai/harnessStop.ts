@@ -16,6 +16,7 @@ import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories
 import { assertHarnessSupported, getSessionHarness } from '@nimbalyst/runtime/ai/server/harness';
 import { database } from '../../database/PGLiteDatabaseWorker';
 import { logger } from '../../utils/logger';
+import { parseJsonObjectColumn } from '../../utils/jsonColumn';
 import { STOPPED_BY_KEY } from '../extensionSessions/sessionOwnership';
 import { getQueuedPromptsStore } from '../RepositoryManager';
 
@@ -120,26 +121,11 @@ export function clearHarnessStoppedFlag(sessionId: string): void {
   hydratedSessions.delete(sessionId);
 }
 
-/** Reads a JSON column value that arrives as an object (PGLite) or as text (SQLite). */
-function asRecord(value: unknown): Record<string, unknown> | null {
-  const parsed = typeof value === 'string' ? safeJsonParse(value) : value;
-  return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-    ? (parsed as Record<string, unknown>)
-    : null;
-}
-
-function safeJsonParse(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-
 /** Reads `metadata.stoppedBy` from a session row. Returns null when the key is missing or broken. */
 function readStoppedBy(metadata: unknown): HarnessStopState | null {
-  const stoppedBy = asRecord(asRecord(metadata)?.[STOPPED_BY_KEY]);
-  if (!stoppedBy) return null;
+  // `parseJsonObjectColumn` reads an object (PGLite) or JSON text (SQLite) and gives {} for anything else.
+  const stoppedBy = parseJsonObjectColumn(parseJsonObjectColumn(metadata)[STOPPED_BY_KEY]);
+  if (Object.keys(stoppedBy).length === 0) return null;
   return {
     reason: typeof stoppedBy.reason === 'string' ? stoppedBy.reason : '',
     at: typeof stoppedBy.at === 'number' ? stoppedBy.at : 0,

@@ -36,6 +36,8 @@ export interface CodexApprovalTurn {
    * is bypass-all.
    */
   agentVerified: boolean;
+  /** True when the session had at least one harness layer when this turn started. */
+  harnessed?: boolean;
 }
 
 export interface CodexApprovalBindingDeps {

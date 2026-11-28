@@ -290,6 +290,17 @@ describe('harness stop and resume', () => {
     expect(isHarnessStopped('s1')).toBe(true);
   });
 
+  it('8c the stop state is read from SQLite JSON text, and a broken stored value is no stop', async () => {
+    mocks.metadata.stoppedBy = JSON.stringify({ by: 'harness', reason: 'r', at: 1 });
+    await expect(handle()).rejects.toThrow(STOPPED_MESSAGE);
+    expect(isHarnessStopped('s1')).toBe(true);
+
+    clearHarnessStoppedFlag('s1');
+    mocks.metadata.stoppedBy = '{not json';
+    await hydrateStoppedFlag('s1');
+    expect(isHarnessStopped('s1')).toBe(false);
+  });
+
   it('9 a refused turn throws, so a claimed queued prompt is failed and not completed', async () => {
     await stopSessionByHarness('s1', 'r');
     const queueStore = { listPending: vi.fn(), claim: vi.fn(), complete: vi.fn(async () => {}), fail: vi.fn(async () => {}) };

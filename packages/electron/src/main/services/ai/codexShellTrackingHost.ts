@@ -264,7 +264,8 @@ async function decideForHarnessedStack(sessionId: string, facts: HookCallFacts):
   if (takeOneTimeAllow(sessionId, harnessInputHash(call))) return { decision: 'allow-once' };
 
   const decision = await decideWithGate(
-    { sessionId, provider: 'openai-codex', toolName: facts.toolName, toolInput: facts.toolInput, cwd: facts.cwd },
+    // The caller read at least one layer a moment ago, so the session has a harness.
+    { sessionId, provider: 'openai-codex', toolName: facts.toolName, toolInput: facts.toolInput, cwd: facts.cwd, harnessed: true },
     getSessionHarness,
   );
   if (decision.kind === 'deny') return denyAnswer(decision.ruleId, decision.reason);

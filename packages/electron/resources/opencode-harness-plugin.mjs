@@ -20,6 +20,8 @@
 
 /**
  * The longest time the plugin waits for the endpoint: 3 seconds. A longer wait counts as a failure.
+ * The plugin stays fail closed on purpose. That is safe for a session with no harness only because
+ * the endpoint answers "no-decision" fast for such a session.
  */
 const POST_TIMEOUT_MS = 3000;
 

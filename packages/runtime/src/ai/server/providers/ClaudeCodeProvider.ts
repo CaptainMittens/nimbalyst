@@ -105,6 +105,7 @@ import {
   type ToolPermissionOptions,
 } from './claudeCode/toolAuthorization';
 import { isSessionHarnessed } from './claudeCode/isSessionHarnessed';
+import { wasStartedHarnessed } from './claudeCode/wasStartedHarnessed';
 import { decideWithGate, type HarnessDecision } from '../harness/HarnessGate';
 import { getSessionHarness } from '../harness/getSessionHarness';
 import { ClaudeCodeDeps, type HistoryManagerPort } from './claudeCode/dependencyInjection';
@@ -200,6 +201,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   // Kept separate from `currentMode` so a mid-turn permission change can redo the
   // upgrade decision without clobbering an explicitly-picked 'auto'/'planning'.
   private requestedMode?: 'planning' | 'agent' | 'auto';
+  // Whether the session had a harness layer when the turn started. The harness gate reads it
+  // when the stored stack cannot be read later (see `wasStartedHarnessed`).
+  private harnessedAtStart: Promise<boolean> = Promise.resolve(false);
   // Path whose stored project permissions govern this turn (worktrees resolve to
   // the parent project). Recorded so a permission change can re-evaluate it.
   private pathForTrust?: string;
@@ -500,9 +504,13 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     permissionsPath: string | undefined,
     isTeammateSession: boolean
   ): AgentToolHooks {
+    // The hooks service of a turn is made once at the start of the turn, so read the harness now.
+    // A teammate has its own session id, so it does not replace the answer of the main session.
+    if (!isTeammateSession) this.harnessedAtStart = wasStartedHarnessed(sessionId);
     return new AgentToolHooks({
       workspacePath: workspacePath,
       sessionId,
+      isHarnessedAtStart: () => this.harnessedAtStart,
       emit: this.emit.bind(this),
       logAgentMessage: this.logAgentMessage.bind(this),
       logSecurity: this.logSecurity.bind(this),
@@ -3475,8 +3483,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
    * @returns `deny` (the call must not run), `ask` (a person must answer), or `no-decision`. With no
    *   gate set, a session with a harness layer gets deny `harness:error` (`decideWithGate`). It never throws.
    */
-  private checkHarnessGate(ctx: CanUseToolContext, toolName: string, input: any): Promise<HarnessDecision> {
-    if (!ctx.sessionId) return Promise.resolve({ kind: 'no-decision' });
+  private async checkHarnessGate(ctx: CanUseToolContext, toolName: string, input: any): Promise<HarnessDecision> {
+    if (!ctx.sessionId) return { kind: 'no-decision' };
     return decideWithGate(
       {
         sessionId: ctx.sessionId,
@@ -3484,6 +3492,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         toolName,
         toolInput: input,
         cwd: ctx.workspacePath ?? '',
+        harnessed: await this.harnessedAtStart,
       },
       getSessionHarness,
     );

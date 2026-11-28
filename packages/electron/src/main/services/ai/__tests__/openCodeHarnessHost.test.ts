@@ -15,6 +15,7 @@ const fixture = vi.hoisted(() => {
     allows: new Set<string>(),
     layer: { source: 'session', path: '/w/a.harness', sha256: 'a', text },
     emptySessions: new Set<string>(['s2']),
+    unreadable: new Set<string>(),
     gateDecision: { kind: 'no-decision' } as { kind: string; ruleId?: string; reason?: string },
   };
 });
@@ -31,7 +32,10 @@ vi.mock('../harnessOneTimeAllow', () => ({
 }));
 vi.mock('@nimbalyst/runtime/ai/server/harness', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@nimbalyst/runtime/ai/server/harness')>()),
-  getSessionHarness: vi.fn(async (id: string) => ({ layers: fixture.emptySessions.has(id) ? [] : [fixture.layer] })),
+  getSessionHarness: vi.fn(async (id: string) => {
+    if (fixture.unreadable.has(id)) throw new Error('store down');
+    return { layers: fixture.emptySessions.has(id) ? [] : [fixture.layer] };
+  }),
 }));
 
 import { HarnessGate, setHarnessGate } from '@nimbalyst/runtime/ai/server/harness';
@@ -82,6 +86,7 @@ function useRealGate() {
 beforeEach(async () => {
   fixture.stopped.clear();
   fixture.allows.clear();
+  fixture.unreadable.clear();
   fixture.gateDecision = { kind: 'no-decision' };
   takeSpy.mockClear();
   vi.mocked(requestHarnessApproval).mockReset();
@@ -190,4 +195,45 @@ it('an ask answers within 3,000 ms: requestHarnessApproval returns void and the 
 
 it('Review Focus 4: a body with no args, or args that is not an object, answers deny without a throw', async () => {
   for (const a of [undefined, null, 42, 'x']) expect(await callRaw('bash', a)).toMatchObject({ decision: 'deny' });
+});
+
+/** Swaps in a host that knows only the registered roots given, so a case controls which roots have a harness. */
+async function hostWithRoots(roots: Array<[string, string]>) {
+  host.close();
+  host = new OpenCodeHarnessHostImpl({ getOpenCodeSession });
+  await host.start();
+  for (const [sessionId, openCodeId] of roots) host.registerRootSession(sessionId, openCodeId);
+}
+
+it('an unmapped sessionID gets no-decision when no registered root session has a harness', async () => {
+  await hostWithRoots([['s2', 'ses_root2']]);
+  expect(await call('bash', LS, 'ses_unknown')).toMatchObject({ decision: 'no-decision' });
+});
+
+it('an unmapped sessionID still gets deny harness:error when a registered root session has a harness', async () => {
+  await hostWithRoots([['s1', 'ses_root'], ['s2', 'ses_root2']]);
+  expect(await call('bash', LS, 'ses_unknown')).toMatchObject({ decision: 'deny', ruleId: 'harness:error' });
+});
+
+it('a stack that cannot be read gets no-decision for a session never seen with a harness', async () => {
+  fixture.unreadable.add('s1');
+  expect(await call('bash', LS)).toMatchObject({ decision: 'no-decision' });
+});
+
+it('a stack that cannot be read gets deny harness:error for a session seen with a harness', async () => {
+  expect(await call('bash', LS)).toMatchObject({ decision: 'no-decision' });
+  fixture.unreadable.add('s1');
+  expect(await call('bash', LS)).toMatchObject({ decision: 'deny', ruleId: 'harness:error' });
+});
+
+it('assertPluginLoaded resolves on a read error for a session never seen with a harness', async () => {
+  fixture.unreadable.add('s1');
+  await expect(host.assertPluginLoaded('s1', 111)).resolves.toBeUndefined();
+});
+
+it('assertPluginLoaded rejects on a read error for a session seen with a harness', async () => {
+  await postLoad(111);
+  await host.assertPluginLoaded('s1', 111);
+  fixture.unreadable.add('s1');
+  await expect(host.assertPluginLoaded('s1', 111)).rejects.toThrow(/could not be read/);
 });
