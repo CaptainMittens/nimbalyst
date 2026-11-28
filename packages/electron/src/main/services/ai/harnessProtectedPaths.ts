@@ -1,4 +1,5 @@
 import { app } from 'electron';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { getPackageRoot } from '../../utils/appPaths';
 import { getSettingsStorePaths } from '../../utils/store';
@@ -39,8 +40,9 @@ export function openCodePluginPath(): string {
 
 /**
  * The paths of the two wasm files that the shell parser loads. A packaged app
- * keeps both under its resources folder. A dev build reads them from the
- * `extension-sdk` package next to the electron package.
+ * keeps both under its resources folder. A dev build asks Node to find them from
+ * the `extension-sdk` package next to the electron package (the workspace may keep
+ * them in a parent `node_modules` folder).
  *
  * @returns An object with `coreWasm` (the web-tree-sitter runtime) and
  *   `bashWasm` (the bash grammar), both as absolute paths.
@@ -52,10 +54,12 @@ export function shellParserWasmPaths(): { coreWasm: string; bashWasm: string } {
       bashWasm: path.join(process.resourcesPath, 'tree-sitter-bash.wasm'),
     };
   }
-  const sdkModules = path.join(getPackageRoot(), '..', 'extension-sdk', 'node_modules');
+  // The workspace hoists both packages, so ask Node to find each file as the `extension-sdk`
+  // package would, instead of building a fixed `node_modules` path.
+  const sdkRequire = createRequire(path.join(getPackageRoot(), '..', 'extension-sdk', 'package.json'));
   return {
-    coreWasm: path.join(sdkModules, 'web-tree-sitter', 'web-tree-sitter.wasm'),
-    bashWasm: path.join(sdkModules, 'tree-sitter-bash', 'tree-sitter-bash.wasm'),
+    coreWasm: sdkRequire.resolve('web-tree-sitter/web-tree-sitter.wasm'),
+    bashWasm: sdkRequire.resolve('tree-sitter-bash/tree-sitter-bash.wasm'),
   };
 }
 

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 const fixture = vi.hoisted(() => ({
@@ -85,4 +86,12 @@ it('shellParserWasmPaths gives two paths under process.resourcesPath when packag
   setPackaged(true);
   const p = shellParserWasmPaths();
   expect([p.coreWasm, p.bashWasm].every((x) => x.startsWith(RES))).toBe(true);
+});
+it('shellParserWasmPaths gives two wasm files that exist on disk in the dev form', () => {
+  setPackaged(false);
+  const p = shellParserWasmPaths();
+  expect(p.coreWasm.endsWith('web-tree-sitter.wasm')).toBe(true);
+  expect(p.bashWasm.endsWith('tree-sitter-bash.wasm')).toBe(true);
+  expect(existsSync(p.coreWasm)).toBe(true);
+  expect(existsSync(p.bashWasm)).toBe(true);
 });
