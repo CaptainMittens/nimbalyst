@@ -15,6 +15,7 @@ import path from 'path';
 import fsp from 'fs/promises';
 import os from 'os';
 import { resolveClaudeConfigDir } from './claudeCode/claudeConfigDir';
+import { isSessionHarnessed } from './claudeCode/isSessionHarnessed';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -1462,7 +1463,12 @@ export class TeammateManager {
         CLAUDE_CODE_AGENT_TYPE: agentType,
       },
       hooks: {
-        'PreToolUse': [{ hooks: [this.deps.createPreToolUseHook(cwd, sessionId, permissionsPath, { isTeammateSession: true })], timeout: 86400 }],
+        // The lead's harness covers its teammates: block the call when this hook fails (see sdkOptionsBuilder).
+        'PreToolUse': [{
+          hooks: [this.deps.createPreToolUseHook(cwd, sessionId, permissionsPath, { isTeammateSession: true })],
+          timeout: 86400,
+          ...((await isSessionHarnessed(sessionId)) ? { onFailure: 'block' as const } : {}),
+        }],
         'PostToolUse': [{ hooks: [this.deps.createPostToolUseHook(cwd, sessionId)] }],
       },
       canUseTool: this.deps.createCanUseToolHandler(sessionId, cwd, permissionsPath, name, permissionMode),

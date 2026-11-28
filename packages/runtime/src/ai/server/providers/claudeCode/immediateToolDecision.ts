@@ -1,4 +1,4 @@
-import { isHookAsk } from '../../permissions/permissionPromptPolicy';
+import { needsPersonAnswer, type UserDecisionRequirement } from '../../permissions/permissionPromptPolicy';
 
 export type ToolDecision = { behavior: 'allow' | 'deny'; updatedInput?: any; message?: string };
 
@@ -34,6 +34,8 @@ interface ResolveImmediateToolDecisionParams {
   options: { signal: AbortSignal; suggestions?: any[]; toolUseID?: string; decisionReasonType?: string };
   sessionId: string | undefined;
   pathForTrust: string | undefined;
+  /** Set to 'harness-ask' when the harness gate asked about this call. A person must answer it. */
+  requiresUserDecision?: UserDecisionRequirement;
 }
 
 const ALLOW_ALL_FILE_EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit', 'Read', 'Glob', 'Grep', 'LS', 'NotebookEdit'];
@@ -42,10 +44,10 @@ export async function resolveImmediateToolDecision(
   deps: ResolveImmediateToolDecisionDeps,
   params: ResolveImmediateToolDecisionParams
 ): Promise<ToolDecision | null> {
-  const { toolName, input, options, sessionId, pathForTrust } = params;
-  // A PreToolUse hook "ask" always reaches the user; no shortcut answers it, not even
-  // for Nimbalyst's own tools (#1741)
-  const hookAsked = isHookAsk(options);
+  const { toolName, input, options, sessionId, pathForTrust, requiresUserDecision } = params;
+  // A PreToolUse hook "ask" or a harness "ask" always reaches the user; no shortcut answers it,
+  // not even for Nimbalyst's own tools (#1741)
+  const hookAsked = needsPersonAnswer(options, requiresUserDecision);
 
   if (!hookAsked && deps.internalMcpTools.includes(toolName)) {
     return { behavior: 'allow', updatedInput: input };

@@ -52,6 +52,7 @@ import {
   getAIProviderOverrides,
   getDefaultEffortLevel,
   getDefaultThinkingMode,
+  getWorkspaceHarnessDefaultPath,
 } from '../../utils/store';
 import { getAIProviderOverridesWithWorktreeFallback } from '../../utils/aiSettingsMerge';
 import { DocumentContextService } from '@nimbalyst/runtime';
@@ -81,7 +82,15 @@ import { registerModelHandlers } from './ipc/registerModelHandlers';
 import { registerProjectSettingsHandlers } from './ipc/registerProjectSettingsHandlers';
 import { registerExtensionChatHandlers } from './ipc/registerExtensionChatHandlers';
 import { SessionProcessingGuard, tryClaimAndDispatchNextQueuedPrompt } from './queuedPromptDispatcher';
+import { hydrateStoppedFlag, isHarnessStopped, stopSessionByHarness } from './harnessStop';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
+import { HarnessGate, getSessionHarness, setHarnessGate } from '@nimbalyst/runtime/ai/server/harness';
+import { setWorkspaceDefaultPathReader } from '@nimbalyst/runtime/ai/adapters/sessionStore';
+import { initShellParser } from '@nimbalyst/extension-sdk/harness';
+import { startHarnessFileWatch } from './harnessFileWatch';
+import { getFixedProtectedPaths, shellParserWasmPaths } from './harnessProtectedPaths';
+import { contentFingerprint, isKnownFileWrite } from '../../file/knownFileWrites';
 import {
   QueueDriveService,
   type DriveOutcome,
@@ -263,6 +272,9 @@ export class AIService {
       () => this.getSettingsStore().get('claudeInChromeEnabled', false) === true,
     );
 
+    // Build the harness gate that checks the tool calls of harnessed sessions.
+    this.wireHarnessGate();
+
     // API keys must be explicitly set by the user in settings.
     // NEVER auto-import keys from process.env. A user's .env file with
     // ANTHROPIC_API_KEY was silently picked up, persisted into settings,
@@ -273,6 +285,123 @@ export class AIService {
     const cleaned = this.sessionManager.cleanupAllSessions();
     if (cleaned > 0) {
       console.log(`[AIService] Cleaned ${cleaned} empty messages from existing sessions on startup`);
+    }
+  }
+
+  /**
+   * Builds the harness gate, starts to load the shell parser and starts the file
+   * watch. The constructor calls this once, so a tool call of a harnessed session is
+   * checked from the first turn. The gate reads the rules of a session through
+   * `getSessionHarness`. The first time it reads the rules of a session, this code
+   * remembers the session and tells the file watch to watch each rule file. The watch
+   * then warns the running sessions when someone changes such a file outside the editor.
+   *
+   * The constructor cannot wait for the parser, so the gate does the waiting: no
+   * check starts before the parser load ends. A load that fails is logged, and the gate
+   * then denies a shell command that it cannot read.
+   *
+   * @returns Nothing. The gate and the watch live as long as the app.
+   */
+  private wireHarnessGate(): void {
+    const harnessedSessionIds = new Set<string>();
+    const watchedSessionIds = new Set<string>();
+    const watch = startHarnessFileWatch({
+      getRunningHarnessedSessionIds: () =>
+        [...harnessedSessionIds].filter((id) => getSessionStateManager().isSessionActive(id)),
+      isEditorSave: (file) => this.isHarnessEditorSave(file),
+      writeRow: (sessionId, level, text) => this.writeHarnessRow(sessionId, level, text),
+      notifyHuman: (text) => this.notifyHarnessFileChanged(text),
+    });
+
+    const parserSettled = initShellParser(shellParserWasmPaths()).catch((error: unknown) => {
+      logger.main.error('[AIService] The shell parser failed to load', error);
+    });
+
+    setWorkspaceDefaultPathReader(getWorkspaceHarnessDefaultPath);
+    setHarnessGate(
+      new HarnessGate({
+        getStack: async (sessionId) => {
+          await parserSettled;
+          const stack = await getSessionHarness(sessionId);
+          if (stack.layers.length === 0) return stack;
+          harnessedSessionIds.add(sessionId);
+          if (!watchedSessionIds.has(sessionId)) {
+            watchedSessionIds.add(sessionId);
+            for (const layer of stack.layers) watch.add(layer.path);
+          }
+          return stack;
+        },
+        isStopped: isHarnessStopped,
+        onStackBroken: (sessionId, reason) => {
+          // The gate does not wait for the stop, so a failed stop must not escape as an unhandled error.
+          stopSessionByHarness(sessionId, reason).catch((error: unknown) => {
+            logger.main.error(`[AIService] The harness could not stop session ${sessionId}`, error);
+          });
+        },
+        getFixedProtectedPaths,
+        getWorkspaceDefaultHarnessPath: async (sessionId) => {
+          const session = await AISessionsRepository.get(sessionId);
+          if (!session?.workspacePath) return null;
+          return getWorkspaceHarnessDefaultPath(session.workspacePath) ?? null;
+        },
+        writeRow: (sessionId, level, text) => this.writeHarnessRow(sessionId, level, text),
+      }),
+    );
+  }
+
+  /**
+   * Tells whether the editor itself just saved this file with the text it holds now.
+   * The file watch stays silent for such a save. The editor records the text of each
+   * save, so this reads the file and checks that record. A file that cannot be read
+   * counts as "not an editor save", so the watch warns.
+   *
+   * @param file The absolute path of the file that changed.
+   * @returns True when the editor saved exactly this text a moment ago, else false.
+   */
+  private isHarnessEditorSave(file: string): boolean {
+    try {
+      return isKnownFileWrite(file, contentFingerprint(fs.readFileSync(file)));
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Adds one note to the transcript of a session. The harness uses it for a warn or
+   * log result of a rule and for a change of a protected file. The note shows in the
+   * transcript as a system message, as a warning or as a plain log line.
+   *
+   * @param sessionId The session that gets the note.
+   * @param level `warn` shows as a warning. `log` shows as a plain line.
+   * @param text The words of the note.
+   * @returns Resolves when the note is saved. Rejects when the save fails.
+   */
+  private async writeHarnessRow(sessionId: string, level: 'warn' | 'log', text: string): Promise<void> {
+    await AgentMessagesRepository.create({
+      sessionId,
+      source: 'claude-code',
+      direction: 'output',
+      content: JSON.stringify({
+        type: 'system',
+        subtype: 'informational',
+        level: level === 'warn' ? 'warning' : 'log',
+        content: text,
+      }),
+      hidden: false,
+    });
+  }
+
+  /**
+   * Sends one notice about a changed harness file to every open window. The window
+   * screen listens on the channel `ai:harness-file-changed` and reloads its Stop bar.
+   * A window that is already closed gets nothing.
+   *
+   * @param text The words of the notice.
+   * @returns Nothing.
+   */
+  private notifyHarnessFileChanged(text: string): void {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send('ai:harness-file-changed', { text });
     }
   }
 
@@ -593,6 +722,22 @@ export class AIService {
     const session = await AISessionsRepository.get(sessionId);
     if (!session) {
       return { success: false, error: 'Session not found' };
+    }
+
+    // A harness ask needs a person. Agents answer prompts through this same function,
+    // so check the reason here, before the answer is saved or sent. A refused prompt
+    // stays pending, so a person can still answer it.
+    if (promptType === 'permission_request') {
+      const waitingProvider = ProviderFactory.getProvider(session.provider as AIProviderType, sessionId);
+      if (!waitingProvider) {
+        // With no running provider we cannot read why the prompt waits, so we do not guess.
+        return { success: false, error: 'No provider is running for this session' };
+      }
+      const reason = (waitingProvider as Partial<import('@nimbalyst/runtime/ai/server/AIProvider').ToolPermissionProvider>)
+        .getPendingPromptReason?.(promptId);
+      if (reason === 'harness-ask') {
+        return { success: false, error: 'A harness ask needs a human answer' };
+      }
     }
 
     if (promptType === 'permission_request' || promptType === 'ask_user_question_request') {
@@ -941,11 +1086,21 @@ export class AIService {
     // queue-drain rails instead: launch the genuine CLI if needed and let the
     // PID watcher's idle flush deliver the prompt.
     let dispatchSession: { provider?: string; model?: string | null; worktreeId?: string | null } | null = null;
+    let stopChecked = false;
     try {
+      // A stopped harness session starts no turn. This read sits in the same try as the
+      // lookup below, so a read error is logged. It then blocks the dispatch, because the
+      // stop state is unknown.
+      await hydrateStoppedFlag(sessionId);
+      stopChecked = true;
       const { AISessionsRepository } = await import('@nimbalyst/runtime/storage/repositories/AISessionsRepository');
       dispatchSession = await AISessionsRepository.get(sessionId);
     } catch (lookupError) {
       logger.main.warn(`[AIService] ${source}: provider lookup failed before queued dispatch:`, lookupError);
+    }
+    if (!stopChecked || isHarnessStopped(sessionId)) {
+      logger.main.info(`[AIService] ${source}: session ${sessionId} is stopped by its harness or its stop state is unknown, no queued prompt dispatched`);
+      return false;
     }
     if (dispatchSession?.provider === 'claude-code-cli') {
       return this.dispatchQueuedPromptToClaudeCliSession(sessionId, workspacePath, dispatchSession, source);

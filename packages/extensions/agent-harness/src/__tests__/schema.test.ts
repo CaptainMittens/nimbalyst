@@ -160,7 +160,7 @@ describe('parseHarness checks', () => {
     expect(result.errors.length).toBe(0);
     expect(result.warnings.length).toBe(1);
     expect(result.warnings[0].path).toEqual(['extends']);
-    expect(result.warnings[0].message).toBe('extends is not checked yet');
+    expect(result.warnings[0].message).toBe('extends is not supported yet');
     expect(result.harness).not.toBeNull();
   });
 

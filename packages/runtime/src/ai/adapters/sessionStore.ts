@@ -212,3 +212,39 @@ export function getSessionStore(): SessionStore {
   }
   return activeSessionStore;
 }
+
+/** The registered function that finds the workspace default `.harness` file. `null` means none is registered. */
+let workspaceDefaultPathReader: ((workspacePath: string) => string | undefined) | null = null;
+
+/**
+ * Registers the function that finds the workspace default `.harness` file.
+ * The app calls this once at start. The runtime cannot import Electron, so the
+ * app hands the function in.
+ *
+ * Args:
+ *     fn::(workspacePath: string) => string | undefined
+ *         Takes a workspace folder path. Returns the path of its default file,
+ *         or undefined when the workspace has none.
+ *
+ * Returns:
+ *     void
+ */
+export function setWorkspaceDefaultPathReader(fn: (workspacePath: string) => string | undefined): void {
+  workspaceDefaultPathReader = fn;
+}
+
+/**
+ * Finds the workspace default `.harness` file through the registered function.
+ *
+ * Args:
+ *     workspacePath::string
+ *         The workspace folder path.
+ *
+ * Returns:
+ *     string | undefined
+ *         The path of the default file, or undefined when none is registered
+ *         or the workspace has no default.
+ */
+export function getWorkspaceDefaultPath(workspacePath: string): string | undefined {
+  return workspaceDefaultPathReader?.(workspacePath);
+}

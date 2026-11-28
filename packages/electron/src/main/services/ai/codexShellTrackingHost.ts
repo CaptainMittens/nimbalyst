@@ -1,7 +1,5 @@
-import { app } from 'electron';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import path from 'node:path';
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { SessionFilesRepository } from '@nimbalyst/runtime/storage/repositories/SessionFilesRepository';
@@ -9,7 +7,6 @@ import { OpenAICodexProvider } from '@nimbalyst/runtime/ai/server';
 import { agentToolActivity } from '@nimbalyst/runtime/ai/server/agentToolActivity';
 import { subscribe, unsubscribe, getSubscriberIds, drainWorkspaceEvents } from '../../file/WorkspaceEventBus';
 import { contentFingerprint, isKnownFileWrite } from '../../file/knownFileWrites';
-import { getPackageRoot } from '../../utils/appPaths';
 import { shouldExcludePath } from '../../utils/fileFilters';
 import { workspaceFileAttributionPolicy } from '../WorkspaceFileAttributionPolicy';
 import { sessionEditQuota } from '../SessionEditQuota';
@@ -24,6 +21,7 @@ import { prepareShellCheckoutBaseline } from './ShellCheckoutBaseline';
 import { ShellTrackingCoverage } from './ShellTrackingCoverage';
 import { createShellCoverageStore } from './shellCoverageStore';
 import { database } from '../../database/PGLiteDatabaseWorker';
+import { codexHookScriptPath } from './harnessProtectedPaths';
 
 export const shellTrackingCoverage = new ShellTrackingCoverage({
   ...createShellCoverageStore(database),
@@ -165,9 +163,7 @@ async function tagShellBaseline(evidence: ShellFileEvidence, context: ShellPersi
 
 /** One loopback endpoint per owned Codex process; no port-wide cleanup. */
 export async function prepareShellTracking(sessionId: string, workspace: string) {
-  const script = app.isPackaged
-    ? path.join(process.resourcesPath, 'codex-shell-hook.cjs')
-    : path.join(getPackageRoot(), 'resources', 'codex-shell-hook.cjs');
+  const script = codexHookScriptPath();
   if (!existsSync(script)) {
     await shellTrackingCoverage.unavailable(sessionId);
     return undefined;

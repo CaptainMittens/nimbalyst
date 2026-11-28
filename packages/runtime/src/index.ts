@@ -14,7 +14,6 @@ export * from './ai/models';
 export * from './ai/tools';
 export * from './ai/modelConstants';
 export * from './ai/adapters/sessionStore';
-export { SessionManager } from './ai/server/SessionManager';
 export { slimClaudeCodeChunkForStorage } from './ai/server/providers/claudeCode/toolChunkUtils';
 export {
   capClaudeCodeChunkForStorage,

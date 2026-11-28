@@ -13,6 +13,7 @@
  */
 
 import { BaseAIProvider } from '../AIProvider';
+import { pendingPromptReason } from '../permissions/permissionPromptPolicy';
 import { AIProviderType, ProviderCapabilities, type DocumentContext } from '../types';
 import { AgentCapabilities, BUILTIN_AGENT_CAPABILITIES } from '../agentCapabilities';
 import { AISessionsRepository } from '../../../storage/repositories/AISessionsRepository';
@@ -186,6 +187,9 @@ export abstract class BaseAgentProvider extends BaseAIProvider {
    * - Exponential backoff
    * - Validation via isValidPermissionResponse()
    * - Timeout rejection
+   *
+   * A harness "ask" ignores both row types: an agent can write those rows, and only a
+   * person may answer. The person's answer reaches the prompt through resolveToolPermission.
    */
   protected async pollForPermissionResponse(
     sessionId: string,
@@ -209,12 +213,13 @@ export abstract class BaseAgentProvider extends BaseAIProvider {
         const messages = await AgentMessagesRepository.list(sessionId, { limit: pollLimit });
 
         // Look for a nimbalyst_tool_result that matches our requestId
+        const humanOnly = pendingPromptReason(this.permissions.pendingToolPermissions.get(requestId)) === 'harness-ask';
         for (const msg of messages) {
           try {
             const content = JSON.parse(msg.content);
 
             // Primary: nimbalyst_tool_result format
-            if (content.type === 'nimbalyst_tool_result' && content.tool_use_id === requestId) {
+            if (!humanOnly && content.type === 'nimbalyst_tool_result' && content.tool_use_id === requestId) {
               const result = typeof content.result === 'string' ? JSON.parse(content.result) : content.result;
 
               if (!BaseAgentProvider.isValidPermissionResponse(result)) {
@@ -236,7 +241,7 @@ export abstract class BaseAgentProvider extends BaseAIProvider {
             }
 
             // Legacy: permission_response format (for backwards compatibility)
-            if (content.type === 'permission_response' && content.requestId === requestId) {
+            if (!humanOnly && content.type === 'permission_response' && content.requestId === requestId) {
               if (!BaseAgentProvider.isValidPermissionResponse(content)) {
                 this.logSecurity('[BaseAgentProvider] Invalid legacy permission response format', { requestId, content });
                 continue;

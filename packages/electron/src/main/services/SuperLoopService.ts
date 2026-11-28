@@ -16,6 +16,8 @@ import { createSuperLoopStore, type SuperLoopStore } from './SuperLoopStore';
 import { createWorktreeStore, type WorktreeStore } from './WorktreeStore';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
+import { stampHarnessMetadata } from '@nimbalyst/runtime/ai/server/harness';
+import { getWorkspaceHarnessDefaultPath } from '../utils/store';
 import {
   SUPER_LOOP_DEFAULTS,
   type SuperLoop,
@@ -528,7 +530,7 @@ export class SuperLoopService {
     const model = runner.loop.modelId || 'claude-code:opus-1m';
     // Extract provider from model ID (format is "provider:model")
     const provider = model.includes(':') ? model.split(':')[0] : 'claude-code';
-    await AISessionsRepository.create({
+    await AISessionsRepository.create(await stampHarnessMetadata({
       id: sessionId,
       provider,
       model,
@@ -538,7 +540,10 @@ export class SuperLoopService {
         workingDirectory: runner.worktreePath,
       },
       worktreeId: runner.loop.worktreeId,
-    });
+    }, {
+      workspacePath: runner.workspaceId,
+      workspaceDefaultPath: getWorkspaceHarnessDefaultPath(runner.workspaceId),
+    }));
 
     // Create iteration record
     await superLoopStore.createIteration(iterationId, superLoopId, sessionId, iterationNumber);

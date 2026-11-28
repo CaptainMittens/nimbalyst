@@ -171,6 +171,7 @@ import { initBlitzListeners } from './store/listeners/blitzListeners';
 import { initUpdateListeners } from './store/listeners/updateListeners';
 import { initWalkthroughListeners } from './store/listeners/walkthroughListeners';
 import { initWakeupListeners } from './store/listeners/wakeupListener';
+import { initHarnessFileChangedListeners } from './store/listeners/harnessFileChangedListener';
 import { initDictationListeners } from './store/listeners/dictationListeners';
 import { installDictationShortcut } from './dictation/dictationShortcut';
 import { getDictationController } from './dictation/dictationController';
@@ -467,6 +468,7 @@ export default function App() {
     const cleanupUpdate = initUpdateListeners();
     const cleanupWalkthrough = initWalkthroughListeners();
     const cleanupWakeup = initWakeupListeners();
+    const cleanupHarnessFileChanged = initHarnessFileChangedListeners();
     const cleanupDictation = initDictationListeners();
     const cleanupDictationShortcut = installDictationShortcut(getDictationController);
     const cleanupNetworkAvailability = initNetworkAvailabilityListeners();
@@ -526,6 +528,7 @@ export default function App() {
       cleanupUpdate?.();
       cleanupWalkthrough?.();
       cleanupWakeup?.();
+      cleanupHarnessFileChanged();
       cleanupDictation();
       cleanupDictationShortcut();
       cleanupNetworkAvailability?.();

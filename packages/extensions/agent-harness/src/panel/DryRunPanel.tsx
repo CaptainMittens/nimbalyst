@@ -14,7 +14,7 @@ import type { JSX } from 'react';
 import type { PanelHost } from '@nimbalyst/extension-sdk';
 import { checkPastCalls, mergeResults } from '../dryRun/check';
 import type { DryRunResult } from '../dryRun/check';
-import type { Evaluation } from '../evaluate';
+import type { Evaluation } from '@nimbalyst/extension-sdk/harness';
 import { MESSAGES_SQL, SESSIONS_SQL } from '../dryRun/sql';
 import type { MessageRow, SessionRow } from '../dryRun/sql';
 import { summaryLine } from '../dryRun/summary';

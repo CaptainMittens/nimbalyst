@@ -149,6 +149,9 @@ const EXPECTED_CHANNELS: Record<string, string[]> = {
     'ai:cancelRequest',
     'ai:interruptCurrentTurn',
     'ai:compactSession',
+    'ai:harness-stop',
+    'ai:harness-resume',
+    'ai:harness-status',
   ],
   registerSettingsHandlers: [
     'ai:getHeadlessAgentAvailability',
@@ -207,12 +210,12 @@ describe('AIService IPC registrars', () => {
     });
   }
 
-  it('registers all 63 channels across the modules, with no duplicates', () => {
+  it('registers all 66 channels across the modules, with no duplicates', () => {
     for (const register of Object.values(REGISTRARS)) {
       register(stubContext);
     }
-    expect(registered).toHaveLength(63);
-    expect(new Set(registered).size).toBe(63);
+    expect(registered).toHaveLength(66);
+    expect(new Set(registered).size).toBe(66);
   });
 });
 

@@ -3,13 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AgentMessagesRepository,
   AISessionsRepository,
-  SessionManager,
   TranscriptMigrationRepository,
   type AgentMessagesStore,
   type CreateAgentMessageInput,
   type SessionData,
   type SessionStore,
 } from "@nimbalyst/runtime";
+import { SessionManager } from "@nimbalyst/runtime/ai/server/SessionManager";
 import { seedTutorialSessions } from "../TutorialSessionSeeder";
 
 // Resolve from this file, not process.cwd() — the suite runs from both the

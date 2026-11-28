@@ -31,10 +31,12 @@ import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
 import { EFFORT_LEVELS, clampEffortLevel } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { providerAppliesSessionDirective } from '@nimbalyst/runtime/ai/server/agentCapabilities';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { stampHarnessMetadata } from '@nimbalyst/runtime/ai/server/harness';
 import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStateManager';
 import { database } from '../../database/PGLiteDatabaseWorker';
 import { dispatchMetaAgentTool } from '../../mcp/metaAgentServer';
 import { sameWorkspaceIdentity } from '../../utils/workspaceIdentity';
+import { getWorkspaceHarnessDefaultPath } from '../../utils/store';
 import { toMillis } from '../../utils/timestampUtils';
 import { broadcastSessionCreated } from '../session/broadcastSessionCreated';
 import {
@@ -271,7 +273,7 @@ async function createOwnedSession(
   const sessionId = randomUUID();
   // Owner, directive, and effort land in the same insert as the row, so no
   // reader (the provider's first turn, a settle, a spawn) can see it unowned.
-  await AISessionsRepository.create({
+  await AISessionsRepository.create(await stampHarnessMetadata({
     id: sessionId,
     provider,
     model,
@@ -283,7 +285,10 @@ async function createOwnedSession(
     parentSessionId: workstreamId ?? null,
     hasBeenNamed: true,
     metadata,
-  } as Parameters<typeof AISessionsRepository.create>[0]);
+  } as Parameters<typeof AISessionsRepository.create>[0], {
+    workspacePath: scope.workspacePath,
+    workspaceDefaultPath: getWorkspaceHarnessDefaultPath(scope.workspacePath),
+  }));
   broadcastSessionCreated({ workspacePath: scope.workspacePath, sessionId, parentSessionId: workstreamId });
 
   const prompt = options.prompt?.trim();
@@ -300,7 +305,7 @@ async function createOwnedWorkstream(
   const ownerKey = requireString(args, 'ownerKey');
   const name = requireString(args, 'name').trim();
   const workstreamId = randomUUID();
-  await AISessionsRepository.create({
+  await AISessionsRepository.create(await stampHarnessMetadata({
     id: workstreamId,
     provider: optionalString(args, 'provider') ?? 'claude-code',
     title: name,
@@ -312,7 +317,10 @@ async function createOwnedWorkstream(
       [SESSION_OWNER_KEY]: ownerFor(scope, ownerKey, false),
       [OWNER_METADATA_KEY]: plainObject(options.ownerMetadata) ?? {},
     },
-  } as Parameters<typeof AISessionsRepository.create>[0]);
+  } as Parameters<typeof AISessionsRepository.create>[0], {
+    workspacePath: scope.workspacePath,
+    workspaceDefaultPath: getWorkspaceHarnessDefaultPath(scope.workspacePath),
+  }));
   broadcastSessionCreated({ workspacePath: scope.workspacePath, sessionId: workstreamId });
   return { workstreamId };
 }

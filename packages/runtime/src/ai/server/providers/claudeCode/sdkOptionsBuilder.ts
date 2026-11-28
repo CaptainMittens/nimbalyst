@@ -22,6 +22,7 @@ import { INTERNAL_MCP_TOOLS } from './toolPolicy';
 import { wantsPromptSuggestion } from './promptSuggestionWait';
 import { resolveClaudeAgentCliPath } from './cliPathResolver';
 import { hasEnterpriseManagedMcpConfig } from './enterpriseMcpConfig';
+import { isSessionHarnessed } from './isSessionHarnessed';
 import { canDisableClaudeThinking } from '../../../modelConstants';
 import { behavesAsVariantForModelId } from '../../../claudeCustomModels';
 import { type ThinkingMode } from '../../effortLevels';
@@ -345,7 +346,14 @@ export async function buildSdkOptions(
       // The plan/question dialogs block inside this hook until the user
       // answers. Without an explicit timeout the CLI kills it after 600s and
       // the dialog vanishes while the user is away (seconds, not ms).
-      'PreToolUse': [{ hooks: [toolHooksService.createPreToolUseHook()], timeout: 86400 }],
+      // A harnessed session blocks the call when this hook fails or times out, so the harness
+      // gate in the hook can never be skipped by a crash. A session with no harness keeps the
+      // old behaviour (an old CLI does not know the option).
+      'PreToolUse': [{
+        hooks: [toolHooksService.createPreToolUseHook()],
+        timeout: 86400,
+        ...((await isSessionHarnessed(sessionId)) ? { onFailure: 'block' as const } : {}),
+      }],
       'PostToolUse': [{ hooks: [toolHooksService.createPostToolUseHook()] }],
       // PermissionDenied fires when the SDK denies a tool call without
       // escalating through canUseTool (auto-mode classifier confident deny,

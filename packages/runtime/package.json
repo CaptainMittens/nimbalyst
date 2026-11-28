@@ -46,6 +46,14 @@
       "import": "./dist/ai/server/types.js",
       "types": "./dist/ai/server/types.d.ts"
     },
+    "./ai/server/harness": {
+      "node": {
+        "types": "./dist-node/ai/server/harness/index.d.ts",
+        "import": "./dist-node/ai/server/harness/index.js"
+      },
+      "import": "./dist/ai/server/harness/index.js",
+      "types": "./dist/ai/server/harness/index.d.ts"
+    },
     "./ai/server/effortLevels": {
       "node": {
         "types": "./dist-node/ai/server/effortLevels.d.ts",

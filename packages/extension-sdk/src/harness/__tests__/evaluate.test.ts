@@ -6,14 +6,16 @@
  * feeds the checker one tool call, and checks the decision, the rule id and the
  * skipped list. No screen and no real session is involved.
  */
+import { readFileSync } from 'node:fs';
+import { RE2JS } from 're2js';
 import { describe, expect, it, vi } from 'vitest';
-import { evaluateToolCall, splitCommandParts } from '../evaluate';
-import { parseHarness } from '../schema';
-import type { Harness } from '../schema';
-import { TEMPLATES } from '../templates';
+import { evaluateToolCall, splitCommandParts } from '../evaluate.js';
+import { parseHarness } from '../schema.js';
+import type { Harness } from '../schema.js';
 
 /**
- * Reads one starter template into a typed harness.
+ * Reads one starter template into a typed harness. The templates stay in the
+ * agent-harness extension, so the test reads the `.harness` file from disk.
  *
  * Args:
  *     name::string
@@ -23,7 +25,32 @@ import { TEMPLATES } from '../templates';
  *     Harness
  *         The typed harness. Throws a type error at run time if the template is broken.
  */
-const load = (name: string): Harness => parseHarness(TEMPLATES.find((t) => t.name === name)!.text).harness!;
+const load = (name: string): Harness =>
+  parseHarness(
+    readFileSync(
+      new URL(`../../../../extensions/agent-harness/src/templates/${name}.harness`, import.meta.url),
+      'utf8',
+    ),
+  ).harness!;
+
+/**
+ * Builds the text of a harness file that holds one deny rule on a Bash command pattern.
+ * JSON is valid YAML, so `parseHarness` reads it.
+ *
+ * Args:
+ *     command::string
+ *         The regular expression of the rule.
+ *
+ * Returns:
+ *     string
+ *         The harness file text.
+ */
+const ruleFile = (command: string): string =>
+  JSON.stringify({
+    harness: 'demo',
+    version: 1,
+    rules: [{ id: 'r', when: 'before-tool', if: { tool: 'Bash', command }, then: 'deny', reason: 'why r', strength: 'wall' }],
+  });
 
 /** The lead-and-children template, used by most tests. */
 const LEAD = load('lead-and-children');
@@ -80,7 +107,7 @@ const rule = (id: string, cond: Record<string, unknown>, then = 'deny', strength
  *     { tool: string; input: Record<string, unknown> }
  *         The call.
  */
-const bash = (command: string) => ({ tool: 'Bash', input: { command } });
+const bash = (command: string) => ({ tool: 'Bash', input: { command }, cwd: '/work' });
 
 /** Checks the decisions that the lead-and-children template gives for real tool calls. */
 describe('evaluateToolCall with the lead-and-children template', () => {
@@ -112,28 +139,28 @@ describe('evaluateToolCall with the lead-and-children template', () => {
 
   /** Checks that an unknown phase skips the phase rule and does not match it. */
   it('Edit with no phase is none and skips plan-before-edit', () => {
-    const result = evaluateToolCall(LEAD, { tool: 'Edit', input: { file_path: 'src/a.ts' } }, {});
+    const result = evaluateToolCall(LEAD, { tool: 'Edit', input: { file_path: 'src/a.ts' }, cwd: '/work' }, {});
     expect(result.decision).toBe('none');
     expect(result.skipped).toEqual([{ ruleId: 'plan-before-edit', why: 'phase not known' }]);
   });
 
   /** Checks that an edit before the build phase is denied. */
   it('Edit in phase design is a deny', () => {
-    const result = evaluateToolCall(LEAD, { tool: 'Edit', input: { file_path: 'src/a.ts' } }, { phase: 'design' });
+    const result = evaluateToolCall(LEAD, { tool: 'Edit', input: { file_path: 'src/a.ts' }, cwd: '/work' }, { phase: 'design' });
     expect(result.decision).toBe('deny');
     expect(result.ruleId).toBe('plan-before-edit');
   });
 
   /** Checks that an edit in the build phase passes the phase rule. */
   it('Edit in phase build is none', () => {
-    const result = evaluateToolCall(LEAD, { tool: 'Edit', input: { file_path: 'src/a.ts' } }, { phase: 'build' });
+    const result = evaluateToolCall(LEAD, { tool: 'Edit', input: { file_path: 'src/a.ts' }, cwd: '/work' }, { phase: 'build' });
     expect(result.decision).toBe('none');
     expect(result.skipped).toEqual([]);
   });
 
   /** Checks that an agent may not write a harness file. */
   it('Write to a harness file is a deny', () => {
-    const call = { tool: 'Write', input: { file_path: '/w/.nimbalyst/harnesses/x.harness' } };
+    const call = { tool: 'Write', input: { file_path: '/w/.nimbalyst/harnesses/x.harness' }, cwd: '/work' };
     const result = evaluateToolCall(LEAD, call, { workspaceRoot: '/w' });
     expect(result.decision).toBe('deny');
     expect(result.ruleId).toBe('protect-harness');
@@ -142,7 +169,7 @@ describe('evaluateToolCall with the lead-and-children template', () => {
   /** Checks Review Focus 1 on the checker side: odd commands never throw. */
   it('a tool call with no command or a non-string command never throws', () => {
     for (const input of [{}, { command: 42 }]) {
-      expect(evaluateToolCall(LEAD, { tool: 'Bash', input }, {}).decision).toBe('none');
+      expect(evaluateToolCall(LEAD, { tool: 'Bash', input, cwd: '/work' }, {}).decision).toBe('none');
     }
   });
 
@@ -168,7 +195,7 @@ describe('evaluateToolCall with the lead-and-children template', () => {
    *     (none)
    */
   it('a hook payload with no input gives none and never throws', () => {
-    const call = { tool: 'Bash' } as unknown as { tool: string; input: Record<string, unknown> };
+    const call = { tool: 'Bash', cwd: '/work' } as unknown as { tool: string; input: unknown; cwd: string };
     expect(evaluateToolCall(LEAD, call, {}).decision).toBe('none');
     expect(evaluateToolCall(LEAD, { ...call, tool: 'Write' }, { workspaceRoot: '/w' }).decision).toBe('none');
   });
@@ -266,7 +293,8 @@ describe('evaluateToolCall command text', () => {
 
   /**
    * Checks that one pattern text compiles once for a harness, however many calls and
-   * rules use it. The test counts the `RegExp` constructions that carry the pattern.
+   * rules use it. The test counts the `RE2JS.compile` calls that carry the pattern. It
+   * starts counting after the harness is built, so the check in `parseHarness` does not count.
    *
    * Args:
    *     (none)
@@ -274,20 +302,29 @@ describe('evaluateToolCall command text', () => {
   it('compiles a command pattern once for each harness', () => {
     const pattern = '^unique-once-pattern';
     const harness = make([rule('a', { command: pattern }), rule('b', { command: pattern, tool: 'Bash' })]);
-    let built = 0;
-    const Counting = new Proxy(RegExp, {
-      construct(target, args) {
-        if (args[0] === pattern) built += 1;
-        return Reflect.construct(target, args);
-      },
-    });
-    vi.stubGlobal('RegExp', Counting);
+    const compile = vi.spyOn(RE2JS, 'compile');
     try {
       for (let i = 0; i < 3; i++) evaluateToolCall(harness, bash('ls && echo hi'), {});
+      expect(compile.mock.calls.filter(([text]) => text === pattern)).toHaveLength(1);
     } finally {
-      vi.unstubAllGlobals();
+      compile.mockRestore();
     }
-    expect(built).toBe(1);
+  });
+
+  /**
+   * Checks that a pattern with nested repeats cannot hang the checker. A backtracking
+   * engine takes minutes on this text; the `re2js` engine takes a few milliseconds.
+   *
+   * Args:
+   *     (none)
+   */
+  it('a pattern with nested repeats ends in under 100 ms on 50,001 characters', () => {
+    const h = parseHarness(ruleFile('(a+)+$')).harness!;
+    // One short call first: it starts the pattern engine, so the timer measures only the long input
+    evaluateToolCall(h, { tool: 'Bash', input: { command: 'a!' }, cwd: '/work' }, {});
+    const t0 = performance.now();
+    evaluateToolCall(h, { tool: 'Bash', input: { command: 'a'.repeat(50_000) + '!' }, cwd: '/work' }, {});
+    expect(performance.now() - t0).toBeLessThan(100);
   });
 });
 
@@ -296,15 +333,15 @@ describe('evaluateToolCall glob text', () => {
   /** Checks that a leading `!` in a tool glob is a literal character, not a negation. */
   it('tool "!Bash" does not match tool Edit', () => {
     const harness = make([rule('r', { tool: '!Bash' })]);
-    expect(evaluateToolCall(harness, { tool: 'Edit', input: {} }, {}).decision).toBe('none');
-    expect(evaluateToolCall(harness, { tool: '!Bash', input: {} }, {}).decision).toBe('deny');
+    expect(evaluateToolCall(harness, { tool: 'Edit', input: {}, cwd: '/work' }, {}).decision).toBe('none');
+    expect(evaluateToolCall(harness, { tool: '!Bash', input: {}, cwd: '/work' }, {}).decision).toBe('deny');
   });
 
   /** Checks that a leading `#` in a path glob is a literal character, not a comment. */
   it('path "#notes/**" matches #notes/a.md', () => {
     const harness = make([rule('r', { path: '#notes/**' })]);
-    expect(evaluateToolCall(harness, { tool: 'Read', input: { file_path: '#notes/a.md' } }, {}).decision).toBe('deny');
-    expect(evaluateToolCall(harness, { tool: 'Read', input: { file_path: 'notes/a.md' } }, {}).decision).toBe('none');
+    expect(evaluateToolCall(harness, { tool: 'Read', input: { file_path: '#notes/a.md' }, cwd: '/work' }, {}).decision).toBe('deny');
+    expect(evaluateToolCall(harness, { tool: 'Read', input: { file_path: 'notes/a.md' }, cwd: '/work' }, {}).decision).toBe('none');
   });
 });
 
@@ -388,16 +425,16 @@ describe('evaluateToolCall conditions', () => {
   /** Checks that a tool glob matches MCP tool names, and a plain name matches only itself. */
   it('a tool glob matches mcp tools', () => {
     const harness = make([rule('gh', { tool: 'mcp__github__*' })]);
-    expect(evaluateToolCall(harness, { tool: 'mcp__github__create_issue', input: {} }, {}).decision).toBe('deny');
-    expect(evaluateToolCall(harness, { tool: 'mcp__gitlab__create_issue', input: {} }, {}).decision).toBe('none');
+    expect(evaluateToolCall(harness, { tool: 'mcp__github__create_issue', input: {}, cwd: '/work' }, {}).decision).toBe('deny');
+    expect(evaluateToolCall(harness, { tool: 'mcp__gitlab__create_issue', input: {}, cwd: '/work' }, {}).decision).toBe('none');
   });
 
   /** Checks that an absolute path inside the workspace is made relative before the glob runs. */
   it('an absolute path inside the workspace is made relative first', () => {
     const harness = make([rule('src', { path: 'src/**' })]);
     const ctx = { workspaceRoot: '/w' };
-    const inside = { tool: 'Read', input: { file_path: '/w/src/a.ts' } };
-    const outside = { tool: 'Read', input: { file_path: '/other/src/a.ts' } };
+    const inside = { tool: 'Read', input: { file_path: '/w/src/a.ts' }, cwd: '/work' };
+    const outside = { tool: 'Read', input: { file_path: '/other/src/a.ts' }, cwd: '/work' };
     expect(evaluateToolCall(harness, inside, ctx).decision).toBe('deny');
     expect(evaluateToolCall(harness, outside, ctx).decision).toBe('none');
   });
@@ -416,7 +453,7 @@ describe('evaluateToolCall conditions', () => {
     ['src/../.nimbalyst/harnesses/x.harness'],
   ])('a path that needs tidying is still denied: %s', (file_path) => {
     const harness = make([rule('protect', { tool: 'Write', path: '.nimbalyst/harnesses/**' })]);
-    const result = evaluateToolCall(harness, { tool: 'Write', input: { file_path } }, { workspaceRoot: '/w' });
+    const result = evaluateToolCall(harness, { tool: 'Write', input: { file_path }, cwd: '/work' }, { workspaceRoot: '/w' });
     expect(result.decision).toBe('deny');
   });
 
@@ -428,16 +465,16 @@ describe('evaluateToolCall conditions', () => {
    */
   it('a Windows path inside a Windows workspace is made relative', () => {
     const harness = make([rule('protect', { tool: 'Write', path: '.nimbalyst/harnesses/**' })]);
-    const call = { tool: 'Write', input: { file_path: 'C:\\w\\.nimbalyst\\harnesses\\x.harness' } };
+    const call = { tool: 'Write', input: { file_path: 'C:\\w\\.nimbalyst\\harnesses\\x.harness' }, cwd: '/work' };
     expect(evaluateToolCall(harness, call, { workspaceRoot: 'C:\\w' }).decision).toBe('deny');
-    const other = { tool: 'Write', input: { file_path: 'C:\\other\\.nimbalyst\\harnesses\\x.harness' } };
+    const other = { tool: 'Write', input: { file_path: 'C:\\other\\.nimbalyst\\harnesses\\x.harness' }, cwd: '/work' };
     expect(evaluateToolCall(harness, other, { workspaceRoot: 'C:\\w' }).decision).toBe('none');
   });
 
   /** Checks that a dotfile such as `.env` matches a `**` glob. */
   it('a dotfile path matches', () => {
     const harness = make([rule('env', { path: '**/.env' })]);
-    const call = { tool: 'Read', input: { file_path: '/w/.env' } };
+    const call = { tool: 'Read', input: { file_path: '/w/.env' }, cwd: '/work' };
     expect(evaluateToolCall(harness, call, { workspaceRoot: '/w' }).decision).toBe('deny');
   });
 
@@ -445,10 +482,10 @@ describe('evaluateToolCall conditions', () => {
   it('the path falls back from file_path to path to notebook_path', () => {
     const harness = make([rule('src', { path: 'src/**' })]);
     for (const key of ['file_path', 'path', 'notebook_path']) {
-      const result = evaluateToolCall(harness, { tool: 'Read', input: { [key]: 'src/a.ts' } }, {});
+      const result = evaluateToolCall(harness, { tool: 'Read', input: { [key]: 'src/a.ts' }, cwd: '/work' }, {});
       expect(result.decision).toBe('deny');
     }
-    expect(evaluateToolCall(harness, { tool: 'Read', input: {} }, {}).decision).toBe('none');
+    expect(evaluateToolCall(harness, { tool: 'Read', input: {}, cwd: '/work' }, {}).decision).toBe('none');
   });
 
   /** Checks that role matches only the listed roles and that phase matches the listed phases. */
@@ -465,7 +502,7 @@ describe('evaluateToolCall conditions', () => {
   /** Checks that a rule keyed on a role the context lacks is skipped only when its other keys match. */
   it('a skipped rule needs all its known keys to match first', () => {
     const harness = make([rule('r', { tool: 'Bash', role: ['scout'] })], { roles: { scout: {} } });
-    expect(evaluateToolCall(harness, { tool: 'Edit', input: {} }, {}).skipped).toEqual([]);
+    expect(evaluateToolCall(harness, { tool: 'Edit', input: {}, cwd: '/work' }, {}).skipped).toEqual([]);
     expect(evaluateToolCall(harness, bash('ls'), {}).skipped).toEqual([{ ruleId: 'r', why: 'role not known' }]);
   });
 });

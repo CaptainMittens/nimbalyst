@@ -27,6 +27,7 @@ import { isInteractivePromptClosed } from './questionTerminalResultLookup';
 import { handleGitCommitResponse } from './MobileGitCommitResponse';
 import { buildToolPermissionResponseRecord } from './claudeCliToolPermission';
 import { findWindowByWorkspace } from '../../window/WindowManager';
+import { constrainPermissionResponse } from '@nimbalyst/runtime/ai/server/permissions/permissionPromptPolicy';
 
 const log = logger.ai;
 
@@ -589,10 +590,18 @@ function handleExitPlanModeResponse(
 async function handleToolPermissionResponse(
   sessionId: string,
   promptId: string,
-  response: ToolPermissionResponse,
+  sentResponse: ToolPermissionResponse,
   _findWindowByWorkspace: (workspacePath: string) => BrowserWindow | null | undefined
 ): Promise<boolean> {
-  log.info('Handling ToolPermission response:', promptId, 'decision:', response.decision, 'scope:', response.scope);
+  log.info('Handling ToolPermission response:', promptId, 'decision:', sentResponse.decision, 'scope:', sentResponse.scope);
+
+  // A harness "ask" is human-only: a person's "always" is stored as "once". Do this before
+  // the answer is delivered or written, so the provider, the record and the waiter see the same answer.
+  const { provider: sessionProvider } = await resolveSessionProvider(sessionId);
+  const reason = isToolPermissionProvider(sessionProvider) ? sessionProvider.getPendingPromptReason?.(promptId) : undefined;
+  const response = reason === 'harness-ask'
+    ? constrainPermissionResponse(sentResponse, { suppressAlwaysAllowRule: true })
+    : sentResponse;
 
   return await deliverMobilePromptResponse({
     promptType: 'tool_permission',

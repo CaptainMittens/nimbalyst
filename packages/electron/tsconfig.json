@@ -34,6 +34,8 @@
       "@nimbalyst/extension-sdk/file-tree": ["../extension-sdk/src/fileDirectoryTree.ts"],
       "@nimbalyst/extension-sdk/file-mask": ["../extension-sdk/src/fileMask.ts"],
       "@nimbalyst/extension-sdk/shell-split": ["../extension-sdk/src/shellSplit.ts"],
+      "@nimbalyst/extension-sdk/harness": ["../extension-sdk/src/harness/index.ts"],
+      "@nimbalyst/extension-sdk/harness/node": ["../extension-sdk/src/harness/node.ts"],
       "@nimbalyst/extension-sdk/git-operation-log": ["../extension-sdk/src/gitOperationLog.ts"],
       "@nimbalyst/extension-sdk/*": ["../extension-sdk/src/*"]
     }

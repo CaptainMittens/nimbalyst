@@ -87,8 +87,11 @@ vi.mock('../SyncManager', () => ({ getSyncProvider: () => ({ pushChange: vi.fn()
 vi.mock('../../utils/ipcRegistry', () => ({ safeHandle: vi.fn() }));
 // `workspaceDetection` imports this module too; give it the whole surface it
 // reads so the real path-identity logic can run unmocked.
+// The stamp reads the creator row through a repository copy this mock set does not reach, so it passes the payload through.
+vi.mock('@nimbalyst/runtime/ai/server/harness', () => ({ stampHarnessMetadata: vi.fn(async (payload: unknown) => payload) }));
 vi.mock('../../utils/store', () => ({
   getDefaultAIModel: () => null,
+  getWorkspaceHarnessDefaultPath: vi.fn(() => undefined),
   getAgentPermissions: () => ({}),
   getAttachedFolders: () => [],
   getRecentItems: () => [],
@@ -156,6 +159,7 @@ vi.mock('../ai/claudeCliLauncherSingleton', () => ({
 }));
 
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { stampHarnessMetadata } from '@nimbalyst/runtime/ai/server/harness';
 import { MetaAgentService } from '../MetaAgentService';
 import { clearWorktreeIdentityCache, resolveProjectPath } from '../../utils/workspaceDetection';
 import { setMetaAgentToolFns } from '../../mcp/metaAgentServer';
@@ -444,6 +448,20 @@ describe('MetaAgentService workspace-alias resolution (#1551)', () => {
     // The name-collision scan has to look at the same checkout the worktree is
     // created in, or it can hand back a name that is already taken.
     expect(gitWorktreeCalls.map((call) => call.projectPath)).toEqual([fixture.alias, fixture.alias, fixture.alias]);
+  });
+
+  it('makes no git worktree when the harness stamp refuses the child', async () => {
+    vi.mocked(AISessionsRepository.get).mockImplementation(async (id: string) =>
+      id === 'meta' ? sessionRow({ id: 'meta', workspacePath: fixture.alias }) : null,
+    );
+    vi.mocked(stampHarnessMetadata).mockRejectedValueOnce(new Error('harness file is broken'));
+
+    await expect(
+      service.createChildSessionInternal('meta', fixture.canonical, { prompt: CHILD_PROMPT, useWorktree: true }),
+    ).rejects.toThrow('harness file is broken');
+
+    expect(createdWorktrees).toEqual([]);
+    expect(AISessionsRepository.create).not.toHaveBeenCalled();
   });
 
   it('scopes the workspace-keyed queries behind get_session_status and list_spawned_sessions to the stored spelling', async () => {

@@ -6,7 +6,7 @@
  * screen or network is involved.
  */
 import { describe, it, expect } from 'vitest';
-import { evaluateToolCall } from '../evaluate';
+import { evaluateToolCall } from '@nimbalyst/extension-sdk/harness';
 import { exactImport } from '../import/exactImport';
 import { knownHookRule } from '../import/knownHooks';
 import { RuleSchema, parseHarness } from '../schema';
@@ -46,7 +46,7 @@ function condition(rule: { if: unknown }): Record<string, unknown> {
 }
 
 /** A tool call in the shape `evaluateToolCall` takes. */
-type ToolCallShape = { tool: string; input: Record<string, unknown> };
+type ToolCallShape = { tool: string; input: Record<string, unknown>; cwd: string };
 
 /**
  * Builds a Bash tool call.
@@ -60,7 +60,7 @@ type ToolCallShape = { tool: string; input: Record<string, unknown> };
  *         The call.
  */
 function bashCall(command: string): ToolCallShape {
-  return { tool: 'Bash', input: { command } };
+  return { tool: 'Bash', input: { command }, cwd: '' };
 }
 
 /**
@@ -77,7 +77,7 @@ function bashCall(command: string): ToolCallShape {
  *         The call.
  */
 function fileCall(tool: string, file_path: string): ToolCallShape {
-  return { tool, input: { file_path } };
+  return { tool, input: { file_path }, cwd: '' };
 }
 
 /**
@@ -221,7 +221,7 @@ describe('exactImport', () => {
     expect(decide(fileCall('Read', 'key.pem'))).toBe('deny');
     expect(decide(fileCall('Write', '.env'))).toBe('deny');
     expect(decide(fileCall('Edit', 'app/.env'))).toBe('deny');
-    expect(decide({ tool: 'NotebookEdit', input: { notebook_path: 'nb/.env' } })).toBe('deny');
+    expect(decide({ tool: 'NotebookEdit', input: { notebook_path: 'nb/.env' }, cwd: '' })).toBe('deny');
     expect(decide(fileCall('MultiEdit', 'app/.env'))).toBe('deny');
     // The rules stay narrow: another file name, or another tool, does not match.
     expect(decide(fileCall('Read', 'certs/key.txt'))).toBe('none');
@@ -420,12 +420,12 @@ describe('exactImport', () => {
       { list: 'deny', entry: 'Bash(git commit -m "wip")', call: bashCall('git commit -m "wip"') },
       { list: 'deny', entry: 'Read(./secrets/**)', call: fileCall('Read', 'secrets/a.txt') },
       { list: 'deny', entry: 'Read(.env)', call: fileCall('Read', '/w/.env'), ctx: { workspaceRoot: '/w' } },
-      { list: 'deny', entry: 'mcp__github', call: { tool: 'mcp__github__create_issue', input: {} } },
+      { list: 'deny', entry: 'mcp__github', call: { tool: 'mcp__github__create_issue', input: {}, cwd: '' } },
       { list: 'ask', entry: 'Bash(git status)', call: bashCall('git status') },
       { list: 'ask', entry: 'Write(src/**)', call: fileCall('Write', 'src/a.ts') },
       { list: 'allow', entry: 'Edit', call: fileCall('Edit', 'docs/a.md') },
-      { list: 'allow', entry: 'mcp__slack__post', call: { tool: 'mcp__slack__post', input: {} } },
-      { list: 'allow', entry: 'mcp__linear__*', call: { tool: 'mcp__linear__get', input: {} } },
+      { list: 'allow', entry: 'mcp__slack__post', call: { tool: 'mcp__slack__post', input: {}, cwd: '' } },
+      { list: 'allow', entry: 'mcp__linear__*', call: { tool: 'mcp__linear__get', input: {}, cwd: '' } },
       { list: 'allow', entry: 'Bash(npm:*)', call: bashCall('npm i') },
     ];
     const settings = { permissions: { deny: [] as string[], ask: [] as string[], allow: [] as string[] } };
@@ -501,7 +501,7 @@ describe('knownHookRule', () => {
   it('each known hook gives the exact rule written out in this test', () => {
     const gitOptions =
       '(?:\\s+(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path)\\s+\\S+' +
-      '|\\s+-(?!(?:C|c|-git-dir|-work-tree|-namespace|-exec-path)(?:\\s|$))\\S*)*';
+      '|\\s+-\\S*)*';
     const expected: Record<string, unknown> = {
       'model-gate-git.py': {
         id: 'only-opus-git',

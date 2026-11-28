@@ -8,15 +8,21 @@
  */
 import { minimatch } from 'minimatch';
 import { isAbsolute, normalize, relative } from 'pathe';
-import { splitShellCommandParts } from '@nimbalyst/extension-sdk/shell-split';
-import type { Harness, Rule } from './schema';
+import { RE2JS } from 're2js';
+import { splitShellCommandParts } from '../shellSplit.js';
+import type { Harness, Rule } from './schema.js';
 
-/** One tool call to check: the tool name and the input the agent gave it. */
+/** One tool call to check: the tool name, the input the agent gave it and the folder it runs in. */
 export interface ToolCall {
   /** The tool name, such as `Bash`, `Edit` or `mcp__github__create_issue`. */
   tool: string;
-  /** The input of the call, such as `{ command: 'ls' }` or `{ file_path: 'src/a.ts' }`. */
-  input: Record<string, unknown>;
+  /**
+   * The input of the call, such as `{ command: 'ls' }` or `{ file_path: 'src/a.ts' }`. The
+   * type is `unknown` because a hook payload may hold anything; the checker reads it safely.
+   */
+  input: unknown;
+  /** The folder the tool call runs in. */
+  cwd: string;
 }
 
 /** What the checker knows about the session. A missing value means "not known". */
@@ -66,7 +72,7 @@ interface Inputs {
   /** Gives the single commands of the call's shell command. It splits once per call. */
   commandParts: (command: string) => string[];
   /** Gives the compiled regular expression for a pattern text. It compiles once per harness. */
-  regexOf: (pattern: string) => RegExp;
+  regexOf: (pattern: string) => RE2JS;
 }
 
 /**
@@ -127,12 +133,15 @@ export function splitCommandParts(command: string): string[] {
 }
 
 /** The compiled command patterns of each harness, by pattern text. */
-const PATTERN_CACHE = new WeakMap<Harness, Map<string, RegExp>>();
+const PATTERN_CACHE = new WeakMap<Harness, Map<string, RE2JS>>();
 
 /**
  * Gives the compiled regular expression of a command pattern, one compile for each
- * harness and pattern text. The schema refuses a pattern that does not compile, so a bad
- * pattern is not caught here: failing open on a deny wall is worse than a loud error.
+ * harness and pattern text. The `re2js` engine runs the pattern in time that grows
+ * with the length of the command, so a badly written pattern cannot hang the checker.
+ * `re2js` refuses a pattern with a back-reference or a look-ahead. The schema refuses
+ * such a pattern too, so a bad pattern is not caught here: failing open on a deny wall
+ * is worse than a loud error.
  *
  * Args:
  *     harness::Harness
@@ -141,14 +150,14 @@ const PATTERN_CACHE = new WeakMap<Harness, Map<string, RegExp>>();
  *         The regular expression text, with no flags.
  *
  * Returns:
- *     RegExp
- *         The compiled expression. It has no `g` or `y` flag, so `test` keeps no state.
+ *     RE2JS
+ *         The compiled expression. `test` on it searches the whole text and keeps no state.
  */
-function compiledPattern(harness: Harness, pattern: string): RegExp {
+function compiledPattern(harness: Harness, pattern: string): RE2JS {
   let patterns = PATTERN_CACHE.get(harness);
   if (patterns === undefined) PATTERN_CACHE.set(harness, (patterns = new Map()));
   let regex = patterns.get(pattern);
-  if (regex === undefined) patterns.set(pattern, (regex = new RegExp(pattern)));
+  if (regex === undefined) patterns.set(pattern, (regex = RE2JS.compile(pattern)));
   return regex;
 }
 
@@ -174,7 +183,8 @@ function matchCommand({ cond, call, commandParts, regexOf }: Inputs): Verdict {
 }
 
 /**
- * Reads the input of a call. A hook payload with no `input` gives an empty map, so
+ * Reads the input of a call. The input has to be a plain object. A hook payload with no
+ * `input`, or with a text, a number, a list or `null` as `input`, gives an empty map, so
  * the matchers never throw on it.
  *
  * Args:
@@ -186,7 +196,8 @@ function matchCommand({ cond, call, commandParts, regexOf }: Inputs): Verdict {
  *         The input, or an empty map.
  */
 function inputOf(call: ToolCall): Record<string, unknown> {
-  return call.input ?? {};
+  const { input } = call;
+  return typeof input === 'object' && input !== null && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
 }
 
 /**
@@ -388,7 +399,7 @@ export function evaluateToolCall(harness: Harness, call: ToolCall, context: Eval
     if (parts === undefined) splits.set(command, (parts = splitCommandParts(command)));
     return parts;
   };
-  const regexOf = (pattern: string): RegExp => compiledPattern(harness, pattern);
+  const regexOf = (pattern: string): RE2JS => compiledPattern(harness, pattern);
 
   for (const rule of harness.rules ?? []) {
     if (rule.when !== 'before-tool') continue;

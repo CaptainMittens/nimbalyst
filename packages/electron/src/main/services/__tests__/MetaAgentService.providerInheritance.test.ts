@@ -76,7 +76,9 @@ vi.mock('electron', () => ({
 
 vi.mock('../SyncManager', () => ({ getSyncProvider: () => ({ pushChange: vi.fn() }) }));
 vi.mock('../../utils/ipcRegistry', () => ({ safeHandle: vi.fn() }));
-vi.mock('../../utils/store', () => ({ getDefaultAIModel: () => null }));
+// The stamp reads the creator row through a repository copy this mock set does not reach, so it passes the payload through.
+vi.mock('@nimbalyst/runtime/ai/server/harness', () => ({ stampHarnessMetadata: vi.fn(async (payload: unknown) => payload) }));
+vi.mock('../../utils/store', () => ({ getDefaultAIModel: () => null, getWorkspaceHarnessDefaultPath: vi.fn(() => undefined) }));
 vi.mock('../../utils/timestampUtils', () => ({ toMillis: (v: unknown) => v }));
 vi.mock('../WorktreeStore', () => ({ createWorktreeStore: vi.fn() }));
 vi.mock('../GitWorktreeService', () => ({ GitWorktreeService: class {} }));

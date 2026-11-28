@@ -16,6 +16,9 @@ import type { SessionOwner } from '@nimbalyst/extension-sdk';
 export const SESSION_OWNER_KEY = 'sessionOwner';
 export const OWNER_METADATA_KEY = 'ownerMetadata';
 export const SESSION_DIRECTIVE_KEY = 'sessionDirective';
+// The harness stack and the stop flag are written by the host only (stamp at create, the stop path).
+export const HARNESS_KEY = 'harness';
+export const STOPPED_BY_KEY = 'stoppedBy';
 
 /**
  * The owner-bag write. Ordinary metadata writes (`updateMetadata`) drop the
@@ -85,7 +88,17 @@ export function inheritedOwnership(spawnerMetadata: unknown): Record<string, unk
  * only by the owning extension's broker (OWNER_METADATA_MERGE_SQL).
  */
 export function stripOwnerControlledMetadata<T extends Record<string, unknown> | undefined>(metadata: T): T {
-  if (!metadata || (!(SESSION_OWNER_KEY in metadata) && !(OWNER_METADATA_KEY in metadata))) return metadata;
-  const { [SESSION_OWNER_KEY]: _owner, [OWNER_METADATA_KEY]: _bag, ...rest } = metadata as Record<string, unknown>;
+  if (
+    !metadata ||
+    (!(SESSION_OWNER_KEY in metadata) && !(OWNER_METADATA_KEY in metadata) &&
+      !(HARNESS_KEY in metadata) && !(STOPPED_BY_KEY in metadata))
+  ) return metadata;
+  const {
+    [SESSION_OWNER_KEY]: _owner,
+    [OWNER_METADATA_KEY]: _bag,
+    [HARNESS_KEY]: _harness,
+    [STOPPED_BY_KEY]: _stoppedBy,
+    ...rest
+  } = metadata as Record<string, unknown>;
   return rest as T;
 }

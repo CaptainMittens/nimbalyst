@@ -5,6 +5,7 @@ import { ModelSelector } from './ModelSelector';
 import { EffortLevelSelector } from './EffortLevelSelector';
 import { ThinkingModeSelector } from './ThinkingModeSelector';
 import { OpenCodeRoleSelector } from './OpenCodeRoleSelector';
+import { HarnessLayerPicker } from '../AIChat/HarnessLayerPicker';
 import { ContextUsageDisplay } from './ContextUsageDisplay';
 import { ActionPromptsDropdown } from './ActionPromptsDropdown';
 import type { ActionPickerSettings } from '../../store/atoms/actionPrompts';
@@ -151,6 +152,9 @@ export function AIInputControls({
             onKeyboardDismiss={() => focusInput()}
           />
         </span>
+      )}
+      {workspacePath && !sessionHasMessages && (
+        <HarnessLayerPicker workspacePath={workspacePath} />
       )}
       {onOpenCodeRoleChange && workspacePath && (
         <OpenCodeRoleSelector

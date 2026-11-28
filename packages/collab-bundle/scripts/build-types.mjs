@@ -44,6 +44,8 @@ const EXTENSION_SDK_SOURCE_NAMES = {
   'file-tree': 'fileDirectoryTree',
   'file-mask': 'fileMask',
   'shell-split': 'shellSplit',
+  'harness': 'harness/index',
+  'harness/node': 'harness/node',
 };
 
 function internalTarget(specifier) {

@@ -63,6 +63,7 @@ export type ProjectSettingsCategory =
   | 'project-mcp-servers'
   | 'project-github'
   | 'project-worktrees'
+  | 'project-harness'
   | 'project-extensions';
 
 export type RegisteredSettingsCategory =
@@ -186,6 +187,7 @@ const builtinSettingsRouteDefinitions: readonly Omit<BuiltinSettingsRoute, 'sour
   { id: 'project-ai-providers', scope: 'project', group: 'Project', label: 'AI Providers', icon: 'smart_toy' },
   { id: 'project-mcp-servers', scope: 'project', group: 'Project', label: 'MCP Servers', icon: 'dns' },
   { id: 'project-worktrees', scope: 'project', group: 'Project', label: 'Worktrees', icon: 'account_tree' },
+  { id: 'project-harness', scope: 'project', group: 'Project', label: 'Harness', icon: 'rule' },
   { id: 'project-github', scope: 'project', group: 'Project', label: 'GitHub', icon: 'merge', isAvailable: developerOnly },
   { id: 'project-extensions', scope: 'project', group: 'Project', label: 'Extensions', icon: 'extension' },
 ] as const;

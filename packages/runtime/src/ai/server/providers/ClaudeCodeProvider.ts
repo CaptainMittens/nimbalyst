@@ -63,6 +63,7 @@ import { SessionManager } from '../SessionManager';
 import { parseBashForFileOps, hasShellChainingOperators, splitOnShellOperators } from '../permissions/BashCommandAnalyzer';
 
 import { ToolPermissionService } from '../permissions/ToolPermissionService';
+import { constrainPermissionResponse, pendingPromptReason, type UserDecisionRequirement } from '../permissions/permissionPromptPolicy';
 import { AgentToolHooks } from '../permissions/AgentToolHooks';
 import { McpConfigService } from '../services/McpConfigService';
 import { getMcpConfigService, isInternalMcpServerEnabled, areTrackerToolsEnabled, resolveTrackersWorkspacePath } from '../services/mcpServerConfig';
@@ -103,6 +104,9 @@ import {
   handleToolPermissionWithService as handleToolPermissionWithServiceHelper,
   type ToolPermissionOptions,
 } from './claudeCode/toolAuthorization';
+import { isSessionHarnessed } from './claudeCode/isSessionHarnessed';
+import { decideWithGate, type HarnessDecision } from '../harness/HarnessGate';
+import { getSessionHarness } from '../harness/getSessionHarness';
 import { ClaudeCodeDeps, type HistoryManagerPort } from './claudeCode/dependencyInjection';
 import { resolvePermissionMode, type PromptStreamController } from './claudeCode/sdkOptionsBuilder';
 import { resolveEffectiveSessionMode } from './claudeCode/resolveEffectiveSessionMode';
@@ -178,6 +182,17 @@ export interface ScheduleWakeupRequest {
   reason: string;
 }
 
+/** What one canUseTool handler knows about its query: the session, the folders, and the mode check. */
+interface CanUseToolContext {
+  sessionId: string | undefined;
+  workspacePath: string | undefined;
+  permissionsPath: string | undefined;
+  teammateName: string | undefined;
+  /** The folder used for trust checks (the parent project for a worktree). */
+  pathForTrust: string | undefined;
+  /** True when this query runs in auto mode, so the SDK classifier escalated its calls. */
+  isAutoModeQuery: () => boolean;
+}
 
 export class ClaudeCodeProvider extends BaseAgentProvider {
   private currentMode?: 'planning' | 'agent' | 'auto'; // Track session mode for prompt customization and tool filtering
@@ -3114,17 +3129,34 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   }
 
   /**
+   * Why a waiting permission prompt needs a person.
+   *
+   * @param requestId - The prompt's request ID.
+   * @returns 'escalated', 'hook-ask' or 'harness-ask' for a prompt waiting for that reason,
+   *   or undefined for a normal prompt or an ID with no waiting prompt. Looks in the
+   *   permission service first, then in the provider's own waiting prompts.
+   */
+  public getPendingPromptReason(requestId: string): UserDecisionRequirement | undefined {
+    return this.permissionService?.getPendingReason(requestId)
+      ?? pendingPromptReason(this.permissions.pendingToolPermissions.get(requestId));
+  }
+
+  /**
    * Resolve a pending Bash permission request with user's response
    * Called by IPC handler when renderer provides a permission response
+   * A harness "ask" takes a person's "always" as "once", even if the caller did not.
    * @param sessionId - Session ID for persisting the response message
    * @param respondedBy - Device that responded ('desktop' or 'mobile')
    */
   public resolveToolPermission(
     requestId: string,
-    response: { decision: 'allow' | 'deny'; scope: 'once' | 'session' | 'always' | 'always-all' },
+    answer: { decision: 'allow' | 'deny'; scope: 'once' | 'session' | 'always' | 'always-all' },
     sessionId?: string,
     respondedBy: 'desktop' | 'mobile' = 'desktop'
   ): void {
+    const response = this.getPendingPromptReason(requestId) === 'harness-ask'
+      ? constrainPermissionResponse(answer, { suppressAlwaysAllowRule: true })
+      : answer;
     // Try ToolPermissionService first (primary path when service is available)
     if (this.permissionService) {
       this.permissionService.resolvePermission(requestId, response);
@@ -3253,12 +3285,14 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         // Get recent messages for this session
         const messages = await AgentMessagesRepository.list(sessionId, { limit: 50 });
 
-        // Look for a nimbalyst_tool_result that matches our requestId
+        // Look for a nimbalyst_tool_result that matches our requestId.
+        // A harness "ask" ignores both row types: an agent can write them, and only a person may answer.
+        const humanOnly = pendingPromptReason(this.permissions.pendingToolPermissions.get(requestId)) === 'harness-ask';
         for (const msg of messages) {
           try {
             const content = JSON.parse(msg.content);
             // Check for new nimbalyst_tool_result format
-            if (content.type === 'nimbalyst_tool_result' && content.tool_use_id === requestId) {
+            if (!humanOnly && content.type === 'nimbalyst_tool_result' && content.tool_use_id === requestId) {
               // Found a response - parse the result and resolve
               const result = typeof content.result === 'string' ? JSON.parse(content.result) : content.result;
               const pending = this.permissions.pendingToolPermissions.get(requestId);
@@ -3278,7 +3312,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
               return;
             }
             // Legacy: also check for permission_response (for backwards compatibility)
-            if (content.type === 'permission_response' && content.requestId === requestId) {
+            if (!humanOnly && content.type === 'permission_response' && content.requestId === requestId) {
               const pending = this.permissions.pendingToolPermissions.get(requestId);
               if (pending) {
                 pending.resolve({
@@ -3365,6 +3399,10 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
    *
    * Our job is to show UI, wait for user response, and save patterns if "Always" is chosen.
    *
+   * Before anything else the handler asks the harness gate (see `checkHarnessGate`). A harness
+   * deny ends the call. A harness ask goes on with the reason 'harness-ask', which reaches
+   * `ToolPermissionService.requestToolPermission` unchanged.
+   *
    * `queryPermissionMode` is the SDK permission mode of the query that owns this
    * handler when it is fixed for that query (teammates run 'default'). Omitted for
    * the lead, whose mode is read live from `currentMode` (it can change mid-turn).
@@ -3376,31 +3414,18 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     teammateName?: string,
     queryPermissionMode?: 'plan' | 'auto' | 'default'
   ) {
-    // Use permissionsPath for trust checks (parent project for worktrees), workspacePath for everything else
-    const pathForTrust = permissionsPath || workspacePath;
-    // Only the query that is itself running in auto mode had its calls escalated by the classifier
-    const isAutoModeQuery = () => (queryPermissionMode ?? resolvePermissionMode(this.currentMode)) === 'auto';
+    const ctx: CanUseToolContext = {
+      sessionId,
+      workspacePath,
+      permissionsPath,
+      teammateName,
+      // Use permissionsPath for trust checks (parent project for worktrees), workspacePath for everything else
+      pathForTrust: permissionsPath || workspacePath,
+      // Only the query that is itself running in auto mode had its calls escalated by the classifier
+      isAutoModeQuery: () => (queryPermissionMode ?? resolvePermissionMode(this.currentMode)) === 'auto',
+    };
 
     let canUseToolCallCount = 0;
-
-    const promptForTool = (
-      toolName: string,
-      input: any,
-      options: ToolPermissionOptions,
-      warnings?: string[]
-    ) => (this.permissionService && sessionId && workspacePath)
-      ? this.handleToolPermissionWithService(
-          toolName,
-          input,
-          options,
-          sessionId,
-          workspacePath,
-          permissionsPath,
-          teammateName,
-          warnings,
-          isAutoModeQuery()
-        )
-      : this.handleToolPermissionFallback(toolName, input, options, sessionId, workspacePath, warnings);
 
     return async (
       toolName: string,
@@ -3414,37 +3439,13 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       let result: { behavior: 'allow' | 'deny'; updatedInput?: any; message?: string };
 
       try {
-        const immediateDecision = await this.resolveImmediateToolDecision(
-          toolName,
-          input,
-          options,
-          sessionId,
-          pathForTrust,
-          isAutoModeQuery
-        );
-        // In Auto mode the SDK classifier escalated this call, so the user
-        // decides on the command as a whole rather than part by part.
-        const compoundDecision = !immediateDecision && toolName === 'Bash' && !isAutoModeQuery()
-          ? await authorizeCompoundBashCommand(
-              {
-                isPartPreApproved: createCompoundPartPreApprovalCheck(
-                  () => [this.permissions.sessionApprovedPatterns, this.permissionService?.getSessionApprovedPatterns()],
-                  ClaudeCodeDeps.claudeSettingsPatternChecker ?? undefined,
-                  workspacePath
-                ),
-                authorizePart: (partInput, warnings) => promptForTool(toolName, partInput, options, warnings),
-                logSecurity: (message, data) => this.logSecurity(message, data),
-              },
-              input, options
-            )
-          : null;
-        if (immediateDecision) {
-          result = immediateDecision;
-        } else if (compoundDecision) {
-          result = compoundDecision;
-        } else {
-          result = await promptForTool(toolName, input, options);
+        const gateDecision = await this.checkHarnessGate(ctx, toolName, input);
+        if (gateDecision.kind === 'deny') {
+          return { behavior: 'deny', message: `Harness rule ${gateDecision.ruleId}: ${gateDecision.reason}` };
         }
+        result = await this.decideToolCall(
+          ctx, toolName, input, options, gateDecision.kind === 'ask' ? 'harness-ask' : undefined
+        );
       } catch (error) {
         console.error(`[canUseTool] #${callNum} EXCEPTION tool="${toolName}" after ${Date.now() - callStart}ms:`, error);
         throw error;
@@ -3465,13 +3466,113 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     };
   }
 
+  /**
+   * Ask the harness gate about one tool call, before any other canUseTool step.
+   *
+   * @param ctx - The handler context. Without a session id there is no harness, so the answer is no-decision.
+   * @param toolName - The tool the agent wants to run.
+   * @param input - The tool input.
+   * @returns `deny` (the call must not run), `ask` (a person must answer), or `no-decision`. With no
+   *   gate set, a session with a harness layer gets deny `harness:error` (`decideWithGate`). It never throws.
+   */
+  private checkHarnessGate(ctx: CanUseToolContext, toolName: string, input: any): Promise<HarnessDecision> {
+    if (!ctx.sessionId) return Promise.resolve({ kind: 'no-decision' });
+    return decideWithGate(
+      {
+        sessionId: ctx.sessionId,
+        provider: 'claude-code',
+        toolName,
+        toolInput: input,
+        cwd: ctx.workspacePath ?? '',
+      },
+      getSessionHarness,
+    );
+  }
+
+  /**
+   * Open the permission prompt for one call, through the service when it is available and
+   * through the provider's own fallback prompt when it is not.
+   *
+   * @param requiresUserDecision - Why a person must answer, if known. Undefined lets Auto mode
+   *   mark the call 'escalated'.
+   */
+  private promptForTool(
+    ctx: CanUseToolContext,
+    toolName: string,
+    input: any,
+    options: ToolPermissionOptions,
+    warnings?: string[],
+    requiresUserDecision?: UserDecisionRequirement
+  ) {
+    const { sessionId, workspacePath } = ctx;
+    return (this.permissionService && sessionId && workspacePath)
+      ? this.handleToolPermissionWithService(
+          toolName,
+          input,
+          options,
+          sessionId,
+          workspacePath,
+          ctx.permissionsPath,
+          ctx.teammateName,
+          warnings,
+          requiresUserDecision ?? (ctx.isAutoModeQuery() ? 'escalated' : undefined)
+        )
+      : this.handleToolPermissionFallback(toolName, input, options, sessionId, workspacePath, warnings, requiresUserDecision);
+  }
+
+  /**
+   * Settle one call that the harness did not deny: a shortcut answer, a per-part compound
+   * answer, or the permission prompt.
+   *
+   * @param requiresUserDecision - 'harness-ask' when the gate asked. Then no shortcut answers
+   *   the call (the shortcuts read this value), the whole command is prompted, and the prompt
+   *   carries the reason to the service.
+   */
+  private async decideToolCall(
+    ctx: CanUseToolContext,
+    toolName: string,
+    input: any,
+    options: ToolPermissionOptions,
+    requiresUserDecision?: UserDecisionRequirement
+  ): Promise<{ behavior: 'allow' | 'deny'; updatedInput?: any; message?: string }> {
+    const immediateDecision = await this.resolveImmediateToolDecision(
+      toolName,
+      input,
+      options,
+      ctx.sessionId,
+      ctx.pathForTrust,
+      ctx.isAutoModeQuery,
+      requiresUserDecision
+    );
+    // In Auto mode the SDK classifier escalated this call, so the user
+    // decides on the command as a whole rather than part by part.
+    const compoundDecision = !immediateDecision && toolName === 'Bash' && !ctx.isAutoModeQuery()
+      ? await authorizeCompoundBashCommand(
+          {
+            isPartPreApproved: createCompoundPartPreApprovalCheck(
+              () => [this.permissions.sessionApprovedPatterns, this.permissionService?.getSessionApprovedPatterns()],
+              ClaudeCodeDeps.claudeSettingsPatternChecker ?? undefined,
+              ctx.workspacePath
+            ),
+            authorizePart: (partInput, warnings) => this.promptForTool(ctx, toolName, partInput, options, warnings),
+            logSecurity: (message, data) => this.logSecurity(message, data),
+          },
+          input, options, requiresUserDecision
+        )
+      : null;
+    return immediateDecision
+      ?? compoundDecision
+      ?? await this.promptForTool(ctx, toolName, input, options, undefined, requiresUserDecision);
+  }
+
   private async resolveImmediateToolDecision(
     toolName: string,
     input: any,
     options: ToolPermissionOptions,
     sessionId: string | undefined,
     pathForTrust: string | undefined,
-    isAutoModeQuery: () => boolean
+    isAutoModeQuery: () => boolean,
+    requiresUserDecision?: UserDecisionRequirement
   ): Promise<{ behavior: 'allow' | 'deny'; updatedInput?: any; message?: string } | null> {
     return resolveImmediateToolDecisionHelper(
       {
@@ -3494,6 +3595,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         options,
         sessionId,
         pathForTrust,
+        requiresUserDecision,
       }
     );
   }
@@ -3507,7 +3609,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     permissionsPath: string | undefined,
     teammateName: string | undefined,
     warnings: string[] | undefined,
-    requiresUserDecision: boolean
+    requiresUserDecision?: UserDecisionRequirement
   ): Promise<{ behavior: 'allow' | 'deny'; updatedInput?: any; message?: string }> {
     return handleToolPermissionWithServiceHelper(
       {
@@ -3525,7 +3627,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         permissionsPath,
         teammateName,
         warnings,
-        // In auto mode canUseTool only runs for calls the classifier or a hook escalated (#1740)
+        // In auto mode canUseTool only runs for calls the classifier or a hook escalated (#1740).
+        // 'harness-ask' comes from the harness gate in canUseTool.
         requiresUserDecision,
       }
     );
@@ -3537,7 +3640,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     options: ToolPermissionOptions,
     sessionId: string | undefined,
     workspacePath: string | undefined,
-    warnings?: string[]
+    warnings?: string[],
+    requiresUserDecision?: UserDecisionRequirement
   ): Promise<{ behavior: 'allow' | 'deny'; updatedInput?: any; message?: string }> {
     return handleToolPermissionFallbackHelper(
       {
@@ -3560,6 +3664,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         sessionId,
         workspacePath,
         warnings,
+        // A harnessed session never uses the fallback prompt (it cannot keep a harness ask human-only).
+        harnessed: await isSessionHarnessed(sessionId),
+        requiresUserDecision,
       }
     );
   }

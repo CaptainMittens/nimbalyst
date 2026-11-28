@@ -1,0 +1,19 @@
+[
+  { "id": "invalid", "file": "packages/opencode/src/tool/invalid.ts", "line": 10 },
+  { "id": "question", "file": "packages/opencode/src/tool/question.ts", "line": 15 },
+  { "id": "bash", "file": "packages/opencode/src/tool/shell/id.ts", "line": 16 },
+  { "id": "read", "file": "packages/opencode/src/tool/read.ts", "line": 69 },
+  { "id": "glob", "file": "packages/opencode/src/tool/glob.ts", "line": 18 },
+  { "id": "grep", "file": "packages/opencode/src/tool/grep.ts", "line": 21 },
+  { "id": "edit", "file": "packages/opencode/src/tool/edit.ts", "line": 59 },
+  { "id": "write", "file": "packages/opencode/src/tool/write.ts", "line": 28 },
+  { "id": "task", "file": "packages/opencode/src/tool/task.ts", "line": 24 },
+  { "id": "webfetch", "file": "packages/opencode/src/tool/webfetch.ts", "line": 25 },
+  { "id": "todowrite", "file": "packages/opencode/src/tool/todo.ts", "line": 15 },
+  { "id": "websearch", "file": "packages/opencode/src/tool/websearch.ts", "line": 100 },
+  { "id": "skill", "file": "packages/opencode/src/tool/skill.ts", "line": 13 },
+  { "id": "apply_patch", "file": "packages/opencode/src/tool/apply_patch.ts", "line": 23 },
+  { "id": "lsp", "file": "packages/opencode/src/tool/lsp.ts", "line": 38 },
+  { "id": "plan_exit", "file": "packages/opencode/src/tool/plan.ts", "line": 16 },
+  { "id": "execute", "file": "packages/opencode/src/tool/code-mode.ts", "line": 12 }
+]

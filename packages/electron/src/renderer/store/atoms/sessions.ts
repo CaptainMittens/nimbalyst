@@ -183,6 +183,14 @@ export const sessionWakeupAtom = atomFamily((_sessionId: string) =>
 );
 
 /**
+ * A counter that goes up by one each time the main process says a harness file
+ * changed (the `ai:harness-file-changed` event). The Stop and Resume bar reads
+ * this number and asks for the harness status again whenever it changes.
+ * Updated by `store/listeners/harnessFileChangedListener.ts`.
+ */
+export const harnessFileChangedCountAtom = atom(0);
+
+/**
  * Per-session pending interactive prompt state.
  * Set when any interactive tool is waiting for user input:
  * - AskUserQuestion

@@ -98,6 +98,7 @@ DO NOT add component-level IPC subscriptions for these events. Use the existing 
 - **Network availability** (`store/listeners/networkAvailabilityListeners.ts`): `sync:network-available`
 - **Tray** (`store/listeners/trayListeners.ts`): `tray:navigate-to-session`, `tray:new-session`, `sync:config-updated`
 - **Wakeup** (`store/listeners/wakeupListener.ts`): `wakeup:changed`
+- **Harness file change** (`store/listeners/harnessFileChangedListener.ts`): `ai:harness-file-changed` -> `harnessFileChangedCountAtom` (counter; the Stop and Resume bar re-fetches the harness status)
 - **MCP** (`store/listeners/mcpListeners.ts`): `mcp-config:test-progress` -> `mcpTestProgressAtom`
 - **Walkthrough** (`store/listeners/walkthroughListeners.ts`): `trigger-walkthrough`, `reset-walkthroughs`, `trigger-tip`, `reset-tips`
 - **Notifications** (`store/listeners/notificationListeners.ts`): `notifications:check-active-session` (responds via send, no atom needed)
@@ -151,6 +152,7 @@ packages/electron/src/renderer/store/
     trayListeners.ts
     updateListeners.ts
     voiceModeListeners.ts
+    harnessFileChangedListener.ts
     wakeupListener.ts
     walkthroughListeners.ts
   atoms/

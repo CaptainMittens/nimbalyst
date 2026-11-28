@@ -22,7 +22,7 @@ import {
   PendingPermission,
 } from '../providers/ProviderPermissionMixin';
 import { AgentMessagesRepository } from '../../../storage/repositories/AgentMessagesRepository';
-import { constrainPermissionResponse, permissionPromptHints, type PermissionPromptHints, type UserDecisionRequirement } from './permissionPromptPolicy';
+import { constrainPermissionResponse, pendingPromptReason, permissionPromptHints, type PermissionPromptHints, type UserDecisionRequirement } from './permissionPromptPolicy';
 
 /**
  * Called for each waiting request that another answer settled on its own.
@@ -327,6 +327,17 @@ export class ToolPermissionService {
   }
 
   /**
+   * Why a waiting prompt needs a person.
+   *
+   * @param requestId - The prompt's request ID.
+   * @returns 'escalated', 'hook-ask' or 'harness-ask' for a prompt that waits for a person
+   *   for that reason, or undefined for a normal prompt or an ID with no waiting prompt.
+   */
+  getPendingReason(requestId: string): UserDecisionRequirement | undefined {
+    return pendingPromptReason(this.pendingPermissions.get(requestId));
+  }
+
+  /**
    * Check if pattern is already approved in session cache or persisted settings
    *
    * @param workspacePath - Path to workspace
@@ -420,7 +431,8 @@ export class ToolPermissionService {
     /**
      * The caller already decided the user must answer. 'escalated' skips the bypass-all
      * shortcut (#1740); 'hook-ask' also skips the allow-edits shortcut and every remembered
-     * Session or Always approval (#1741).
+     * Session or Always approval (#1741). 'harness-ask' is as strict as 'hook-ask', and a
+     * person's "always" answer is also stored as "once".
      */
     requiresUserDecision?: UserDecisionRequirement;
   }): Promise<PermissionDecision> {
@@ -442,7 +454,9 @@ export class ToolPermissionService {
     } = options;
 
     const pathForTrust = permissionsPath || workspacePath;
-    const hookAsked = requiresUserDecision === 'hook-ask';
+    const harnessAsked = requiresUserDecision === 'harness-ask';
+    // A hook "ask" and a harness "ask" both need a person every time.
+    const hookAsked = requiresUserDecision === 'hook-ask' || harnessAsked;
 
     // Check trust status
     if (pathForTrust && this.trustChecker) {
@@ -472,7 +486,7 @@ export class ToolPermissionService {
       }
     }
 
-    // A hook "ask" is answered by the user every time, never by a remembered approval (#1741)
+    // A hook or harness "ask" is answered by the user every time, never by a remembered approval (#1741)
     if (hookAsked) {
       this.securityLogger('[ToolPermissionService] PreToolUse hook asked, skipping remembered approvals', { pattern, toolName });
     } else {
@@ -506,7 +520,10 @@ export class ToolPermissionService {
 
     // Create simplified request structure for UI widget
     const request = {
-      ...permissionPromptHints(options),
+      // A harness ask never offers "Always allow": the answer is stored as "once" anyway.
+      ...permissionPromptHints(harnessAsked ? { ...options, suppressAlwaysAllowRule: true } : options),
+      // Kept on the waiting prompt so getPendingReason and the pollers can read it.
+      ...(requiresUserDecision && { requiresUserDecision }),
       id: requestId,
       toolName,
       rawCommand,
@@ -572,7 +589,11 @@ export class ToolPermissionService {
 
     try {
       // Wait for user response
-      const response = constrainPermissionResponse(await responsePromise, options);
+      // A person's "always" on a harness ask is stored as "once".
+      const response = constrainPermissionResponse(
+        await responsePromise,
+        harnessAsked ? { ...options, suppressAlwaysAllowRule: true } : options,
+      );
 
       this.securityLogger('[ToolPermissionService] User response received', {
         toolName,
@@ -703,6 +724,9 @@ export class ToolPermissionService {
    *
    * Uses exponential backoff and auto-stops if request is resolved via IPC.
    *
+   * A harness "ask" ignores both row types: an agent can write those rows, and only a
+   * person may answer. The person's answer reaches the prompt through resolvePermission.
+   *
    * @param sessionId - Session ID to poll
    * @param requestId - Request ID to look for
    * @param signal - Abort signal for cancellation
@@ -729,12 +753,13 @@ export class ToolPermissionService {
         const messages = await AgentMessagesRepository.list(sessionId, { limit: pollLimit });
 
         // Look for a nimbalyst_tool_result that matches our requestId
+        const humanOnly = this.getPendingReason(requestId) === 'harness-ask';
         for (const msg of messages) {
           try {
             const content = JSON.parse(msg.content);
 
             // Primary: nimbalyst_tool_result format
-            if (content.type === 'nimbalyst_tool_result' && content.tool_use_id === requestId) {
+            if (!humanOnly && content.type === 'nimbalyst_tool_result' && content.tool_use_id === requestId) {
               const result = typeof content.result === 'string' ? JSON.parse(content.result) : content.result;
 
               if (!this.isValidPermissionResponse(result)) {
@@ -759,7 +784,7 @@ export class ToolPermissionService {
             }
 
             // Legacy: permission_response format (for backwards compatibility)
-            if (content.type === 'permission_response' && content.requestId === requestId) {
+            if (!humanOnly && content.type === 'permission_response' && content.requestId === requestId) {
               if (!this.isValidPermissionResponse(content)) {
                 this.securityLogger('[ToolPermissionService] Invalid legacy permission response format', {
                   requestId,

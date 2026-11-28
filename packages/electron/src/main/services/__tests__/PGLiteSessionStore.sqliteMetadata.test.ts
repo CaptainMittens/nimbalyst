@@ -345,3 +345,31 @@ it('lists and searches sessions from projected metadata, never the whole blob', 
   expect(withMetadata.length).toBeGreaterThan(0);
   expect(withMetadata.some(row => JSON.stringify(row.metadata).includes('currentTasks'))).toBe(false);
 });
+
+// The stack is a snapshot taken once, at the first create. A second create on the
+// same id (a renderer re-issuing sessions:create) keeps the stored stack and stop flag.
+const FIRST_STACK = { layers: [{ source: 'workspace', path: '/p/a.harness', sha256: 'aa', text: 'one' }] };
+const SECOND_STACK = { layers: [{ source: 'workspace', path: '/p/a.harness', sha256: 'bb', text: 'two' }] };
+
+it.each([
+  ['a non-owned row', {}],
+  ['an owned row', { sessionOwner: { extensionId: 'com.example', key: 'k' }, ownerMetadata: { n: 1 } }],
+])('create twice on %s keeps the first harness stack and stoppedBy', async (_label, extra) => {
+  const store = createPGLiteSessionStore(sqlite);
+  await store.create({ id: 'h1', provider: 'claude-code', workspaceId: '/p', metadata: { ...extra, harness: FIRST_STACK } });
+  await sqlite.query(
+    `UPDATE ai_sessions SET metadata = json_patch(metadata, $1) WHERE id = 'h1'`,
+    [JSON.stringify({ stoppedBy: { by: 'human' } })],
+  );
+  await store.create({ id: 'h1', provider: 'claude-code', workspaceId: '/p', metadata: { ...extra, harness: SECOND_STACK, stoppedBy: { by: 'other' }, keep: 1 } });
+  const metadata = (await store.get('h1'))?.metadata as Record<string, any>;
+  expect(metadata.harness).toEqual(FIRST_STACK);
+  expect(metadata.stoppedBy).toEqual({ by: 'human' });
+  expect(metadata.keep).toBe(1);
+});
+
+it('create on a new id writes the incoming harness stack as it is', async () => {
+  const store = createPGLiteSessionStore(sqlite);
+  await store.create({ id: 'h2', provider: 'claude-code', workspaceId: '/p', metadata: { harness: FIRST_STACK } });
+  expect(((await store.get('h2'))?.metadata as Record<string, any>).harness).toEqual(FIRST_STACK);
+});

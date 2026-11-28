@@ -8,6 +8,7 @@ import { beginTurnSetup, TurnSetupCancelledError } from './turnSetupStages';
 import { canDispatchIntoDrain } from './drainFollowUp';
 import { publishTurnNotExecuting } from './turnExecutingSync';
 import { cancelUsageLimitResume, maybeScheduleUsageLimitResume } from './usageLimitAutoResume';
+import { checkHarnessTurnGate, interruptIfHarnessStopped } from './harnessStop';
 /**
  * Streaming message handler for AIService.
  *
@@ -537,6 +538,20 @@ export class MessageStreamingHandler {
     // A workstream container only groups sessions; it has no agent of its own.
     if (session.sessionType === 'workstream') {
       throw new Error(`Cannot send a message to workstream ${sessionId}; start a session inside it instead`);
+    }
+
+    // A stopped session starts no turn. The gate also refuses a harness on a provider
+    // with no harness adapter (a session can change provider after the stamp).
+    // A refusal throws, so a claimed queued prompt is failed and not marked done, and a
+    // direct send shows an error instead of an empty reply.
+    try {
+      if (await checkHarnessTurnGate(sessionId, session.provider, session.metadata) === 'stopped') {
+        logger.main.info(`[AIService] Refused a turn on stopped harness session ${sessionId}`);
+        throw new Error('This session is stopped by its harness');
+      }
+    } catch (gateError) {
+      if (queuedPromptId) this.svc.processingQueuedPromptIds.delete(queuedPromptId);
+      throw gateError;
     }
 
     if (session.providerConfig && 'imported' in session.providerConfig && session.providerConfig.imported === true) {
@@ -1584,6 +1599,10 @@ export class MessageStreamingHandler {
         if (!firstChunkTime) {
           firstChunkTime = Date.now();
           perfLog.timeToFirstChunk = firstChunkTime - startTime;
+
+          // A stop that came after the turn gate has no stream to abort yet; abort it now.
+          await interruptIfHarnessStopped(session.id).catch(interruptError =>
+            logger.main.error('[AIService] Failed to interrupt a stopped harness session:', interruptError));
 
           // Send first chunk metrics
           safeSend(event, 'ai:performanceMetrics', {

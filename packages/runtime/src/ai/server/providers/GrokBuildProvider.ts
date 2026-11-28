@@ -21,6 +21,7 @@ import type { AIModel, AIProviderType } from '../types';
 import type { MCPServerConfig } from '../../../types/MCPServerConfig';
 import { generateToolPattern } from '../permissions/toolPermissionHelpers';
 import { handleToolPermissionFallback } from './claudeCode/toolAuthorization';
+import { isSessionHarnessed } from './claudeCode/isSessionHarnessed';
 import {
   HeadlessCliAgentProvider,
   buildHeadlessChildEnvironment,
@@ -157,6 +158,8 @@ export class GrokBuildProvider extends HeadlessCliAgentProvider {
         options: { signal: request.signal, toolUseID: request.requestId },
         sessionId: request.nimbalystSessionId,
         workspacePath: permissionsPath,
+        // A harnessed session never uses the fallback prompt (it cannot keep a harness ask human-only).
+        harnessed: await isSessionHarnessed(request.nimbalystSessionId),
       },
     );
     return {

@@ -10,7 +10,7 @@
  * own `splitCommandParts` first, so the pattern is built from the same text the rule
  * checker sees when it tests a command.
  */
-import { splitCommandParts } from '../evaluate';
+import { splitCommandParts } from '@nimbalyst/extension-sdk/harness';
 import type { Rule } from '../schema';
 
 /** The three permission lists, in the order the import reads them. */

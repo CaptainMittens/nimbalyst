@@ -1,7 +1,8 @@
 import type { BrowserWindow } from 'electron';
 import * as fs from 'fs';
 import { logger } from '../../utils/logger';
-import { getDefaultAIModel } from '../../utils/store';
+import { getDefaultAIModel, getWorkspaceHarnessDefaultPath } from '../../utils/store';
+import { stampHarnessMetadata } from '@nimbalyst/runtime/ai/server/harness';
 import { createWindow, findWindowByWorkspace } from '../../window/WindowManager';
 import { getLocalHostDeviceId, isTargetedAtAnotherDevice, stampSessionHost } from './sessionHostAttribution';
 import type { SessionManager } from '@nimbalyst/runtime/ai/server';
@@ -390,6 +391,21 @@ export function registerMobileCreateWorktreeHandler(
       if (!db) throw new Error('Database not initialized');
       const worktreeStore = createWorktreeStore(db);
 
+      // Stamp before the git worktree is made, so a refused stamp leaves no orphan worktree.
+      // The title and `worktreeId` are set below, once the worktree exists.
+      const { randomUUID } = await import('crypto');
+      const sessionId = randomUUID();
+      const defaultModel = getDefaultAIModel() || 'claude-code:opus-1m';
+      const stamped = await stampHarnessMetadata({
+        id: sessionId,
+        provider: 'claude-code',
+        model: defaultModel,
+        workspaceId: request.projectId,
+      }, {
+        workspacePath: request.projectId,
+        workspaceDefaultPath: getWorkspaceHarnessDefaultPath(request.projectId),
+      });
+
       // Deduplicate name across DB, filesystem, and branches (same as worktree:create)
       const [dbNames, filesystemNames, branchNames] = await Promise.all([
         worktreeStore.getAllNames(),
@@ -417,19 +433,9 @@ export function registerMobileCreateWorktreeHandler(
 
       // Step 2: Create session with worktreeId (same as AgentMode + sessions:create)
       const { AISessionsRepository } = await import('@nimbalyst/runtime/storage/repositories/AISessionsRepository');
-      const { randomUUID } = await import('crypto');
-      const defaultModel = getDefaultAIModel() || 'claude-code:opus-1m';
-      const sessionId = randomUUID();
       const sessionTitle = `Worktree: ${worktree.name}`;
 
-      await AISessionsRepository.create({
-        id: sessionId,
-        provider: 'claude-code',
-        model: defaultModel,
-        title: sessionTitle,
-        workspaceId: request.projectId,
-        worktreeId: worktree.id,
-      });
+      await AISessionsRepository.create({ ...stamped, title: sessionTitle, worktreeId: worktree.id });
       await stampSessionHost(sessionId, hostDeviceId);
       logger.main.info('[MobileSync] Worktree session created:', sessionId, 'worktreeId:', worktree.id);
 
