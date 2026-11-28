@@ -93,6 +93,24 @@ describe('harness-ask in ToolPermissionService', () => {
     expect(emit).toHaveBeenCalledWith('toolPermission:resolved', expect.objectContaining({ response: { decision: 'allow', scope: 'once' } }));
   });
 
+  it('the prompt card of a harness-ask carries suppressAlwaysAllowRule, and a normal one does not', async () => {
+    const { service, emit } = makeService();
+    const pendingRequest = (id: string) =>
+      emit.mock.calls.find(([event, payload]) => event === 'toolPermission:pending' && payload.requestId === id)?.[1].request;
+
+    const normal = ask(service, undefined, 'normal-request');
+    await vi.waitFor(() => expect(pendingRequest('normal-request')).toBeDefined());
+    expect(pendingRequest('normal-request')).not.toHaveProperty('suppressAlwaysAllowRule');
+    service.resolvePermission('normal-request', { decision: 'deny', scope: 'once' });
+    await normal.promise;
+
+    const harness = ask(service, 'harness-ask');
+    await vi.waitFor(() => expect(pendingRequest(RID)).toBeDefined());
+    expect(pendingRequest(RID)).toMatchObject({ suppressAlwaysAllowRule: true, requiresUserDecision: 'harness-ask' });
+    service.resolvePermission(RID, { decision: 'deny', scope: 'once' });
+    await harness.promise;
+  });
+
   it('getPendingReason returns harness-ask', async () => {
     const { service } = makeService();
     const harness = ask(service, 'harness-ask');

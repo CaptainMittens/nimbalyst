@@ -89,6 +89,14 @@ describe('authorizeCompoundBashCommand', () => {
     expect(d.authorizePart).not.toHaveBeenCalled();
   });
 
+  it.each(['hook', 'harness-ask'])('returns null when decisionReasonType is %s, so the whole command is prompted', async (decisionReasonType) => {
+    const d = deps(['Bash(git status:*)', 'Bash(ls:*)']);
+
+    await expect(authorizeCompoundBashCommand(d, { command: 'git status && ls' }, { decisionReasonType })).resolves.toBeNull();
+    expect(d.isPartPreApproved).not.toHaveBeenCalled();
+    expect(d.authorizePart).not.toHaveBeenCalled();
+  });
+
   it('allows without prompting when every part is pre-approved', async () => {
     const d = deps(['Bash(git status:*)', 'Bash(ls:*)']);
     const input = { command: 'git status && ls', description: 'x' };

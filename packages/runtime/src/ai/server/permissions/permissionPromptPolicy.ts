@@ -34,6 +34,24 @@ export function isHookAsk(options: { decisionReasonType?: string } | undefined):
   return options?.decisionReasonType === 'hook';
 }
 
+/**
+ * True when canUseTool runs for a harness "ask". Nimbalyst's own harness gate sets
+ * `decisionReasonType` to 'harness-ask' on the options it forwards; the SDK never sends that value.
+ * A harness ask is answered by a person every time, so every shortcut that skips a hook ask
+ * skips a harness ask too.
+ */
+export function isHarnessAsk(options: { decisionReasonType?: string } | undefined): boolean {
+  return options?.decisionReasonType === 'harness-ask';
+}
+
+/**
+ * True when only a person may answer the call: a PreToolUse hook "ask" or a harness "ask".
+ * No saved approval, trust mode or tool shortcut settles it.
+ */
+export function needsPersonAnswer(options: { decisionReasonType?: string } | undefined): boolean {
+  return isHookAsk(options) || isHarnessAsk(options);
+}
+
 /** Older/remote clients may still submit a reusable scope; enforce this at the host too. */
 export function constrainPermissionResponse(response: PermissionDecision, hints: PermissionPromptHints): PermissionDecision {
   return hints.suppressAlwaysAllowRule && response.scope !== 'once'

@@ -1,4 +1,4 @@
-import { isHookAsk } from '../../permissions/permissionPromptPolicy';
+import { needsPersonAnswer } from '../../permissions/permissionPromptPolicy';
 
 export type ToolDecision = { behavior: 'allow' | 'deny'; updatedInput?: any; message?: string };
 
@@ -43,9 +43,9 @@ export async function resolveImmediateToolDecision(
   params: ResolveImmediateToolDecisionParams
 ): Promise<ToolDecision | null> {
   const { toolName, input, options, sessionId, pathForTrust } = params;
-  // A PreToolUse hook "ask" always reaches the user; no shortcut answers it, not even
-  // for Nimbalyst's own tools (#1741)
-  const hookAsked = isHookAsk(options);
+  // A PreToolUse hook "ask" or a harness "ask" always reaches the user; no shortcut answers it,
+  // not even for Nimbalyst's own tools (#1741)
+  const hookAsked = needsPersonAnswer(options);
 
   if (!hookAsked && deps.internalMcpTools.includes(toolName)) {
     return { behavior: 'allow', updatedInput: input };

@@ -104,6 +104,7 @@ import {
   handleToolPermissionWithService as handleToolPermissionWithServiceHelper,
   type ToolPermissionOptions,
 } from './claudeCode/toolAuthorization';
+import { isSessionHarnessed } from './claudeCode/isSessionHarnessed';
 import { ClaudeCodeDeps, type HistoryManagerPort } from './claudeCode/dependencyInjection';
 import { resolvePermissionMode, type PromptStreamController } from './claudeCode/sdkOptionsBuilder';
 import { resolveEffectiveSessionMode } from './claudeCode/resolveEffectiveSessionMode';
@@ -3580,6 +3581,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         sessionId,
         workspacePath,
         warnings,
+        // A harnessed session never uses the fallback prompt (it cannot keep a harness ask human-only).
+        harnessed: await isSessionHarnessed(sessionId),
       }
     );
   }

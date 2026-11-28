@@ -1,6 +1,6 @@
 import { getPatternDisplayName } from '../../types';
 import { buildToolDescription, generateToolPattern } from '../../permissions/toolPermissionHelpers';
-import { constrainPermissionResponse, isHookAsk, permissionPromptHints, type PermissionPromptHints, type UserDecisionRequirement } from '../../permissions/permissionPromptPolicy';
+import { constrainPermissionResponse, isHarnessAsk, isHookAsk, needsPersonAnswer, permissionPromptHints, type PermissionPromptHints, type UserDecisionRequirement } from '../../permissions/permissionPromptPolicy';
 import { hasShellChainingOperators, splitOnShellOperators, stripHeredocs } from '../../permissions/BashCommandAnalyzer';
 
 export type ToolAuthorizationDecision = {
@@ -13,7 +13,10 @@ export interface ToolPermissionOptions extends PermissionPromptHints {
   signal: AbortSignal;
   suggestions?: any[];
   toolUseID?: string;
-  /** The SDK's reason this call reached canUseTool; 'hook' means a PreToolUse hook returned "ask". */
+  /**
+   * The SDK's reason this call reached canUseTool; 'hook' means a PreToolUse hook returned "ask".
+   * 'harness-ask' is set by Nimbalyst's own harness gate, never by the SDK, and means a harness rule asked.
+   */
   decisionReasonType?: string;
 }
 
@@ -103,7 +106,7 @@ export async function authorizeCompoundBashCommand(
   options?: { decisionReasonType?: string }
 ): Promise<ToolAuthorizationDecision | null> {
   const command = typeof input?.command === 'string' ? input.command : '';
-  if (!hasShellChainingOperators(command) || isHookAsk(options)) {
+  if (!hasShellChainingOperators(command) || needsPersonAnswer(options)) {
     return null;
   }
   if (stripHeredocs(command).trim().includes('\n')) {
@@ -154,7 +157,14 @@ export async function handleToolPermissionWithService(
     const isDestructive = ['Write', 'Edit', 'MultiEdit', 'Bash'].includes(toolName);
     const patternDisplay = getPatternDisplayName(pattern);
     const userDecision: UserDecisionRequirement | undefined =
-      isHookAsk(options) ? 'hook-ask' : requiresUserDecision ? 'escalated' : undefined;
+      isHarnessAsk(options) ? 'harness-ask'
+        : isHookAsk(options) ? 'hook-ask'
+        : requiresUserDecision ? 'escalated' : undefined;
+
+    // A harness ask never offers "Always allow", on the transcript card and on the service prompt.
+    const hints = permissionPromptHints(
+      userDecision === 'harness-ask' ? { ...options, suppressAlwaysAllowRule: true } : options,
+    );
 
     deps.logSecurity('[canUseTool] Requesting permission via ToolPermissionService:', {
       toolName,
@@ -169,7 +179,7 @@ export async function handleToolPermissionWithService(
         id: requestId,
         name: 'ToolPermission',
         input: {
-          ...permissionPromptHints(options),
+          ...hints,
           requestId,
           toolName,
           rawCommand: toolName === 'Bash' ? input?.command || '' : toolDescription,
@@ -184,7 +194,7 @@ export async function handleToolPermissionWithService(
     );
 
     const response = await deps.requestToolPermission({
-      ...permissionPromptHints(options),
+      ...hints,
       requestId,
       sessionId,
       workspacePath,
@@ -276,8 +286,8 @@ export async function handleToolPermissionFallback(
   }
 
   const pattern = generateToolPattern(toolName, input);
-  // A PreToolUse hook "ask" is answered by the user every time, never by a Session approval (#1741)
-  const hookAsked = isHookAsk(options);
+  // A PreToolUse hook "ask" or a harness "ask" is answered by the user every time, never by a Session approval (#1741)
+  const hookAsked = needsPersonAnswer(options);
   if (!hookAsked && deps.permissions.sessionApprovedPatterns.has(pattern)) {
     deps.logSecurity('[canUseTool] Pattern already approved this session:', { pattern, toolName });
     return { behavior: 'allow', updatedInput: input };

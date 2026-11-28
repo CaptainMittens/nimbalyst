@@ -520,7 +520,8 @@ export class ToolPermissionService {
 
     // Create simplified request structure for UI widget
     const request = {
-      ...permissionPromptHints(options),
+      // A harness ask never offers "Always allow": the answer is stored as "once" anyway.
+      ...permissionPromptHints(harnessAsked ? { ...options, suppressAlwaysAllowRule: true } : options),
       // Kept on the waiting prompt so getPendingReason and the pollers can read it.
       ...(requiresUserDecision && { requiresUserDecision }),
       id: requestId,

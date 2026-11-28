@@ -5,6 +5,11 @@ import { agentToolActivity } from '../../agentToolActivity';
 import { __resetClaudeShellTrackingForTests, claudeShellEndTurn, setClaudeShellTrackingSink } from '../../claudeShellTracking';
 import { parseExitPlanModeDeferral, type ExitPlanModeResponse } from '../../../exitPlanModeDeferral';
 
+// The PreToolUse hook reads the session's harness stack first. These sessions have none.
+vi.mock('../../../adapters/sessionStore', () => ({
+  getSessionHarness: vi.fn(async () => ({ layers: [] })),
+}));
+
 // Mock fs module
 vi.mock('fs', () => ({
   default: {
@@ -605,9 +610,8 @@ describe('AgentToolHooks', () => {
         { signal: new AbortController().signal }
       );
 
-      await Promise.resolve();
-
-      expect(options.logAgentMessage).toHaveBeenCalledOnce();
+      // The hook asks the harness gate first, so the confirmation opens a few ticks later.
+      await vi.waitFor(() => expect(options.logAgentMessage).toHaveBeenCalledOnce());
       expect(options.emit).toHaveBeenCalledWith('exitPlanMode:confirm', expect.objectContaining({
         requestId: 'tool-use-exit-2',
         planFilePath: 'plans/feature-plan.md',
@@ -636,7 +640,7 @@ describe('AgentToolHooks', () => {
         'tool-use-exit-3',
         { signal: new AbortController().signal }
       );
-      await Promise.resolve();
+      await vi.waitFor(() => expect(pending.has('tool-use-exit-3')).toBe(true));
       const deferredTo = { kind: 'session' as const };
       pending.get('tool-use-exit-3')!.resolve({ approved: false, deferredTo });
 

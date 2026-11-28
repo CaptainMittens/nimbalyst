@@ -20,6 +20,8 @@ import type { TrustChecker } from '../providers/ProviderPermissionMixin';
 import { agentToolActivity } from '../agentToolActivity';
 import { claudeShellPost, claudeShellPre, isClaudeShellTrackingActive } from '../claudeShellTracking';
 import { exitPlanModeDenialReason, type ExitPlanModeResponse } from '../../exitPlanModeDeferral';
+import { decideWithGate } from '../harness/HarnessGate';
+import { getSessionHarness } from '../../adapters/sessionStore';
 
 /** Identifies one exact tool call so the model's retry can be matched to the approval. */
 function blockedCallKey(toolName: string, toolInput: unknown): string {
@@ -256,9 +258,40 @@ export class AgentToolHooks {
   }
 
   /**
+   * Ask the harness gate about one tool call. The PreToolUse hook runs this before anything else.
+   *
+   * @param input - The hook input from the SDK (tool name, tool input, working folder).
+   * @returns A hook answer with `permissionDecision` `deny` or `ask` and the text
+   *   `Harness rule <id>: <reason>`, or null when the harness has nothing to say, when the
+   *   hook has no session id, so the normal hook logic goes on. The gate never throws.
+   */
+  private async checkHarness(input: any) {
+    if (!this.sessionId) return null;
+    const decision = await decideWithGate(
+      {
+        sessionId: this.sessionId,
+        provider: 'claude-code',
+        toolName: input.tool_name,
+        toolInput: input.tool_input,
+        cwd: typeof input.cwd === 'string' ? input.cwd : this.workspacePath,
+      },
+      getSessionHarness,
+    );
+    if (decision.kind === 'no-decision') return null;
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse' as const,
+        permissionDecision: decision.kind,
+        permissionDecisionReason: `Harness rule ${decision.ruleId}: ${decision.reason}`,
+      },
+    };
+  }
+
+  /**
    * Create a pre-tool-use hook for the Claude Code SDK
    *
    * This hook handles:
+   * - The harness gate, first of all: a harness deny or ask is the answer
    * - Teammate tool delegation
    * - ExitPlanMode confirmation in planning mode
    * - Bash file operation tracking and tagging
@@ -269,6 +302,8 @@ export class AgentToolHooks {
    */
   createPreToolUseHook() {
     return async (input: any, toolUseID: string | undefined, options: { signal: AbortSignal }) => {
+      const harnessAnswer = await this.checkHarness(input);
+      if (harnessAnswer) return harnessAnswer;
       const toolName = input.tool_name;
       const toolInput = input.tool_input;
       if (this.sessionId) agentToolActivity.started(this.sessionId, toolUseID, toolName, toolInput);
