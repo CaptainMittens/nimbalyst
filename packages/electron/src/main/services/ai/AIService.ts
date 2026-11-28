@@ -595,6 +595,22 @@ export class AIService {
       return { success: false, error: 'Session not found' };
     }
 
+    // A harness ask needs a person. Agents answer prompts through this same function,
+    // so check the reason here, before the answer is saved or sent. A refused prompt
+    // stays pending, so a person can still answer it.
+    if (promptType === 'permission_request') {
+      const waitingProvider = ProviderFactory.getProvider(session.provider as AIProviderType, sessionId);
+      if (!waitingProvider) {
+        // With no running provider we cannot read why the prompt waits, so we do not guess.
+        return { success: false, error: 'No provider is running for this session' };
+      }
+      const reason = (waitingProvider as Partial<import('@nimbalyst/runtime/ai/server/AIProvider').ToolPermissionProvider>)
+        .getPendingPromptReason?.(promptId);
+      if (reason === 'harness-ask') {
+        return { success: false, error: 'A harness ask needs a human answer' };
+      }
+    }
+
     if (promptType === 'permission_request' || promptType === 'ask_user_question_request') {
       const answer = promptType === 'permission_request' ? response : { answers: response.answers ?? response, cancelled: response.cancelled === true };
       if (!reservePromptAnswer(sessionId, promptType === 'permission_request' ? 'permission' : 'question', promptId, answer)) return { success: false, error: 'This prompt was already answered or delivery is unknown.' };
