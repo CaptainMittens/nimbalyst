@@ -21,6 +21,8 @@
       "@nimbalyst/extension-sdk": ["./packages/extension-sdk/src/index.ts"],
       "@nimbalyst/extension-sdk/file-tree": ["./packages/extension-sdk/src/fileDirectoryTree.ts"],
       "@nimbalyst/extension-sdk/shell-split": ["./packages/extension-sdk/src/shellSplit.ts"],
+      "@nimbalyst/extension-sdk/harness": ["./packages/extension-sdk/src/harness/index.ts"],
+      "@nimbalyst/extension-sdk/harness/node": ["./packages/extension-sdk/src/harness/node.ts"],
       "@nimbalyst/extension-sdk/*": ["./packages/extension-sdk/src/*"]
     }
   },
