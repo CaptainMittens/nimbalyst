@@ -303,7 +303,15 @@ export class AgentToolHooks {
   createPreToolUseHook() {
     return async (input: any, toolUseID: string | undefined, options: { signal: AbortSignal }) => {
       const harnessAnswer = await this.checkHarness(input);
-      if (harnessAnswer) return harnessAnswer;
+      if (harnessAnswer) {
+        // A deny never runs the tool, so it needs no start. After a person approves an ask the
+        // tool runs, and PostToolUse then records its finish and closes its shell window.
+        if (harnessAnswer.hookSpecificOutput.permissionDecision === 'ask') {
+          if (this.sessionId) agentToolActivity.started(this.sessionId, toolUseID, input.tool_name, input.tool_input);
+          if (input.tool_name === 'Bash') await claudeShellPre(this.sessionId, toolUseID, input.tool_input);
+        }
+        return harnessAnswer;
+      }
       const toolName = input.tool_name;
       const toolInput = input.tool_input;
       if (this.sessionId) agentToolActivity.started(this.sessionId, toolUseID, toolName, toolInput);

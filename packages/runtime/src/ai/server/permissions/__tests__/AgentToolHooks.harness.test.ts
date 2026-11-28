@@ -11,8 +11,13 @@ import { agentToolActivity } from '../../agentToolActivity';
 import { HarnessGate, setHarnessGate, type HarnessInput } from '../../harness/HarnessGate';
 import type { HarnessStack } from '../../harness/harnessStack';
 import { getSessionHarness } from '../../../adapters/sessionStore';
+import { claudeShellPre } from '../../claudeShellTracking';
 
 vi.mock('../../../adapters/sessionStore', () => ({ getSessionHarness: vi.fn() }));
+vi.mock('../../claudeShellTracking', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../claudeShellTracking')>()),
+  claudeShellPre: vi.fn(async () => undefined),
+}));
 
 const SESSION = 'harness-hook-session';
 const signal = new AbortController().signal;
@@ -109,6 +114,7 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.mocked(getSessionHarness).mockReset();
   vi.mocked(getSessionHarness).mockResolvedValue(EMPTY_STACK);
+  vi.mocked(claudeShellPre).mockClear();
   started = vi.spyOn(agentToolActivity, 'started');
   setHarnessGate(gateFor(DENY_STACK));
 });
@@ -136,6 +142,25 @@ describe('AgentToolHooks PreToolUse hook and the harness gate', () => {
     const out = await makeHook()(RM, 'tu1', OPTS);
     expect(out.hookSpecificOutput).toMatchObject({ permissionDecision: 'ask' });
     expect(out.hookSpecificOutput.permissionDecisionReason).toContain('no-rm');
+  });
+
+  it('a harness ask still records the tool start and opens the shell window once, after the gate', async () => {
+    const gate = gateFor(ASK_STACK);
+    const decide = vi.spyOn(gate, 'decide');
+    setHarnessGate(gate);
+    const out = await makeHook()(RM, 'tu1', OPTS);
+    expect(out.hookSpecificOutput).toMatchObject({ permissionDecision: 'ask' });
+    expect(started).toHaveBeenCalledTimes(1);
+    expect(started).toHaveBeenCalledWith(SESSION, 'tu1', 'Bash', RM.tool_input);
+    expect(claudeShellPre).toHaveBeenCalledTimes(1);
+    expect(claudeShellPre).toHaveBeenCalledWith(SESSION, 'tu1', RM.tool_input);
+    expect(decide.mock.invocationCallOrder[0]).toBeLessThan(started.mock.invocationCallOrder[0]);
+  });
+
+  it('a harness deny records no tool start and opens no shell window', async () => {
+    await makeHook()(RM, 'tu1', OPTS);
+    expect(started).not.toHaveBeenCalled();
+    expect(claudeShellPre).not.toHaveBeenCalled();
   });
 
   it('no-decision reaches the existing logic', async () => {

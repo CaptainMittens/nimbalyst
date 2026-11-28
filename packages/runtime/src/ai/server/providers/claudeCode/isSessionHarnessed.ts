@@ -6,8 +6,8 @@ import { getSessionHarness } from '../../../adapters/sessionStore';
  *
  * @param sessionId - The session to check. Undefined means no session, so no harness.
  * @returns True when the harness stack of the session has at least one layer. A stack that
- *   cannot be read also gives true, so a broken store never lets the fallback prompt open
- *   (fail closed). The function never throws.
+ *   cannot be read also gives true, so the fallback prompt never opens when the store is
+ *   broken. The function never throws.
  */
 export async function isSessionHarnessed(sessionId: string | undefined): Promise<boolean> {
   if (!sessionId) return false;
