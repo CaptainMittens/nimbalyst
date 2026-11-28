@@ -13,9 +13,7 @@ import { logger } from '../../utils/logger';
 import { openCodePluginPath } from './harnessProtectedPaths';
 import { isHarnessStopped } from './harnessStop';
 import { harnessInputHash, requestHarnessApproval, takeOneTimeAllow } from './harnessOneTimeAllow';
-
-/** The most bytes of one plugin request the endpoint reads: 2 MiB. */
-const MAX_BODY_BYTES = 2_097_152;
+import { harnessDenyReason, readCappedBody } from './harnessEndpointShared';
 
 /** The most steps the endpoint follows up a chain of parent sessions. */
 const MAX_PARENT_STEPS = 16;
@@ -60,7 +58,7 @@ export interface OpenCodeHarnessHostDeps {
  *         A deny answer that also carries the rule id.
  */
 function denyAnswer(ruleId: string, reason: string): EndpointAnswer {
-  return { decision: 'deny', ruleId, reason: `Harness rule ${ruleId}: ${reason}` };
+  return { decision: 'deny', ruleId, reason: harnessDenyReason(ruleId, reason) };
 }
 
 /**
@@ -76,29 +74,6 @@ function denyAnswer(ruleId: string, reason: string): EndpointAnswer {
  */
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-/**
- * Reads the whole body of a request, up to the size limit.
- *
- * Args:
- *     req::http.IncomingMessage
- *         The request.
- *
- * Returns:
- *     Promise<string | null>
- *         The body text, or `null` when the body is larger than 2 MiB.
- */
-async function readBody(req: http.IncomingMessage): Promise<string | null> {
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  for await (const chunk of req) {
-    const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-    bytes += piece.length;
-    if (bytes > MAX_BODY_BYTES) return null;
-    chunks.push(piece);
-  }
-  return Buffer.concat(chunks).toString('utf8');
 }
 
 /**
@@ -289,7 +264,7 @@ export class OpenCodeHarnessHostImpl implements OpenCodeHarnessHost {
       return;
     }
     try {
-      const raw = await readBody(req);
+      const raw = await readCappedBody(req);
       if (raw === null) {
         res.writeHead(413).end();
         return;

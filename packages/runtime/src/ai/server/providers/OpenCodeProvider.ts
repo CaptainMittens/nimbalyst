@@ -279,22 +279,67 @@ export class OpenCodeProvider extends BaseAgentProvider {
   }
 
   /**
+   * Adds the plugin file to the user's own inline OpenCode config, so the user's settings stay.
+   *
+   * Args:
+   *     existing::string | undefined
+   *         The `OPENCODE_CONFIG_CONTENT` value that the server would get without the harness. Empty or
+   *         undefined means the user set none.
+   *     pluginUrl::string
+   *         The `file://` address of the plugin file.
+   *
+   * Returns:
+   *     string | null
+   *         The merged config as JSON text. The user's keys stay as they are, and the plugin address
+   *         is in the `plugin` list once. `null` when the existing value is not a JSON object, or its
+   *         `plugin` is not a list. The caller then leaves the plugin out.
+   */
+  private static mergePluginIntoConfig(existing: string | undefined, pluginUrl: string): string | null {
+    let config: Record<string, unknown> = {};
+    if (existing) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(existing);
+      } catch {
+        return null;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      config = parsed as Record<string, unknown>;
+    }
+    const plugins = config.plugin === undefined ? [] : config.plugin;
+    if (!Array.isArray(plugins)) return null;
+    const listed = plugins.some((entry) => entry === pluginUrl || (Array.isArray(entry) && entry[0] === pluginUrl));
+    return JSON.stringify({ ...config, plugin: listed ? plugins : [...plugins, pluginUrl] });
+  }
+
+  /**
    * Builds the three launch values that load the harness plugin: the inline OpenCode config that
    * names the plugin file, the endpoint address and the endpoint token.
+   *
+   * Args:
+   *     existingConfig::string | undefined
+   *         The inline config value that the server would get without the harness: the login-shell
+   *         value when it has one, else the app's own. The plugin is added to it, so a user's config stays.
    *
    * Returns:
    *     Record<string, string> | undefined
    *         The three values, or undefined when no host is set. The same is true when the host
-   *         has no endpoint yet; the server then starts without the plugin, and a harnessed
-   *         session is refused later by `assertPluginLoaded`.
+   *         has no endpoint yet, or when the user's inline config cannot take a plugin (one warning
+   *         is logged, and the user's value is left as it is); the server then starts without the
+   *         plugin, and a harnessed session is refused later by `assertPluginLoaded`.
    */
-  private static buildHarnessLaunchEnvironment(): Record<string, string> | undefined {
+  private static buildHarnessLaunchEnvironment(existingConfig: string | undefined): Record<string, string> | undefined {
     const host = OpenCodeProvider.harnessHost;
     if (!host) return undefined;
     try {
       const { pluginPath, endpointUrl, token } = host.getPluginLaunchConfig();
+      const config = OpenCodeProvider.mergePluginIntoConfig(existingConfig, pathToFileURL(pluginPath).href);
+      if (config === null) {
+        console.warn('[OPENCODE] OPENCODE_CONFIG_CONTENT is not a JSON object with a plugin list, so the harness plugin is left out.');
+        return undefined;
+      }
       return {
-        OPENCODE_CONFIG_CONTENT: JSON.stringify({ plugin: [pathToFileURL(pluginPath).href] }),
+        OPENCODE_CONFIG_CONTENT: config,
         NIMBALYST_HARNESS_URL: endpointUrl,
         NIMBALYST_HARNESS_TOKEN: token,
       };
@@ -310,7 +355,11 @@ export class OpenCodeProvider extends BaseAgentProvider {
   private static buildOpenCodeEnvironment(): Record<string, string> | undefined {
     const shellEnv = OpenCodeProvider.shellEnvironmentLoader?.();
     const enhancedPath = OpenCodeProvider.enhancedPathLoader?.();
-    const harnessEnv = OpenCodeProvider.buildHarnessLaunchEnvironment();
+    // The server gets the app's own environment with the login-shell values on top, so the shell
+    // value of the inline config wins when both exist.
+    const harnessEnv = OpenCodeProvider.buildHarnessLaunchEnvironment(
+      shellEnv?.OPENCODE_CONFIG_CONTENT ?? process.env.OPENCODE_CONFIG_CONTENT,
+    );
 
     if (!shellEnv && !enhancedPath && !harnessEnv) {
       return undefined;
