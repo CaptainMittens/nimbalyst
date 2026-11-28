@@ -70,7 +70,21 @@ function SelectorFanout() {
   return <span hidden>{String(loaded)}</span>;
 }
 
-async function waitUntil(predicate: () => boolean | Promise<boolean>, timeoutMs = 1_000): Promise<void> {
+/**
+ * Polls a condition every 5 ms until it is true, or throws when the time runs out.
+ *
+ * The 10-second default leaves room for a slow, shared CI runner: at 1 second this
+ * test failed on the Forgejo runner under load. A passing wait still ends as soon
+ * as the condition is true.
+ *
+ * Args:
+ *     predicate::() => boolean | Promise<boolean>: The condition to check.
+ *     timeoutMs::number: How long to keep checking, in milliseconds.
+ *
+ * Raises:
+ *     Error: "waitUntil timed out" when the condition is still false at the deadline.
+ */
+async function waitUntil(predicate: () => boolean | Promise<boolean>, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!(await predicate())) {
     if (Date.now() > deadline) throw new Error('waitUntil timed out');
