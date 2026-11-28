@@ -267,4 +267,8 @@ describe('HarnessGate', () => {
   });
   it('31 an OpenCode bare MCP name (files_write, no mcp__ prefix) whose input holds a stack file path gives deny harness:protected', async () =>
     expect(await makeGate({ stack: NO_RM }).decide({ ...BASH, provider: 'opencode', toolName: 'files_write', toolInput: { path: STACK_FILE } })).toMatchObject({ ruleId: 'harness:protected' }));
+  it('32 SendMessage (an SDK-native tool, not MCP) whose input names a stack file gives no-decision', async () =>
+    expect(await makeGate({ stack: NO_RM }).decide({ ...BASH, toolName: 'SendMessage', toolInput: { message: `please read ${STACK_FILE}` } })).toEqual({ kind: 'no-decision' }));
+  it('33 Monitor (it runs commands, so it stays on the string scan) whose input names a stack file gives deny harness:protected', async () =>
+    expect(await makeGate({ stack: NO_RM }).decide({ ...BASH, toolName: 'Monitor', toolInput: { command: `tail -f ${STACK_FILE}` } })).toMatchObject({ ruleId: 'harness:protected' }));
 });

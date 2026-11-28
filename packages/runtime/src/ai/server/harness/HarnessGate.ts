@@ -14,6 +14,7 @@ import {
   type Evaluation,
   type Harness,
 } from '@nimbalyst/extension-sdk/harness';
+import { SDK_NATIVE_TOOLS } from '../providers/claudeCode/toolPolicy';
 import { MCP_EXTENSION_DEV } from '../services/mcpTopology';
 import { stackHash, type HarnessStack } from './harnessStack';
 import { normalizeToolCall, OPENCODE_TOOL_TABLE } from './normalizeToolCall';
@@ -51,14 +52,27 @@ const MAX_CACHED_SESSIONS = 500;
 const EXTENSION_DEV_PREFIX = `mcp__${MCP_EXTENSION_DEV}__`;
 
 /**
- * The names of tools that are not MCP tools: the Claude Code and Codex tool names, plus every
- * rule name that the OpenCode table maps to. A call to any other name goes through the MCP path
- * check, because OpenCode keeps the bare `server_tool` name of an MCP tool (data, not code).
+ * Tools that run code or commands. They stay on the MCP string scan, even though the Claude
+ * Code list names them as built in, because the scan is the safer check for a tool that runs
+ * what its input says. `Mcp` forwards a call to any MCP tool.
+ */
+const KEEP_ON_STRING_SCAN: ReadonlySet<string> = new Set(['Monitor', 'REPL', 'Workflow', 'Mcp']);
+
+/**
+ * Built-in names that `SDK_NATIVE_TOOLS` does not list: older Claude Code tools and the Codex
+ * `apply_patch` tool. Each one is a plain name, not an MCP tool.
+ */
+const EXTRA_BUILT_IN_TOOLS: readonly string[] = ['BashOutput', 'KillShell', 'SlashCommand', 'apply_patch'];
+
+/**
+ * The names of tools that are not MCP tools. It joins three lists: the Claude Code list
+ * (`SDK_NATIVE_TOOLS`, the single source), the extra names above, and every rule name that the
+ * OpenCode table maps to. A call to any other name goes through the MCP path check, because
+ * OpenCode keeps the bare `server_tool` name of an MCP tool.
  */
 const BUILT_IN_TOOLS: ReadonlySet<string> = new Set([
-  'Bash', 'BashOutput', 'KillShell', 'Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'NotebookRead',
-  'Glob', 'Grep', 'LS', 'Task', 'Agent', 'WebFetch', 'WebSearch', 'TodoWrite', 'Skill', 'AskUserQuestion',
-  'ExitPlanMode', 'SlashCommand', 'ToolSearch', 'apply_patch',
+  ...SDK_NATIVE_TOOLS.filter((name) => !KEEP_ON_STRING_SCAN.has(name)),
+  ...EXTRA_BUILT_IN_TOOLS,
   ...Object.values(OPENCODE_TOOL_TABLE).filter((name): name is string => name !== null),
 ]);
 
