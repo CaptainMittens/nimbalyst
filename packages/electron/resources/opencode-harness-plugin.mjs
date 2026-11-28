@@ -19,11 +19,12 @@
  */
 
 /**
- * The longest time the plugin waits for the endpoint: 3 seconds. A longer wait counts as a failure.
+ * The longest time the plugin waits for the endpoint: 15 seconds. A longer wait counts as a failure.
+ * This wait must stay above the gate's 10,000 ms limit (GATE_BUDGET_MS in HarnessGate.ts).
  * The plugin stays fail closed on purpose. That is safe for a session with no harness only because
  * the endpoint answers "no-decision" fast for such a session.
  */
-const POST_TIMEOUT_MS = 3000;
+const POST_TIMEOUT_MS = 15000;
 
 /**
  * What OpenCode passes to a plugin when it loads. This plugin does not read any field of it.
@@ -71,7 +72,7 @@ function endpointAddress() {
  *
  * @param {unknown} body The message.
  * @returns {Promise<{ decision?: string, reason?: string }>} The answer of the endpoint.
- * @throws {Error} When the endpoint does not answer in 3,000 ms, answers with a status other
+ * @throws {Error} When the endpoint does not answer in 15,000 ms, answers with a status other
  *   than 200, or answers with text that is not a JSON object.
  */
 async function postToEndpoint(body) {

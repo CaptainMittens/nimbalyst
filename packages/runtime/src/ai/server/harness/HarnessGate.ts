@@ -5,7 +5,7 @@
  * `decideWithGate`. The gate answers `deny`, `ask` or `no-decision`. It checks, in this order:
  * the stop flag, the layer stack, the built-in protections (the harness files, the hook files
  * and the extension-dev tools), and then the rules of each layer. A check that throws or runs
- * longer than 2,000 ms ends as a deny, so a broken gate never lets a call through.
+ * longer than 10,000 ms ends as a deny, so a broken gate never lets a call through.
  */
 import {
   evaluateToolCall,
@@ -54,8 +54,17 @@ export type HarnessGateDeps = {
   writeRow(sessionId: string, level: 'warn' | 'log', text: string): Promise<void>;
 };
 
-/** The time one check may take, in milliseconds. */
-const GATE_BUDGET_MS = 2000;
+/**
+ * The time one check may take, in milliseconds.
+ *
+ * A normal check ends in a few milliseconds. The limit is only for a check that hangs. It was
+ * 2,000 ms, but a busy machine (a package build and a full test run in another worktree) made
+ * the database reads of a normal check take longer than that. Every tool call of every
+ * harnessed session was then denied, even a Read, for several minutes. 10,000 ms keeps a hung
+ * check from stopping a session for long, and gives a slow machine room to answer. The Codex
+ * hook script and the OpenCode plugin wait 15,000 ms for the answer, so they must stay above it.
+ */
+export const GATE_BUDGET_MS = 10_000;
 
 /** The most sessions whose compiled stack the gate keeps. The oldest entry goes first. */
 const MAX_CACHED_SESSIONS = 500;
@@ -145,7 +154,7 @@ export class HarnessGate {
 
   /**
    * Decides what to do with one tool call. It never throws. An error, or a check that takes
-   * longer than 2,000 ms, gives deny `harness:error` for a session that has a harness. A session
+   * longer than 10,000 ms, gives deny `harness:error` for a session that has a harness. A session
    * with no known harness gets no-decision then, so its call goes on through the normal path.
    *
    * Args:
@@ -162,7 +171,11 @@ export class HarnessGate {
     const timeout = new Promise<HarnessDecision>((resolve) => {
       timer = setTimeout(
         () => resolve(this.isKnownHarnessed(input)
-          ? deny('harness:error', `The harness check took longer than ${GATE_BUDGET_MS} ms.`)
+          ? deny(
+            'harness:error',
+            `The harness check took longer than ${GATE_BUDGET_MS} ms, so the harness denied the call. ` +
+              'The machine may be busy. Try the call again.',
+          )
           : NO_DECISION),
         GATE_BUDGET_MS,
       );

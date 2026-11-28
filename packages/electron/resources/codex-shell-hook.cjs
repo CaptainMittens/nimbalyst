@@ -134,10 +134,11 @@ function answerFromReply(status, text, event) {
  * @returns {void}
  */
 function postToReceiver(url, body, event) {
-  const req = http.request(url, { method: 'POST', timeout: 3000 }, (res) => {
+  // The wait must stay above the gate's 10,000 ms limit (GATE_BUDGET_MS in HarnessGate.ts).
+  const req = http.request(url, { method: 'POST', timeout: 15000 }, (res) => {
     readReply(res, (status, text) => answerFromReply(status, text, event));
   });
-  req.on('timeout', () => req.destroy(new Error('The post took longer than 3 seconds.')));
+  req.on('timeout', () => req.destroy(new Error('The post took longer than 15 seconds.')));
   req.on('error', (error) => fail('The post failed: ' + error.message + '.', event));
   req.end(body);
 }

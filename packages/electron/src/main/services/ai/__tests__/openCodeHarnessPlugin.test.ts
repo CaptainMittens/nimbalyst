@@ -89,7 +89,7 @@ it('a POST timeout throws', async () => {
   reply('hang');
   vi.useFakeTimers();
   const result = expect(hooks['tool.execute.before']({ tool: 'bash', sessionID: 'ses_1', callID: 'c' }, { args: {} })).rejects.toThrow();
-  await vi.advanceTimersByTimeAsync(3001);
+  await vi.advanceTimersByTimeAsync(15001);
   await result;
 });
 
