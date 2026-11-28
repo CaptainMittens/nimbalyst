@@ -45,9 +45,6 @@ export const OPENCODE_TOOL_TABLE: Readonly<Record<string, string | null>> = {
 /** The OpenCode tools whose file argument is called `filePath` (the rules read `file_path`). */
 const FILE_PATH_TOOLS = new Set(['read', 'write', 'edit']);
 
-// `isRecord` (a plain object, not null, not an array) is shared with `protectedTargets.ts`,
-// so the two files keep one copy.
-
 /**
  * Turns the tool call of one provider into the call that the harness rules read.
  *

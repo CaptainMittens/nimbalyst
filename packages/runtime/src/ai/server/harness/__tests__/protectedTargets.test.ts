@@ -117,4 +117,8 @@ describe('protected targets', () => {
   });
   it('37 a write to another file in the hook folder stays false', () =>
     expect(bashTouchesProtected(`echo x > ${dirname(HOOK)}/other.txt`, '/w', PROT)).toBe(false));
+  it('38 mcp: $HOME/ and ${HOME}/ in a value name the home settings file', () => {
+    expect(mcpTouchesProtected({ p: `$HOME/${REL_HOME_SETTINGS}` }, '/w', PROT)).toBe(true);
+    expect(mcpTouchesProtected({ p: `\${HOME}/${REL_HOME_SETTINGS}` }, '/w', PROT)).toBe(true);
+  });
 });

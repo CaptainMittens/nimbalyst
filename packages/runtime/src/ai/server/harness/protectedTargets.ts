@@ -364,7 +364,7 @@ function collectStrings(value: unknown, out: string[], depth = 0): boolean {
  * Tells if the input of an MCP tool call holds a protected path. It checks every string
  * value, because a file server that the user added may take its path in any field. A
  * value counts when it leads to a protected path (after a trim, a `file://` conversion
- * and a `~` expansion), or when it holds a protected full path anywhere inside its text.
+ * and a `~`, `$HOME` or `${HOME}` expansion), or when it holds a protected full path anywhere inside its text.
  * An input nested more than 32 levels deep counts as touching a protected path.
  *
  * Args:
@@ -396,7 +396,8 @@ export function mcpTouchesProtected(input: unknown, cwd: string, protectedPaths:
         // Not a valid file URL. Keep the text as it is.
       }
     }
-    value = expandHome(value);
+    // A leading `$HOME` or `${HOME}` (then `/` or the end) is the home folder, like `~`.
+    value = expandHome(value).replace(/^\$(?:HOME|\{HOME\})(?=\/|$)/, () => homedir());
     return textHasProtectedPath(value, variants, platform) || isProtectedTarget(path.resolve(cwd, value), paths, platform);
   });
 }
