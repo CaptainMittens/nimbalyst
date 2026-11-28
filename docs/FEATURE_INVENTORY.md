@@ -452,7 +452,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 
 ### Built-in Extensions
 
-- Agent Harness -- off by default; the extension bar button "Agent Harness" opens the full interface in one panel: a file list, creating a harness from a template, the rule canvas and the dry run; edit `.harness` files, which hold rules, roles and phases for AI agents, in a visual editor or as source, and dry-run a harness against past sessions to see which past calls each rule matches. The rules are not enforced yet
+- Agent Harness -- no longer built in. The harness editor (the `.harness` file editor, the rule canvas and the dry run) is now an installable plugin in the `Nimbalyst-Plugins` repo (`agent-harness` folder). Rule enforcement stays in the app core
 - Animation — step-based animated explainer diagrams, with an authoring skill and an `/animate` command
 - Automations
 - Astro Editor
