@@ -8,7 +8,7 @@
 import { describe, it, expect } from 'vitest';
 import { TEMPLATES } from '../templates';
 import { parseHarness, serializeHarness } from '../schema';
-import { evaluateToolCall } from '../evaluate';
+import { evaluateToolCall } from '@nimbalyst/extension-sdk/harness';
 
 /** Checks the 4 built-in templates. */
 describe('templates', () => {
@@ -86,7 +86,7 @@ describe('templates', () => {
   it('lead-and-children git rules match options before the subcommand and the +branch force form', () => {
     const harness = parseHarness(TEMPLATES.find((t) => t.name === 'lead-and-children')!.text).harness!;
     const ruleFor = (command: string, role: string) =>
-      evaluateToolCall(harness, { tool: 'Bash', input: { command } }, { role }).ruleId;
+      evaluateToolCall(harness, { tool: 'Bash', input: { command }, cwd: '' }, { role }).ruleId;
 
     for (const command of [
       'git commit -m x',

@@ -6,8 +6,8 @@
  * passes the rows in, so a test passes plain rows and needs no database.
  */
 import { z } from 'zod';
-import { evaluateToolCall } from '../evaluate';
-import type { Evaluation, ToolCall } from '../evaluate';
+import { evaluateToolCall } from '@nimbalyst/extension-sdk/harness';
+import type { Evaluation, ToolCall } from '@nimbalyst/extension-sdk/harness';
 import type { Harness } from '../schema';
 import type { MessageRow, SessionRow } from './sql';
 
@@ -105,6 +105,9 @@ const ToolUseSchema = z.object({
   input: z.record(z.string(), z.unknown()).catch({}),
 });
 
+/** A tool call from a past session. The input is always a plain object, so `detailOf` can read it. */
+type PastCall = ToolCall & { input: Record<string, unknown> };
+
 /**
  * Finds the tool calls in one parsed message: each block of `message.content[]` with
  * `type: 'tool_use'`. A message whose `message.content` is not a list gives no calls.
@@ -113,18 +116,20 @@ const ToolUseSchema = z.object({
  * Args:
  *     parsed::unknown
  *         The parsed `content` of one message.
+ *     workspaceRoot::string
+ *         The workspace folder. Each call carries it as its `cwd`. An empty text means no folder.
  *
  * Returns:
- *     ToolCall[]
+ *     PastCall[]
  *         The calls, in block order.
  */
-function callsOf(parsed: unknown): ToolCall[] {
+function callsOf(parsed: unknown, workspaceRoot: string): PastCall[] {
   const message = MessageSchema.safeParse(parsed);
   if (!message.success) return [];
-  const calls: ToolCall[] = [];
+  const calls: PastCall[] = [];
   for (const block of message.data.message.content) {
     const use = ToolUseSchema.safeParse(block);
-    if (use.success) calls.push({ tool: use.data.name, input: use.data.input });
+    if (use.success) calls.push({ tool: use.data.name, input: use.data.input, cwd: workspaceRoot });
   }
   return calls;
 }
@@ -286,7 +291,7 @@ export function checkPastCalls(
       result.unreadableRows += 1;
       continue;
     }
-    for (const call of callsOf(parsed)) {
+    for (const call of callsOf(parsed, options.workspaceRoot ?? '')) {
       result.callsChecked += 1;
       const evaluation = evaluateToolCall(harness, call, { role: options.role, workspaceRoot: options.workspaceRoot });
       countSkipped(result.skippedRules, evaluation.skipped);

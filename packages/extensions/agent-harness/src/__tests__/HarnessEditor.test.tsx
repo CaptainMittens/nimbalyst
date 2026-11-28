@@ -233,11 +233,11 @@ describe('HarnessEditor', () => {
   });
 
   /** Checks that an `extends` key shows the warning that it is not checked yet. */
-  it('extends shows "extends is not checked yet"', async () => {
+  it('extends shows "extends is not supported yet"', async () => {
     const { container } = await openEditor(`${SOLO}extends: base\n`);
     const warnings = container.querySelectorAll('.harness-editor-warning');
     expect(warnings).toHaveLength(1);
-    expect(warnings[0].textContent).toContain('extends is not checked yet');
+    expect(warnings[0].textContent).toContain('extends is not supported yet');
   });
 
   /** Checks that a failed save shows its message in the editor. */
