@@ -109,7 +109,8 @@ it('tool_input reaches the gate', async () => {
 it.each(['input over 2 MiB', 'bad JSON', 'no URL', 'POST error', 'POST timeout', 'a 503 reply', 'an invalid reply body'])(
   'NIMBALYST_HARNESS=1 and %s prints deny',
   async (kind) => expect(decisionOf(await run(kind, { NIMBALYST_HARNESS: '1' }))).toBe('deny'),
-  15_000,
+  // The 'POST timeout' case waits the full 15 s hook limit with real timers, so allow 30 s.
+  30_000,
 );
 
-it('the POST timeout reads 3,000 ms', () => expect(readFileSync(SCRIPT, 'utf8')).toMatch(/timeout:\s*3000/));
+it('the POST timeout reads 15,000 ms', () => expect(readFileSync(SCRIPT, 'utf8')).toMatch(/timeout:\s*15000/));

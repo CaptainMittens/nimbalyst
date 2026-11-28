@@ -6,7 +6,7 @@ import { join } from 'path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { findUnreadableShell, parseHarness } from '@nimbalyst/extension-sdk/harness';
 import { initShellParserFromPackages } from '@nimbalyst/extension-sdk/harness/node';
-import { HarnessGate, decideWithGate, getHarnessGate, setHarnessGate } from '../HarnessGate';
+import { GATE_BUDGET_MS, HarnessGate, decideWithGate, getHarnessGate, setHarnessGate } from '../HarnessGate';
 import type { HarnessInput } from '../HarnessGate';
 import type { HarnessStack } from '../harnessStack';
 
@@ -121,19 +121,19 @@ let deps: ReturnType<typeof makeDeps>;
  *
  * Args:
  *     over::object
- *         `stack` is what `getStack` gives, `stopped` is the stop flag, `slow` makes `getStack`
- *         take 5,000 ms, and `throws` makes `getStack` fail.
+ *         `stack` is what `getStack` gives, `stopped` is the stop flag, `delayMs` makes `getStack`
+ *         take that many milliseconds, and `throws` makes `getStack` fail.
  *
  * Returns:
  *     object
  *         One `vi.fn` per dependency.
  */
-function makeDeps(over: { stack?: HarnessStack; stopped?: boolean; slow?: boolean; throws?: boolean }) {
+function makeDeps(over: { stack?: HarnessStack; stopped?: boolean; delayMs?: number; throws?: boolean }) {
   const stack = over.stack ?? EMPTY;
   return {
     getStack: vi.fn(async (_id: string): Promise<HarnessStack> => {
       if (over.throws) throw new Error('boom');
-      if (over.slow) await new Promise((resolve) => setTimeout(resolve, 5000));
+      if (over.delayMs !== undefined) await new Promise((resolve) => setTimeout(resolve, over.delayMs));
       return stack;
     }),
     isStopped: vi.fn((_id: string) => over.stopped === true),
@@ -186,11 +186,17 @@ describe('HarnessGate', () => {
   it('5 allow is no-decision', async () => expect(await makeGate({ stack: ALLOW_RM }).decide(rm)).toEqual({ kind: 'no-decision' }));
   it('6 a thrown error on a harnessed session gives deny harness:error (SC4)', async () =>
     expect(await makeGate({ stack: NO_RM, throws: true }).decide({ ...rm, harnessed: true })).toMatchObject({ kind: 'deny', ruleId: 'harness:error' }));
-  it('7 a check over 2,000 ms on a harnessed session gives deny harness:error (fake timers)', async () => {
+  it('7 a check over 10,000 ms on a harnessed session gives deny harness:error (fake timers)', async () => {
     vi.useFakeTimers();
-    const p = makeGate({ stack: NO_RM, slow: true }).decide({ ...rm, harnessed: true });
-    await vi.advanceTimersByTimeAsync(2001);
-    expect(await p).toMatchObject({ kind: 'deny', ruleId: 'harness:error' });
+    const p = makeGate({ stack: NO_RM, delayMs: GATE_BUDGET_MS + 5000 }).decide({ ...rm, harnessed: true });
+    await vi.advanceTimersByTimeAsync(GATE_BUDGET_MS + 1);
+    expect(await p).toMatchObject({ kind: 'deny', ruleId: 'harness:error', reason: expect.stringContaining('The machine may be busy') });
+  });
+  it('7b a 3,000 ms check on a busy machine still gets the rule answer, not harness:error (fake timers)', async () => {
+    vi.useFakeTimers();
+    const p = makeGate({ stack: NO_RM, delayMs: 3000 }).decide({ ...rm, harnessed: true });
+    await vi.advanceTimersByTimeAsync(3001);
+    expect(await p).toMatchObject({ kind: 'deny', ruleId: 'no-rm' });
   });
   it('8 a stack that does not compile calls onStackBroken once and denies harness:error', async () => {
     const g = makeGate({ stack: BROKEN });
@@ -278,10 +284,10 @@ describe('HarnessGate', () => {
 describe('HarnessGate for a session with no harness', () => {
   it('34 a stack that cannot be read gives no-decision when the session is not known as harnessed', async () =>
     expect(await makeGate({ stack: NO_RM, throws: true }).decide(rm)).toEqual({ kind: 'no-decision' }));
-  it('35 a read that takes over 2,000 ms gives no-decision when the session is not known as harnessed', async () => {
+  it('35 a read that takes over 10,000 ms gives no-decision when the session is not known as harnessed', async () => {
     vi.useFakeTimers();
-    const p = makeGate({ stack: NO_RM, slow: true }).decide(rm);
-    await vi.advanceTimersByTimeAsync(2001);
+    const p = makeGate({ stack: NO_RM, delayMs: GATE_BUDGET_MS + 5000 }).decide(rm);
+    await vi.advanceTimersByTimeAsync(GATE_BUDGET_MS + 1);
     expect(await p).toEqual({ kind: 'no-decision' });
   });
   it('36 the gate remembers a session it saw with a layer, so a later unreadable stack gives deny', async () => {
