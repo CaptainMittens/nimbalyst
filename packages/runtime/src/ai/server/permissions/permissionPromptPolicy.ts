@@ -27,29 +27,32 @@ export type UserDecisionRequirement = 'escalated' | 'hook-ask' | 'harness-ask';
 
 /**
  * True when canUseTool runs because a PreToolUse hook returned "ask". The SDK forwards the
- * CLI's `decision_reason_type` as `decisionReasonType`; Nimbalyst's own hooks never ask, so
- * 'hook' always means a user-configured hook.
+ * CLI's `decision_reason_type` as `decisionReasonType`. The value 'hook' covers a user-configured
+ * hook and the harness ask of Nimbalyst's own hook; the canUseTool handler tells the harness ask
+ * apart by asking the gate again (see `needsPersonAnswer`).
  */
 export function isHookAsk(options: { decisionReasonType?: string } | undefined): boolean {
   return options?.decisionReasonType === 'hook';
 }
 
 /**
- * True when canUseTool runs for a harness "ask". Nimbalyst's own harness gate sets
- * `decisionReasonType` to 'harness-ask' on the options it forwards; the SDK never sends that value.
- * A harness ask is answered by a person every time, so every shortcut that skips a hook ask
- * skips a harness ask too.
- */
-export function isHarnessAsk(options: { decisionReasonType?: string } | undefined): boolean {
-  return options?.decisionReasonType === 'harness-ask';
-}
-
-/**
  * True when only a person may answer the call: a PreToolUse hook "ask" or a harness "ask".
  * No saved approval, trust mode or tool shortcut settles it.
+ *
+ * A harness ask never shows up in the SDK options. The canUseTool handler asks the harness gate
+ * itself and passes the answer in as `requiresUserDecision` ('harness-ask'), the one value
+ * every human-only rule reads.
+ *
+ * @param options - The SDK options of the call. `decisionReasonType` 'hook' means a PreToolUse hook asked.
+ * @param requiresUserDecision - Why the caller says a person must answer, if it says so. Only
+ *   'hook-ask' and 'harness-ask' count; 'escalated' does not stop a shortcut.
+ * @returns True when no shortcut may answer the call.
  */
-export function needsPersonAnswer(options: { decisionReasonType?: string } | undefined): boolean {
-  return isHookAsk(options) || isHarnessAsk(options);
+export function needsPersonAnswer(
+  options: { decisionReasonType?: string } | undefined,
+  requiresUserDecision?: UserDecisionRequirement,
+): boolean {
+  return isHookAsk(options) || requiresUserDecision === 'hook-ask' || requiresUserDecision === 'harness-ask';
 }
 
 /** Older/remote clients may still submit a reusable scope; enforce this at the host too. */

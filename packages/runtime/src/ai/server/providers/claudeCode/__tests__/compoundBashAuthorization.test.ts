@@ -89,12 +89,27 @@ describe('authorizeCompoundBashCommand', () => {
     expect(d.authorizePart).not.toHaveBeenCalled();
   });
 
-  it.each(['hook', 'harness-ask'])('returns null when decisionReasonType is %s, so the whole command is prompted', async (decisionReasonType) => {
+  it('returns null when decisionReasonType is hook, so the whole command is prompted', async () => {
     const d = deps(['Bash(git status:*)', 'Bash(ls:*)']);
 
-    await expect(authorizeCompoundBashCommand(d, { command: 'git status && ls' }, { decisionReasonType })).resolves.toBeNull();
+    await expect(authorizeCompoundBashCommand(d, { command: 'git status && ls' }, { decisionReasonType: 'hook' })).resolves.toBeNull();
     expect(d.isPartPreApproved).not.toHaveBeenCalled();
     expect(d.authorizePart).not.toHaveBeenCalled();
+  });
+
+  it('returns null for a harness ask, so the whole command is prompted', async () => {
+    const d = deps(['Bash(git status:*)', 'Bash(ls:*)']);
+
+    await expect(authorizeCompoundBashCommand(d, { command: 'git status && ls' }, undefined, 'harness-ask')).resolves.toBeNull();
+    expect(d.isPartPreApproved).not.toHaveBeenCalled();
+    expect(d.authorizePart).not.toHaveBeenCalled();
+  });
+
+  it('still splits the command when Auto mode only escalated it', async () => {
+    const d = deps(['Bash(git status:*)', 'Bash(ls:*)']);
+    const input = { command: 'git status && ls' };
+
+    await expect(authorizeCompoundBashCommand(d, input, undefined, 'escalated')).resolves.toEqual({ behavior: 'allow', updatedInput: input });
   });
 
   it('allows without prompting when every part is pre-approved', async () => {

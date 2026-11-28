@@ -16,6 +16,12 @@ vi.mock('electron', async () => ({
   app: { ...(await import('../../../../../../electron/test-stubs/privateUserData')).testApp, isPackaged: false },
 }));
 
+// canUseTool asks the harness gate first; an empty stack means this session has no harness.
+vi.mock('../../../adapters/sessionStore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../adapters/sessionStore')>()),
+  getSessionHarness: vi.fn(async () => ({ layers: [] })),
+}));
+
 vi.mock('../claudeCode/cliPathResolver', () => ({
   resolveClaudeAgentCliPath: async () => '/fake/claude',
 }));

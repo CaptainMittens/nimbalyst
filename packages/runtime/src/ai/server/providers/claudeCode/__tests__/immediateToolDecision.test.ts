@@ -289,7 +289,7 @@ describe('resolveImmediateToolDecision', () => {
 
   // A harness "ask" is at least as strict as a hook "ask": no mode shortcut answers it.
   describe('harness ask', () => {
-    const harnessAsk = { signal: new AbortController().signal, decisionReasonType: 'harness-ask' };
+    const harnessAsk = { requiresUserDecision: 'harness-ask' as const };
 
     it.each([
       ['allow-all', 'agent', 'Edit'],
@@ -300,12 +300,12 @@ describe('resolveImmediateToolDecision', () => {
         trustChecker: vi.fn().mockReturnValue({ trusted: true, mode }),
         getCurrentMode: () => currentMode as 'agent' | 'auto',
       });
-      expect(await resolveImmediateToolDecision(deps, createParams({ toolName, options: harnessAsk }))).toBeNull();
+      expect(await resolveImmediateToolDecision(deps, createParams({ toolName, ...harnessAsk }))).toBeNull();
     });
 
     it.each(['mcp__nimbalyst-mcp__display_to_user', 'TeamDelete', 'TeamCreate'])('does not auto-approve the internal tool %s', async (toolName) => {
       const deps = createDeps({ resolveTeamContext: vi.fn().mockResolvedValue('alpha') });
-      expect(await resolveImmediateToolDecision(deps, createParams({ toolName, input: {}, options: harnessAsk }))).toBeNull();
+      expect(await resolveImmediateToolDecision(deps, createParams({ toolName, input: {}, ...harnessAsk }))).toBeNull();
     });
   });
 

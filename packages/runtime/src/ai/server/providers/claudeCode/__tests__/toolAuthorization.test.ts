@@ -48,8 +48,17 @@ describe('handleToolPermissionWithService', () => {
 
     it('tells the permission service when the user must decide (#1740)', async () => {
       const deps = createDeps();
-      await handleToolPermissionWithService(deps, createParams({ requiresUserDecision: true }));
+      await handleToolPermissionWithService(deps, createParams({ requiresUserDecision: 'escalated' }));
       expect(deps.requestToolPermission).toHaveBeenCalledWith(expect.objectContaining({ requiresUserDecision: 'escalated' }));
+    });
+
+    it('a harness ask wins over a hook "ask" that the SDK reports for the same call', async () => {
+      const deps = createDeps();
+      await handleToolPermissionWithService(deps, createParams({
+        options: { signal: new AbortController().signal, decisionReasonType: 'hook' },
+        requiresUserDecision: 'harness-ask',
+      }));
+      expect(deps.requestToolPermission).toHaveBeenCalledWith(expect.objectContaining({ requiresUserDecision: 'harness-ask', suppressAlwaysAllowRule: true }));
     });
 
     it('marks a PreToolUse hook ask so nothing remembered answers it (#1741)', async () => {
@@ -60,13 +69,13 @@ describe('handleToolPermissionWithService', () => {
 
     it('marks a harness ask so nothing remembered answers it', async () => {
       const deps = createDeps();
-      await handleToolPermissionWithService(deps, createParams({ options: { signal: new AbortController().signal, decisionReasonType: 'harness-ask' } }));
+      await handleToolPermissionWithService(deps, createParams({ requiresUserDecision: 'harness-ask' }));
       expect(deps.requestToolPermission).toHaveBeenCalledWith(expect.objectContaining({ requiresUserDecision: 'harness-ask' }));
     });
 
     it('a harness ask carries suppressAlwaysAllowRule on the card and on the service request', async () => {
       const deps = createDeps();
-      await handleToolPermissionWithService(deps, createParams({ options: { signal: new AbortController().signal, decisionReasonType: 'harness-ask' } }));
+      await handleToolPermissionWithService(deps, createParams({ requiresUserDecision: 'harness-ask' }));
       expect(JSON.parse(deps.logAgentMessage.mock.calls[0][1]).input).toMatchObject({ suppressAlwaysAllowRule: true });
       expect(deps.requestToolPermission).toHaveBeenCalledWith(expect.objectContaining({ suppressAlwaysAllowRule: true }));
     });
@@ -153,7 +162,7 @@ describe('handleToolPermissionFallback', () => {
     ])('a harness ask prompts even when the %s', async (_label, toolName, input, approved) => {
       const deps = createDeps();
       deps.permissions.sessionApprovedPatterns.add(approved);
-      void handleToolPermissionFallback(deps, createParams({ toolName, input, options: { signal: new AbortController().signal, decisionReasonType: 'harness-ask' } }));
+      void handleToolPermissionFallback(deps, createParams({ toolName, input, requiresUserDecision: 'harness-ask' }));
       await vi.waitFor(() => expect(deps.permissions.pendingToolPermissions.size).toBe(1));
     });
 
