@@ -29,6 +29,8 @@ vi.mock('../ShellCheckoutBaseline', () => ({ prepareShellCheckoutBaseline: () =>
 vi.mock('../shellCoverageStore', () => ({ createShellCoverageStore: () => ({ load: async () => undefined, save: async () => {} }) }));
 vi.mock('../../../database/PGLiteDatabaseWorker', () => ({ database: {} }));
 vi.mock('../../../HistoryManager', () => ({ historyManager: { getPendingTags: vi.fn(async () => []), createTag: vi.fn(async () => {}) } }));
+// The Codex receiver reads the stop flag. The real module pulls in the analytics service, which needs a real Electron app.
+vi.mock('../harnessStop', () => ({ isHarnessStopped: () => false }));
 
 import { SessionFilesRepository } from '@nimbalyst/runtime/storage/repositories/SessionFilesRepository';
 import {
