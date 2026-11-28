@@ -46,7 +46,7 @@ rules:
     when: before-tool
     if:
       tool: Bash
-      command: "^git(?:\\s+(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path)\\s+\\S+|\\s+-(?!(?:C|c|-git-dir|-work-tree|-namespace|-exec-path)(?:\\s|$))\\S*)*\\s+(?:commit|push|merge|rebase|tag|cherry-pick|revert|am)\\b"
+      command: "^git(?:\\s+(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path)\\s+\\S+|\\s+-\\S*)*\\s+(?:commit|push|merge|rebase|tag|cherry-pick|revert|am)\\b"
       role_not:
         - lead
         - ship
@@ -57,7 +57,7 @@ rules:
     when: before-tool
     if:
       tool: Bash
-      command: "^git(?:\\s+(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path)\\s+\\S+|\\s+-(?!(?:C|c|-git-dir|-work-tree|-namespace|-exec-path)(?:\\s|$))\\S*)*\\s+push\\b.*(?:--force|-f\\b|\\s\\+\\S)"
+      command: "^git(?:\\s+(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path)\\s+\\S+|\\s+-\\S*)*\\s+push\\b.*(?:--force|-f\\b|\\s\\+\\S)"
     then: deny
     reason: Never force-push. Ask the user.
     strength: wall

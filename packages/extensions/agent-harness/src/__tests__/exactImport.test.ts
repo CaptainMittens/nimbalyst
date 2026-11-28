@@ -501,7 +501,7 @@ describe('knownHookRule', () => {
   it('each known hook gives the exact rule written out in this test', () => {
     const gitOptions =
       '(?:\\s+(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path)\\s+\\S+' +
-      '|\\s+-(?!(?:C|c|-git-dir|-work-tree|-namespace|-exec-path)(?:\\s|$))\\S*)*';
+      '|\\s+-\\S*)*';
     const expected: Record<string, unknown> = {
       'model-gate-git.py': {
         id: 'only-opus-git',
