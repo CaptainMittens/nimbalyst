@@ -84,6 +84,8 @@ allowBuilds:
   # postinstall only prints a version-mismatch hint
   protobufjs: false
   sharp: true
+  # the app loads the wasm file, not the native build
+  tree-sitter-bash: false
   utf-8-validate: true
   workerd: true
 
