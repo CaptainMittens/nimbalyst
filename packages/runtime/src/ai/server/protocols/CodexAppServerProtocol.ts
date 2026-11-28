@@ -491,9 +491,47 @@ export class CodexAppServerProtocol implements AgentProtocol {
     this.terminateProcessTree(raw.child);
   }
 
+  /**
+   * Trusts the hooks that the host installed, using the hashes the installed Codex gives.
+   * For a session without a harness a failure only turns shell attribution off. For a
+   * session with a harness a failure is an error, because without the hook the harness
+   * cannot stop any call.
+   *
+   * @param tracking The hook tracking of the session.
+   * @param client The JSON-RPC client of the Codex child.
+   * @param options The session options.
+   * @param harnessed True when the session has a harness.
+   * @returns The options with the trusted hook settings added, or the same options when
+   *   the trust step failed and the session has no harness.
+   * @throws Error When the trust step fails and the session has a harness.
+   */
+  private async trustHostHooks(
+    tracking: NonNullable<Awaited<ReturnType<typeof prepareCodexShellTracking>>>,
+    client: JsonRpcClient,
+    options: SessionOptions,
+    harnessed: boolean
+  ): Promise<SessionOptions> {
+    try {
+      const trust = await tracking.trust(client);
+      return { ...options, raw: { ...options.raw, codexConfigOverrides: {
+        ...(options.raw?.codexConfigOverrides as Record<string, unknown> ?? {}), ...trust,
+      } } };
+    } catch (error) {
+      tracking.registration.unavailable?.();
+      tracking.registration.dispose();
+      if (harnessed) throw error;
+      console.warn('[CodexShellTracking] Hooks unavailable; shell attribution disabled:', error);
+      return options;
+    }
+  }
+
   private async spawnAndInit(options: SessionOptions): Promise<AppServerSessionRaw> {
     const binary = resolveCodexBinaryPath(this.resolveCodexPathOverride);
+    const harnessed = options.raw?.nimbalystHarnessed === true;
     const tracking = await prepareCodexShellTracking(options);
+    if (harnessed && !tracking) {
+      throw new Error('[CodexAppServer] A session with a harness cannot start: the hook tracking is not available.');
+    }
     const env = this.buildEnv(options, binary);
     Object.assign(env, tracking?.registration.env);
     const cwd = options.workspacePath || process.cwd();
@@ -526,18 +564,7 @@ export class CodexAppServerProtocol implements AgentProtocol {
         capabilities: { experimentalApi: true },
       });
       client.notify('initialized', {});
-      if (tracking) {
-        try {
-          const trust = await tracking.trust(client);
-          options = { ...options, raw: { ...options.raw, codexConfigOverrides: {
-            ...(options.raw?.codexConfigOverrides as Record<string, unknown> ?? {}), ...trust,
-          } } };
-        } catch (error) {
-          tracking.registration.unavailable?.();
-          tracking.registration.dispose();
-          console.warn('[CodexShellTracking] Hooks unavailable; shell attribution disabled:', error);
-        }
-      }
+      if (tracking) options = await this.trustHostHooks(tracking, client, options, harnessed);
     } catch (err) {
       try { client.close('init failed'); } catch { /* noop */ }
       this.terminateProcessTree(child);

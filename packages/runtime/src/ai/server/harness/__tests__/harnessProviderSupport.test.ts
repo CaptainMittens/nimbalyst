@@ -21,6 +21,10 @@ describe('assertHarnessSupported', () => {
     expect(() => assertHarnessSupported('claude-code', ONE)).not.toThrow();
   });
 
+  it('openai-codex passes', () => {
+    expect(() => assertHarnessSupported('openai-codex', ONE)).not.toThrow();
+  });
+
   it('system passes with one layer', () => {
     expect(() => assertHarnessSupported('system', ONE)).not.toThrow();
   });

@@ -32,6 +32,8 @@ vi.mock('../../../utils/logger', () => ({ logger: { main: { warn: vi.fn(), debug
 vi.mock('../ShellCheckoutBaseline', () => ({ prepareShellCheckoutBaseline: async () => undefined }));
 vi.mock('../shellCoverageStore', () => ({ createShellCoverageStore: () => ({ load: async () => undefined, save: async () => {} }) }));
 vi.mock('../../../database/PGLiteDatabaseWorker', () => ({ database: {} }));
+// The receiver reads the stop flag. The real module pulls in the analytics service, which needs a real Electron app.
+vi.mock('../harnessStop', () => ({ isHarnessStopped: () => false }));
 
 import { prepareShellTracking, shellFileAttribution, shellTrackingCoverage } from '../codexShellTrackingHost';
 
@@ -44,7 +46,7 @@ afterEach(async () => {
 });
 
 it('fences foreign identity through the executable hook and loopback host without a coverage fault', async () => {
-  registration = await prepareShellTracking('host-test', '/workspace');
+  registration = await prepareShellTracking('host-test', '/workspace', false);
   registration!.turnStarted('root-turn');
   const pre = vi.spyOn(shellFileAttribution, 'pre');
   const post = vi.spyOn(shellFileAttribution, 'post');
@@ -72,14 +74,14 @@ it('fences foreign identity through the executable hook and loopback host withou
 });
 
 it('accepts legacy hooks and rejects invalid optional identities at the HTTP boundary', async () => {
-  registration = await prepareShellTracking('validation-test', '/workspace');
+  registration = await prepareShellTracking('validation-test', '/workspace', false);
   const send = (fields: Record<string, unknown>) => fetch(registration!.env.NIMBALYST_SHELL_HOOK_URL, {
-    method: 'POST', body: JSON.stringify({ event: 'PreToolUse', id: 'legacy', tool: 'Bash', ...fields }),
+    method: 'POST', body: JSON.stringify({ hook_event_name: 'PreToolUse', tool_use_id: 'legacy', tool_name: 'Bash', ...fields }),
   });
   expect((await send({})).status).toBe(200);
   // A hook script from an earlier version still sends `command`; accept and ignore it.
   expect((await send({ command: 'x'.repeat(2000) })).status).toBe(200);
-  expect((await send({ ignored: 'x'.repeat(8192) })).status).toBe(413);
+  expect((await send({ ignored: 'x'.repeat(2_097_152 + 1) })).status).toBe(413);
   for (const field of ['session_id', 'turn_id', 'agent_type']) {
     expect((await send({ [field]: 1 })).status).toBe(400);
     expect((await send({ [field]: 'x'.repeat(257) })).status).toBe(400);
@@ -88,7 +90,7 @@ it('accepts legacy hooks and rejects invalid optional identities at the HTTP bou
 });
 
 it('passes MCP start typing to attribution without marking a pending writer', async () => {
-  registration = await prepareShellTracking('mcp-test', '/workspace');
+  registration = await prepareShellTracking('mcp-test', '/workspace', false);
   registration!.turnStarted('question-turn');
   const activity = vi.spyOn(shellTrackingCoverage, 'tool');
   registration!.toolStarted('question', 'mcp');

@@ -35,6 +35,8 @@ vi.mock('../../../utils/logger', () => ({ logger: { main: { warn: vi.fn(), debug
 vi.mock('../ShellCheckoutBaseline', () => ({ prepareShellCheckoutBaseline: async () => undefined }));
 vi.mock('../shellCoverageStore', () => ({ createShellCoverageStore: () => ({ load: async () => undefined, save: async () => {} }) }));
 vi.mock('../../../database/PGLiteDatabaseWorker', () => ({ database: {} }));
+// The receiver reads the stop flag. The real module pulls in the analytics service, which needs a real Electron app.
+vi.mock('../harnessStop', () => ({ isHarnessStopped: () => false }));
 
 import { getSettingsStorePaths } from '../../../utils/store';
 import { prepareShellTracking } from '../codexShellTrackingHost';
@@ -69,7 +71,7 @@ it('the list holds the OpenCode plugin path', () => expect(getFixedProtectedPath
 it('the list holds both settings store paths', () =>
   expect(getFixedProtectedPaths()).toEqual(expect.arrayContaining(getSettingsStorePaths())));
 it('prepareShellTracking passes codexHookScriptPath() to the hook command', async () => {
-  const registration = await prepareShellTracking('s1', '/w');
+  const registration = await prepareShellTracking('s1', '/w', false);
   try {
     expect(registration!.command).toContain(codexHookScriptPath());
   } finally {

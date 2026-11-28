@@ -156,12 +156,12 @@ describe('CodexAppServerProtocol', () => {
     const promise=kind==='start'?protocol.createSession(options):protocol.resumeSession('thread-hook',options);
     const init=await nextWrittenMatching(child,'initialize');child.emitLine({id:init.id,result:{}});
     const list=await nextWrittenMatching(child,'hooks/list');
-    const own=(eventName:string)=>({source:'sessionFlags',handlerType:'command',command:'owned-hook',matcher:'^(Bash|apply_patch|mcp__.*)$',eventName,key:eventName,currentHash:'hash-'+eventName,enabled:true});
+    const own=(eventName:string)=>({source:'sessionFlags',handlerType:'command',command:'owned-hook',matcher:'^(Bash|apply_patch|mcp__.*|Agent)$',eventName,key:eventName,currentHash:'hash-'+eventName,enabled:true});
     child.emitLine({id:list.id,result:{data:[{hooks:[own('preToolUse'),own('postToolUse'),{...own('preToolUse'),source:'user',key:'untrusted-user',command:'other-hook'}]}]}});
     const request=await nextWrittenMatching(child,'thread/'+kind);const config=(request.params as any).config;
     expect(Object.keys(config.hooks.state).sort()).toEqual(['postToolUse','preToolUse']);
     expect(config.hooks.PreToolUse[0].hooks[0].command).toBe('owned-hook');
-    expect(host).toHaveBeenCalledWith('owner','/tmp/ws');
+    expect(host).toHaveBeenCalledWith('owner','/tmp/ws',false);
     expect(spawnMock.mock.calls[0][2].env.NIMBALYST_SHELL_HOOK_URL).toBe('http://fixture');
     child.emitLine({id:request.id,result:{thread:{id:'thread-hook'}}});const session=await promise;
     // Failed MCP tools omit PostToolUse. Terminal notifications must retire the
