@@ -184,10 +184,11 @@ describe('HarnessGate', () => {
   it('3 deny beats ask', async () => expect(await makeGate({ stack: ASK_AND_DENY }).decide(rm)).toMatchObject({ kind: 'deny' }));
   it('4 an ask rule gives ask', async () => expect(await makeGate({ stack: ASK_RM }).decide(rm)).toMatchObject({ kind: 'ask', ruleId: 'ask-rm' }));
   it('5 allow is no-decision', async () => expect(await makeGate({ stack: ALLOW_RM }).decide(rm)).toEqual({ kind: 'no-decision' }));
-  it('6 a thrown error gives deny harness:error (SC4)', async () => expect(await makeGate({ stack: NO_RM, throws: true }).decide(rm)).toMatchObject({ kind: 'deny', ruleId: 'harness:error' }));
-  it('7 a check over 2,000 ms gives deny harness:error (fake timers)', async () => {
+  it('6 a thrown error on a harnessed session gives deny harness:error (SC4)', async () =>
+    expect(await makeGate({ stack: NO_RM, throws: true }).decide({ ...rm, harnessed: true })).toMatchObject({ kind: 'deny', ruleId: 'harness:error' }));
+  it('7 a check over 2,000 ms on a harnessed session gives deny harness:error (fake timers)', async () => {
     vi.useFakeTimers();
-    const p = makeGate({ stack: NO_RM, slow: true }).decide(rm);
+    const p = makeGate({ stack: NO_RM, slow: true }).decide({ ...rm, harnessed: true });
     await vi.advanceTimersByTimeAsync(2001);
     expect(await p).toMatchObject({ kind: 'deny', ruleId: 'harness:error' });
   });
@@ -261,9 +262,9 @@ describe('HarnessGate', () => {
     setHarnessGate(null);
     expect(await decideWithGate(rm, async () => EMPTY)).toEqual({ kind: 'no-decision' });
   });
-  it('30 decideWithGate with no gate set and a getStack that throws gives deny harness:error', async () => {
+  it('30 decideWithGate with no gate set and a getStack that throws gives deny harness:error for a harnessed session', async () => {
     setHarnessGate(null);
-    expect(await decideWithGate(rm, async () => { throw new Error('x'); })).toMatchObject({ kind: 'deny', ruleId: 'harness:error' });
+    expect(await decideWithGate({ ...rm, harnessed: true }, async () => { throw new Error('x'); })).toMatchObject({ kind: 'deny', ruleId: 'harness:error' });
   });
   it('31 an OpenCode bare MCP name (files_write, no mcp__ prefix) whose input holds a stack file path gives deny harness:protected', async () =>
     expect(await makeGate({ stack: NO_RM }).decide({ ...BASH, provider: 'opencode', toolName: 'files_write', toolInput: { path: STACK_FILE } })).toMatchObject({ ruleId: 'harness:protected' }));
@@ -271,4 +272,34 @@ describe('HarnessGate', () => {
     expect(await makeGate({ stack: NO_RM }).decide({ ...BASH, toolName: 'SendMessage', toolInput: { message: `please read ${STACK_FILE}` } })).toEqual({ kind: 'no-decision' }));
   it('33 Monitor (it runs commands, so it stays on the string scan) whose input names a stack file gives deny harness:protected', async () =>
     expect(await makeGate({ stack: NO_RM }).decide({ ...BASH, toolName: 'Monitor', toolInput: { command: `tail -f ${STACK_FILE}` } })).toMatchObject({ ruleId: 'harness:protected' }));
+});
+
+/** A session with no harness must behave as before: the gate has "no decision" (F3). */
+describe('HarnessGate for a session with no harness', () => {
+  it('34 a stack that cannot be read gives no-decision when the session is not known as harnessed', async () =>
+    expect(await makeGate({ stack: NO_RM, throws: true }).decide(rm)).toEqual({ kind: 'no-decision' }));
+  it('35 a read that takes over 2,000 ms gives no-decision when the session is not known as harnessed', async () => {
+    vi.useFakeTimers();
+    const p = makeGate({ stack: NO_RM, slow: true }).decide(rm);
+    await vi.advanceTimersByTimeAsync(2001);
+    expect(await p).toEqual({ kind: 'no-decision' });
+  });
+  it('36 the gate remembers a session it saw with a layer, so a later unreadable stack gives deny', async () => {
+    const g = makeGate({ stack: NO_RM });
+    expect(await g.decide(rm)).toMatchObject({ kind: 'deny', ruleId: 'no-rm' });
+    deps.getStack.mockRejectedValueOnce(new Error('boom'));
+    expect(await g.decide(rm)).toMatchObject({ kind: 'deny', ruleId: 'harness:error' });
+  });
+  it('37 the memory is for that session only', async () => {
+    const g = makeGate({ stack: NO_RM });
+    await g.decide(rm);
+    deps.getStack.mockRejectedValueOnce(new Error('boom'));
+    expect(await g.decide({ ...rm, sessionId: 'other' })).toEqual({ kind: 'no-decision' });
+  });
+  it('38 a harnessed flag with an empty stack gives no-decision', async () =>
+    expect(await makeGate({ stack: EMPTY }).decide({ ...rm, harnessed: true })).toEqual({ kind: 'no-decision' }));
+  it('39 decideWithGate with no gate set and an unreadable stack gives no-decision when not harnessed', async () => {
+    setHarnessGate(null);
+    expect(await decideWithGate(rm, async () => { throw new Error('x'); })).toEqual({ kind: 'no-decision' });
+  });
 });

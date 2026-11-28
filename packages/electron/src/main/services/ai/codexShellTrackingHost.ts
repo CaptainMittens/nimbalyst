@@ -25,6 +25,7 @@ import { codexHookScriptPath } from './harnessProtectedPaths';
 import { decideWithGate, getSessionHarness, normalizeToolCall } from '@nimbalyst/runtime/ai/server/harness';
 import { isHarnessStopped } from './harnessStop';
 import { harnessInputHash, requestHarnessApproval, takeOneTimeAllow } from './harnessOneTimeAllow';
+import { harnessDenyReason, readCappedBody } from './harnessEndpointShared';
 
 export const shellTrackingCoverage = new ShellTrackingCoverage({
   ...createShellCoverageStore(database),
@@ -164,9 +165,6 @@ async function tagShellBaseline(evidence: ShellFileEvidence, context: ShellPersi
   }
 }
 
-/** The most bytes of one hook request the receiver reads: 2 MiB. */
-const MAX_HOOK_BODY_BYTES = 2_097_152;
-
 /** The words the agent reads when a human has to approve its call first. */
 const WAITING_FOR_HUMAN_TEXT = 'Waiting for a human. Try again after approval.';
 
@@ -191,25 +189,7 @@ type HookCallFacts = { toolName: string; toolInput: unknown; cwd: string };
  * @returns A deny answer.
  */
 function denyAnswer(ruleId: string, reason: string): HookAnswer {
-  return { decision: 'deny', reason: `Harness rule ${ruleId}: ${reason}` };
-}
-
-/**
- * Reads the whole body of a request, up to the size limit.
- *
- * @param req The request.
- * @returns The body text, or `null` when the body is larger than 2 MiB.
- */
-async function readHookBody(req: http.IncomingMessage): Promise<string | null> {
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  for await (const chunk of req) {
-    const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-    bytes += piece.length;
-    if (bytes > MAX_HOOK_BODY_BYTES) return null;
-    chunks.push(piece);
-  }
-  return Buffer.concat(chunks).toString('utf8');
+  return { decision: 'deny', reason: harnessDenyReason(ruleId, reason) };
 }
 
 /**
@@ -284,7 +264,8 @@ async function decideForHarnessedStack(sessionId: string, facts: HookCallFacts):
   if (takeOneTimeAllow(sessionId, harnessInputHash(call))) return { decision: 'allow-once' };
 
   const decision = await decideWithGate(
-    { sessionId, provider: 'openai-codex', toolName: facts.toolName, toolInput: facts.toolInput, cwd: facts.cwd },
+    // The caller read at least one layer a moment ago, so the session has a harness.
+    { sessionId, provider: 'openai-codex', toolName: facts.toolName, toolInput: facts.toolInput, cwd: facts.cwd, harnessed: true },
     getSessionHarness,
   );
   if (decision.kind === 'deny') return denyAnswer(decision.ruleId, decision.reason);
@@ -448,7 +429,7 @@ export async function prepareShellTracking(sessionId: string, workspace: string,
       return;
     }
     try {
-      const raw = await readHookBody(req);
+      const raw = await readCappedBody(req);
       if (raw === null) {
         res.writeHead(413).end();
         return;

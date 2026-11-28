@@ -104,7 +104,7 @@ describe('canUseTool and the harness gate', () => {
     const { canUse } = setup();
     await canUse('Bash', RM, plainOptions());
     expect(decide).toHaveBeenCalledWith({
-      sessionId: 'session-1', provider: 'claude-code', toolName: 'Bash', toolInput: RM, cwd: '/proj',
+      sessionId: 'session-1', provider: 'claude-code', toolName: 'Bash', toolInput: RM, cwd: '/proj', harnessed: false,
     });
   });
 

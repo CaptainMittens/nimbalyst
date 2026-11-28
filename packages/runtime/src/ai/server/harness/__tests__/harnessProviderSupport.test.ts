@@ -25,6 +25,10 @@ describe('assertHarnessSupported', () => {
     expect(() => assertHarnessSupported('openai-codex', ONE)).not.toThrow();
   });
 
+  it('opencode passes', () => {
+    expect(() => assertHarnessSupported('opencode', ONE)).not.toThrow();
+  });
+
   it('system passes with one layer', () => {
     expect(() => assertHarnessSupported('system', ONE)).not.toThrow();
   });

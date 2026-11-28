@@ -139,6 +139,22 @@ describe('extension session broker scoping', () => {
     }
   });
 
+  it('hands the harness layers of the creating session to the new session', async () => {
+    const layer = { source: 'workspace', path: '/ws/project/a.harness', sha256: 'abc123', text: 'harness: demo\nversion: 1\n' };
+    sessions.set('mine', { ...sessions.get('mine'), metadata: { ...owner(ME), harness: { layers: [layer] } } });
+
+    await dispatchExtensionSessionsOp(scope, 'create', {
+      ownerKey: 'ada',
+      name: 'Child of mine',
+      provider: 'claude-code',
+      model: 'opus',
+      createdBySessionId: 'mine',
+    });
+
+    const row = vi.mocked(AISessionsRepository.create).mock.calls[0][0] as any;
+    expect(row.metadata.harness).toEqual({ layers: [{ ...layer, source: 'parent' }] });
+  });
+
   it('rejects a directive on providers that never read it, and leaves directive-less creates alone', async () => {
     const base = { ownerKey: 'ada', name: 'n', prompt: 'hi' };
     for (const [provider, model] of [['claude', 'claude-sonnet-4-5'], ['openai', 'gpt-5'], ['claude-code-cli', 'opus']]) {

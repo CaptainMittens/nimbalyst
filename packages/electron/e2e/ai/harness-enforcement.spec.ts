@@ -11,6 +11,11 @@
  * `codex-shell-hook.cjs` script as a child process, with the environment Codex would give
  * it, and reads the answer on stdout.
  *
+ * Cases 5 and 6 prove the OpenCode side. Case 5 loads the real plugin file and calls its
+ * `tool.execute.before` hook. Case 6 starts the real `opencode serve` (CLI 1.19.5), checks that it
+ * loads the plugin and posts its own process id, and checks that a session made in a second
+ * folder can be read back without a folder name, as the app's session reader does.
+ *
  * Case 2 also proves that both shell-parser wasm files load: the parser must read
  * `echo $(whoami)` before the gate can call it unreadable.
  *
@@ -21,7 +26,7 @@
 
 import { test, expect, _electron } from '@playwright/test';
 import type { ElectronApplication, Page } from '@playwright/test';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
 import { randomUUID } from 'crypto';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -110,6 +115,41 @@ async function pre(toolName: string, toolInput: unknown): Promise<any> {
   );
 }
 
+/**
+ * Calls one IPC channel of the app's main process.
+ *
+ * Args:
+ *     channel::string
+ *         The channel name, for example `test:harness-endpoints`.
+ *     payload::unknown
+ *         The one argument that the handler takes.
+ *
+ * Returns:
+ *     Promise<any>
+ *         What the handler returns.
+ */
+async function invoke(channel: string, payload: unknown): Promise<any> {
+  return page.evaluate(
+    ({ ch, data }) => (window as any).electronAPI.invoke(ch, data),
+    { ch: channel, data: payload },
+  );
+}
+
+/**
+ * Reads the version that `opencode --version` prints.
+ *
+ * Returns:
+ *     string
+ *         The version text, or a text that starts with `not installed` when the command fails.
+ */
+function openCodeVersion(): string {
+  try {
+    return execFileSync('opencode', ['--version']).toString().trim();
+  } catch (error) {
+    return `not installed (${(error as Error).message})`;
+  }
+}
+
 test.beforeAll(async () => {
   // Starting the app (and the shell parser on its first call) takes longer than the 15 s default.
   test.setTimeout(90_000);
@@ -182,4 +222,72 @@ test('4 Codex: the hook script denies rm -rf build with no-rm', async () => {
   );
   expect(out.hookSpecificOutput.permissionDecision).toBe('deny');
   expect(out.hookSpecificOutput.permissionDecisionReason).toContain('no-rm');
+});
+
+test('5 OpenCode: tool.execute.before rejects rm -rf build with no-rm', async () => {
+  const { openCodePlugin, openCodeLaunch } = await invoke('test:harness-endpoints', { sessionId, workspacePath });
+  const saved = { url: process.env.NIMBALYST_HARNESS_URL, token: process.env.NIMBALYST_HARNESS_TOKEN };
+  process.env.NIMBALYST_HARNESS_URL = openCodeLaunch.endpointUrl;
+  process.env.NIMBALYST_HARNESS_TOKEN = openCodeLaunch.token;
+  try {
+    const hooks = await (await import(openCodePlugin)).default({});
+    await expect(
+      hooks['tool.execute.before']({ tool: 'bash', sessionID: 'ses_e2e', callID: 'k1' }, { args: { command: 'rm -rf build' } }),
+    ).rejects.toThrow(/no-rm/);
+  } finally {
+    if (saved.url === undefined) delete process.env.NIMBALYST_HARNESS_URL; else process.env.NIMBALYST_HARNESS_URL = saved.url;
+    if (saved.token === undefined) delete process.env.NIMBALYST_HARNESS_TOKEN; else process.env.NIMBALYST_HARNESS_TOKEN = saved.token;
+  }
+});
+
+/**
+ * Proves that the OpenCode server can read back a session that was made in another folder,
+ * with no folder name in the read. The app's session reader makes the same call.
+ *
+ * Args:
+ *     baseUrl::string
+ *         The address of the running OpenCode server.
+ *     otherFolder::string
+ *         A folder that is not the server's own folder.
+ *
+ * Throws:
+ *     Error
+ *         When the session is not created, or `session.get` returns no session with that id.
+ */
+async function expectSessionReadableWithoutDirectory(baseUrl: string, otherFolder: string): Promise<void> {
+  const { createOpencodeClient } = await import('@opencode-ai/sdk/client');
+  const client = createOpencodeClient({ baseUrl });
+  const created = await client.session.create({ query: { directory: otherFolder }, body: { title: 'e2e other folder' } });
+  expect(created.data?.id, `session.create returned no id: ${JSON.stringify(created.error)}`).toBeTruthy();
+  const id = created.data!.id;
+  const got = await client.session.get({ path: { id } });
+  expect(got.data?.id, `session.get without directory failed: ${JSON.stringify(got.error)}`).toBe(id);
+}
+
+test('6 OpenCode: the real CLI loads the plugin and posts its own process id', async () => {
+  const version = openCodeVersion();
+  const reason = `case 6 skipped: opencode --version printed "${version}", not 1.19.5`;
+  if (version !== '1.19.5') console.log(reason);
+  test.skip(version !== '1.19.5', reason);
+  test.setTimeout(60_000);
+  const { openCodeLaunch } = await invoke('test:harness-endpoints', { sessionId, workspacePath });
+  const otherFolder = await fs.mkdtemp(path.join(os.tmpdir(), 'nimbalyst-harness-e2e-other-'));
+  const port = 40000 + Math.floor(Math.random() * 20000);
+  const child = spawn('opencode', ['serve', '--port', String(port), '--hostname', '127.0.0.1'], {
+    cwd: workspacePath,
+    env: {
+      ...process.env,
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({ plugin: [openCodeLaunch.pluginPath] }),
+      NIMBALYST_HARNESS_URL: openCodeLaunch.endpointUrl,
+      NIMBALYST_HARNESS_TOKEN: openCodeLaunch.token,
+    },
+  });
+  try {
+    await expect.poll(async () => (await fetch(`http://127.0.0.1:${port}/global/health`).catch(() => null))?.ok ?? false, { timeout: 30_000 }).toBe(true);
+    await expectSessionReadableWithoutDirectory(`http://127.0.0.1:${port}`, otherFolder);
+    await expect.poll(async () => (await invoke('test:harness-plugin-loaded', { sessionId, serverPid: child.pid })).loaded, { timeout: 15_000 }).toBe(true);
+  } finally {
+    child.kill();
+    await fs.rm(otherFolder, { recursive: true, force: true }).catch(() => undefined);
+  }
 });

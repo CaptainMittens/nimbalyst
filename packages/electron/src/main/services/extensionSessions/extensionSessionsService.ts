@@ -233,6 +233,14 @@ function ownerFor(scope: ExtensionSessionScope, key: string, route: unknown): Se
   return { extensionId: scope.extensionId, key, ...(route === true ? { routeChildUpdatesToOwner: true } : {}) };
 }
 
+/** Checks the effort level of a create call and clamps it to what the model allows. Undefined when none was asked. */
+function resolveEffortLevel(requested: string | undefined, model: string): string | undefined {
+  if (!requested) return undefined;
+  const match = EFFORT_LEVELS.find((entry) => entry.key === requested);
+  if (!match) throw new Error(`Invalid effortLevel "${requested}"`);
+  return clampEffortLevel(match.key, model);
+}
+
 async function createOwnedSession(
   scope: ExtensionSessionScope,
   options: CreateOwnedSessionOptions
@@ -248,12 +256,7 @@ async function createOwnedSession(
   }
   const model = resolveModel(provider, requireString(args, 'model'));
 
-  let effortLevel: string | undefined;
-  if (options.effortLevel) {
-    const match = EFFORT_LEVELS.find((entry) => entry.key === options.effortLevel);
-    if (!match) throw new Error(`Invalid effortLevel "${options.effortLevel}"`);
-    effortLevel = clampEffortLevel(match.key, model);
-  }
+  const effortLevel = resolveEffortLevel(options.effortLevel, model);
 
   const workstreamId = optionalString(args, 'workstreamId');
   if (workstreamId) {
@@ -288,6 +291,8 @@ async function createOwnedSession(
   } as Parameters<typeof AISessionsRepository.create>[0], {
     workspacePath: scope.workspacePath,
     workspaceDefaultPath: getWorkspaceHarnessDefaultPath(scope.workspacePath),
+    // The creating session's harness rules carry over to the session it starts.
+    creatorSessionId: createdBySessionId,
   }));
   broadcastSessionCreated({ workspacePath: scope.workspacePath, sessionId, parentSessionId: workstreamId });
 

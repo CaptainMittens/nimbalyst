@@ -76,9 +76,9 @@ function realPathOrParent(target: string): string {
   return path.join(base, ...rest);
 }
 
-/** Folds letter case on macOS, where `A.txt` and `a.txt` are one file. */
+/** Folds letter case on macOS and Windows, where `A.txt` and `a.txt` are one file. */
 function fold(value: string, platform: NodeJS.Platform): string {
-  return platform === 'darwin' ? value.toLowerCase() : value;
+  return platform === 'darwin' || platform === 'win32' ? value.toLowerCase() : value;
 }
 
 /**
@@ -90,7 +90,7 @@ function fold(value: string, platform: NodeJS.Platform): string {
  *     protectedPaths::string[]
  *         The protected paths. One of them may not exist yet.
  *     platform::NodeJS.Platform
- *         The platform. On `darwin` the compare ignores letter case.
+ *         The platform. On `darwin` and `win32` the compare ignores letter case.
  *
  * Returns:
  *     boolean
@@ -276,6 +276,8 @@ function isReadOnlyCommand(part: string): boolean {
 
   const words = tokens.filter((t): t is string => typeof t === 'string');
   if (words.length === 0) return false;
+  // `rg --pre <program>` runs that program on each file it searches, so it is not a read.
+  if (words.some((w) => w === '--pre' || w.startsWith('--pre='))) return false;
   if (words[0] === 'git') {
     return READ_ONLY_GIT_SUBCOMMANDS.has(words[1] ?? '') && !words.some((w) => w.startsWith('--output'));
   }

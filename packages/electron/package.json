@@ -411,6 +411,10 @@
         "to": "codex-shell-hook.cjs"
       },
       {
+        "from": "resources/opencode-harness-plugin.mjs",
+        "to": "opencode-harness-plugin.mjs"
+      },
+      {
         "from": "resources/claudeCliPermissionHook.cjs",
         "to": "claudeCliPermissionHook.cjs"
       },

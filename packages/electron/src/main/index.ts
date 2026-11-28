@@ -252,6 +252,7 @@ import { configureMcpServers } from '@nimbalyst/runtime/ai/server';
 import { matchesAllowPattern } from '@nimbalyst/runtime/ai/server/permissions/toolPermissionHelpers';
 import { resolveCodexPreEditHookScriptPath } from './services/ai/codexPreEditHookPath';
 import {configureCodexShellTracking} from './services/ai/codexShellTrackingHost';
+import {configureOpenCodeHarnessHost} from './services/ai/openCodeHarnessHost';
 import {configureClaudeShellTracking, registerClaudeShellSession, releaseClaudeShellSession} from './services/ai/claudeShellTrackingHost';
 import {setShellWindowLifecycle} from './services/ai/HooklessAgentFileWatcher';
 import { createGrokAskUserQuestionHandler } from './services/ai/grokAskUserQuestionHandler';
@@ -2389,6 +2390,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     // diff text in item/completed and does not need this hook.
     OpenAICodexProvider.setPreEditHookScriptPathResolver(resolveCodexPreEditHookScriptPath);
     configureCodexShellTracking();
+    configureOpenCodeHarnessHost();
     configureClaudeShellTracking();
     setShellWindowLifecycle({ register: registerClaudeShellSession, release: releaseClaudeShellSession });
     OpenAICodexProvider.setPreEditSidecarDirResolver((sessionId: string) => {

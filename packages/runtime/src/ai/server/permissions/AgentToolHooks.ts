@@ -43,6 +43,12 @@ export interface AgentToolHooksOptions {
   sessionId?: string;
 
   /**
+   * Tells if the session had a harness when the turn started. The harness gate reads it when the
+   * stored stack cannot be read later: a harnessed session is denied, any other session goes on.
+   */
+  isHarnessedAtStart?: () => Promise<boolean>;
+
+  /**
    * Event emitter function for notifying about hook events
    */
   emit: (event: string, data: any) => void;
@@ -165,6 +171,7 @@ export interface AgentToolHooksOptions {
 export class AgentToolHooks {
   private readonly workspacePath: string;
   private readonly sessionId?: string;
+  private readonly isHarnessedAtStart?: () => Promise<boolean>;
   private readonly emit: (event: string, data: any) => void;
   private readonly logAgentMessage: (
     sessionId: string,
@@ -222,6 +229,7 @@ export class AgentToolHooks {
   constructor(options: AgentToolHooksOptions) {
     this.workspacePath = options.workspacePath;
     this.sessionId = options.sessionId;
+    this.isHarnessedAtStart = options.isHarnessedAtStart;
     this.emit = options.emit;
     this.logAgentMessage = options.logAgentMessage;
     this.logSecurity = options.logSecurity;
@@ -274,6 +282,7 @@ export class AgentToolHooks {
         toolName: input.tool_name,
         toolInput: input.tool_input,
         cwd: typeof input.cwd === 'string' ? input.cwd : this.workspacePath,
+        harnessed: await this.isHarnessedAtStart?.(),
       },
       getSessionHarness,
     );

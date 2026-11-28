@@ -10,3 +10,5 @@ export { normalizeToolCall } from './normalizeToolCall';
 export { stampHarnessMetadata, resumeHarnessMetadata, type StampContext } from './stampHarness';
 export { getSessionHarness } from './getSessionHarness';
 export { HarnessGate, setHarnessGate, getHarnessGate, decideWithGate, type HarnessInput, type HarnessDecision, type HarnessGateDeps } from './HarnessGate';
+export { readOpenCodeSession } from './openCodeSessionReader';
+export type { OpenCodeHarnessHost } from './openCodeHarnessHostTypes';

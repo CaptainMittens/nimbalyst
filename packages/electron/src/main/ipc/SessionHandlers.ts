@@ -35,7 +35,8 @@ import { isLocalWikiItemId } from '../services/localWiki/localWikiItemIds';
 import { createTrailingSingleFlight } from '../utils/asyncCache';
 import { createUncommittedSessionLookup } from './uncommittedSessionLookup';
 import { prepareShellTracking } from '../services/ai/codexShellTrackingHost';
-import { codexHookScriptPath } from '../services/ai/harnessProtectedPaths';
+import { codexHookScriptPath, openCodePluginPath } from '../services/ai/harnessProtectedPaths';
+import { getOpenCodeHarnessHost } from '../services/ai/openCodeHarnessHost';
 
 // Several listeners refresh the list on one event; eight identical calls in the
 // same millisecond each materialized every session row before the OOM abort.
@@ -992,6 +993,10 @@ export async function registerSessionHandlers() {
      * process exits. Each call closes the endpoint of an earlier call for that session first, so
      * a test leaves no open server behind.
      *
+     * The handler also does the OpenCode side. It tells the OpenCode harness host that the
+     * OpenCode session `ses_e2e` belongs to this session, and it returns what a test needs to
+     * load the OpenCode plugin.
+     *
      * Args:
      *     payload.sessionId::string
      *         The id of an existing session. Its harness stack decides the answer. Required.
@@ -999,14 +1004,17 @@ export async function registerSessionHandlers() {
      *         The workspace folder of the session. Required.
      *
      * Returns:
-     *     `{ codexHookScript, codexEnv }`. `codexHookScript` is the path of
-     *     `codex-shell-hook.cjs`. `codexEnv` holds `NIMBALYST_SHELL_HOOK_URL`,
-     *     `NIMBALYST_SESSION_ID` and `NIMBALYST_HARNESS=1`.
+     *     `{ codexHookScript, codexEnv, openCodePlugin, openCodeLaunch }`. `codexHookScript` is
+     *     the path of `codex-shell-hook.cjs`. `codexEnv` holds `NIMBALYST_SHELL_HOOK_URL`,
+     *     `NIMBALYST_SESSION_ID` and `NIMBALYST_HARNESS=1`. `openCodePlugin` is the path of
+     *     `opencode-harness-plugin.mjs`. `openCodeLaunch` holds `pluginPath`, `endpointUrl` and
+     *     `token`: the values that the OpenCode server needs to load the plugin and reach the app.
      *
      * Throws:
      *     Error
-     *         When `sessionId` or `workspacePath` is missing, or when the hook script
-     *         file does not exist in this build.
+     *         When `sessionId` or `workspacePath` is missing, when the hook script
+     *         file does not exist in this build, or when the OpenCode harness host is not
+     *         ready (not configured, or its endpoint does not listen yet).
      */
     const codexEndpointRegistrations = new Map<string, { dispose: () => void }>();
     if (isTestEnv) process.once('exit', () => {
@@ -1028,7 +1036,53 @@ export async function registerSessionHandlers() {
             throw new Error('test:harness-endpoints: the Codex hook script file is missing');
         }
         codexEndpointRegistrations.set(sessionId, registration);
-        return { codexHookScript: codexHookScriptPath(), codexEnv: registration.env };
+        const openCodeHost = getOpenCodeHarnessHost();
+        openCodeHost.registerRootSession(sessionId, 'ses_e2e');
+        const openCodeLaunch = openCodeHost.getPluginLaunchConfig();
+        return {
+            codexHookScript: codexHookScriptPath(),
+            codexEnv: registration.env,
+            openCodePlugin: openCodePluginPath(),
+            openCodeLaunch,
+        };
+    });
+
+    /**
+     * Test-only: ask the OpenCode harness host whether the plugin of one running
+     * `opencode serve` process has loaded. A test starts the real OpenCode server and calls
+     * this to check that the server loaded the plugin and posted its own process id.
+     *
+     * Args:
+     *     payload.sessionId::string
+     *         The id of an existing session. Required. A session with no harness always counts
+     *         as loaded.
+     *     payload.serverPid::number
+     *         The process id of the `opencode serve` process. A whole number. Required.
+     *
+     * Returns:
+     *     `{ loaded }`. `loaded` is true when the host holds a load call from that process id
+     *     (or the session has no harness). It is false when the host refuses the session.
+     *
+     * Throws:
+     *     Error
+     *         When `sessionId` or `serverPid` is missing, or when the OpenCode harness host is
+     *         not configured.
+     */
+    if (isTestEnv) safeHandle('test:harness-plugin-loaded', async (_event, payload: {
+        sessionId: string;
+        serverPid: number;
+    }) => {
+        const { sessionId, serverPid } = payload ?? {};
+        if (!sessionId || !Number.isInteger(serverPid)) {
+            throw new Error('test:harness-plugin-loaded needs sessionId and a whole number serverPid');
+        }
+        const openCodeHost = getOpenCodeHarnessHost();
+        try {
+            await openCodeHost.assertPluginLoaded(sessionId, serverPid);
+            return { loaded: true };
+        } catch {
+            return { loaded: false };
+        }
     });
 
     /**
