@@ -7,7 +7,7 @@
  */
 
 import React, { useRef, useEffect, useState, useCallback, forwardRef, useImperativeHandle, useMemo } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
 import { SessionTranscript, SessionTranscriptRef } from '../UnifiedAI/SessionTranscript';
@@ -19,6 +19,7 @@ import {
   initSessionList,
 } from '../../store';
 import { defaultAgentModelAtom } from '../../store/atoms/appSettings';
+import { harnessLayerPathAtom } from '../../store/atoms/harnessLayer';
 import { isWorkstreamContainer } from '../../store/atoms/sessionListFilter';
 import type { SerializableDocumentContext } from '../../hooks/useDocumentContext';
 import { useResizeDragShield } from '../../hooks/useResizeDragShield';
@@ -112,6 +113,10 @@ export const ChatSidebar = forwardRef<ChatSidebarRef, ChatSidebarProps>(({
   // Default model for new sessions (user's last selected model)
   const defaultModel = useAtomValue(defaultAgentModelAtom);
 
+  // The harness file picked in the chat toolbar. It is read at the moment a
+  // session is created, so a new pick does not re-run the effects below.
+  const jotaiStore = useStore();
+
   // Convert to format expected by SessionDropdown
   const availableSessions = useMemo(() => {
     return sessionList.map((s) => ({
@@ -140,6 +145,7 @@ export const ChatSidebar = forwardRef<ChatSidebarRef, ChatSidebarProps>(({
           title: newSessionTitle,
         },
         workspaceId: workspacePath,
+        harnessLayerPath: jotaiStore.get(harnessLayerPathAtom) ?? undefined,
       }
     );
     if (result?.success) {
@@ -155,6 +161,7 @@ export const ChatSidebar = forwardRef<ChatSidebarRef, ChatSidebarProps>(({
     }
   }, [
     defaultModel,
+    jotaiStore,
     newSessionDraft,
     newSessionTitle,
     refreshSessions,
@@ -285,6 +292,7 @@ export const ChatSidebar = forwardRef<ChatSidebarRef, ChatSidebarProps>(({
               title: 'New Session',
             },
             workspaceId: workspacePath,
+            harnessLayerPath: jotaiStore.get(harnessLayerPathAtom) ?? undefined,
           }
         );
         if (result?.success) {
@@ -305,6 +313,7 @@ export const ChatSidebar = forwardRef<ChatSidebarRef, ChatSidebarProps>(({
     autoInitializeSession,
     defaultModel,
     isActive,
+    jotaiStore,
     refreshSessions,
     selectSession,
     workspacePath,

@@ -74,6 +74,27 @@ describe('ChatSidebar createNewSession ref action', () => {
     );
   });
 
+  it('sends the harness file chosen in the toolbar as harnessLayerPath', async () => {
+    const { getDefaultStore } = await import('jotai');
+    const { harnessLayerPathAtom } = await import('../../../store/atoms/harnessLayer');
+    getDefaultStore().set(harnessLayerPathAtom, '/workspace/a.harness');
+    const ref = createRef<ChatSidebarRef>();
+    render(<ChatSidebar ref={ref} workspacePath="/workspace" isActive={false} />);
+
+    try {
+      await act(async () => {
+        await ref.current?.createNewSession();
+      });
+
+      expect(window.electronAPI.invoke).toHaveBeenCalledWith(
+        'sessions:create',
+        expect.objectContaining({ harnessLayerPath: '/workspace/a.harness' }),
+      );
+    } finally {
+      getDefaultStore().set(harnessLayerPathAtom, null);
+    }
+  });
+
   it('uses a controlled session without auto-selecting or creating another session', () => {
     const view = render(
       <ChatSidebar
