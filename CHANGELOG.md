@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- Bug fixes go here -->
 - Archiving a session now shows an error when it fails, and no longer hangs when a worktree's git remote stops responding
 - An extension's first-use permission prompt that nobody answered no longer keeps its backend off until restart: the prompt shows again in any window that waits on it, moves to another window when its window closes, and Settings > Extensions now has an "enable" button for each backend module
+- The daily evolution pass no longer stops with "Query result is too large to return" in a busy workspace: the tool-failure counts now read two weeks of tool calls in small pages
 
 ### Removed
 <!-- Removed features go here -->

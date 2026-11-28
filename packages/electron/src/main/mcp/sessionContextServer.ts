@@ -28,6 +28,7 @@ import {
 import {
   deriveToolFailures,
   evaluateHabitKeys,
+  slimToolFailureContent,
   type HabitKeyInput,
   type ToolFailureRow,
   type ToolFailuresResult,
@@ -154,6 +155,7 @@ export interface ToolFailuresArgs {
 
 /** One joined row as the database returns it. The time columns differ by backend. */
 interface ToolFailureDbRow {
+  id: unknown;
   session_id: string;
   created_at: unknown;
   content: string;
@@ -163,18 +165,29 @@ interface ToolFailureDbRow {
 }
 
 /**
- * Reads the workspace rows of tool calls from one UTC day on
+ * Rows per read of `TOOL_FAILURE_ROWS_SQL`
+ *
+ * 14 days of tool rows can hold more than 256 MB of text, and the SQLite worker
+ * refuses any single answer over 256 MB. So the read takes one page at a time,
+ * the same size the transcript reader uses (`RAW_MESSAGE_PAGE_SIZE`).
+ */
+export const TOOL_FAILURE_PAGE_ROWS = 500;
+
+/**
+ * Reads one page of the workspace rows of tool calls from one UTC day on
  *
  * `= ANY($3)` leaves out the listed sessions. The SQLite translator turns it into
- * `IN (...)`, so one query text serves both backends.
+ * `IN (...)`, so one query text serves both backends. `$4` is the last row id of
+ * the page before, or 0 for the first page.
  */
 const TOOL_FAILURE_ROWS_SQL = `
-  SELECT m.session_id, m.created_at, m.content, m.message_kind, m.hidden,
+  SELECT m.id, m.session_id, m.created_at, m.content, m.message_kind, m.hidden,
          s.created_at AS session_created_at
   FROM ai_agent_messages m JOIN ai_sessions s ON s.id = m.session_id
   WHERE s.workspace_id = $1 AND m.created_at >= $2 AND m.message_kind = 'tool'
-    AND NOT (m.session_id = ANY($3))
-  ORDER BY m.id ASC`;
+    AND NOT (m.session_id = ANY($3)) AND m.id > $4
+  ORDER BY m.id ASC
+  LIMIT ${TOOL_FAILURE_PAGE_ROWS}`;
 
 /**
  * Turns a database time into ISO text
@@ -226,7 +239,8 @@ function toToolFailureRow(row: ToolFailureDbRow): ToolFailureRow {
     session_id: row.session_id,
     created_at: toIsoText(row.created_at) ?? "",
     session_created_at: toIsoText(row.session_created_at),
-    content: row.content,
+    // Only the parts the counter reads are kept, so 14 days of rows fit in memory.
+    content: slimToolFailureContent(row.content),
     message_kind: row.message_kind,
     searchable_text: null,
     metadata: null,
@@ -326,12 +340,22 @@ export async function fetchToolFailures(
   if (!workspaceId) return { error: "workspace is unknown, so no sessions can be read" };
   const parsed = parseToolFailuresArgs(args);
   if ("error" in parsed) return parsed;
-  const { rows } = await db.query<ToolFailureDbRow>(TOOL_FAILURE_ROWS_SQL, [
-    workspaceId,
-    parsed.since,
-    parsed.excluded,
-  ]);
-  const failureRows = rows.map(toToolFailureRow);
+  const failureRows: ToolFailureRow[] = [];
+  let afterId = 0;
+  for (;;) {
+    const { rows } = await db.query<ToolFailureDbRow>(TOOL_FAILURE_ROWS_SQL, [
+      workspaceId,
+      parsed.since,
+      parsed.excluded,
+      afterId,
+    ]);
+    for (const row of rows) failureRows.push(toToolFailureRow(row));
+    // A short page is the last one. A row id that is not a number also ends the
+    // read, so a bad row can never repeat the same page forever.
+    const lastId = Number(rows[rows.length - 1]?.id);
+    if (rows.length < TOOL_FAILURE_PAGE_ROWS || !Number.isFinite(lastId) || lastId <= afterId) break;
+    afterId = lastId;
+  }
   return {
     ...deriveToolFailures(failureRows),
     verdicts: evaluateHabitKeys(failureRows, parsed.habitKeys),

@@ -10,7 +10,7 @@ import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it, vi } from 'vitest';
 import { SQLiteDatabase } from '../../database/sqlite/SQLiteDatabase';
-import { fetchToolFailures, type MessageRowDb } from '../sessionContextServer';
+import { fetchToolFailures, TOOL_FAILURE_PAGE_ROWS, type MessageRowDb } from '../sessionContextServer';
 
 interface DbRow {
   session_id: string;
@@ -162,6 +162,52 @@ describe('fetchToolFailures with a fake database', () => {
 
     expect(result).toEqual({ error: expect.stringContaining(field) });
     expect(query).not.toHaveBeenCalled();
+  });
+
+  it('reads the rows one page at a time and pairs a call whose result is on the next page', async () => {
+    // A hidden first row moves every pair by one, so the call and the result of
+    // one pair sit on two pages. The read must still pair them.
+    // Every second call fails, so Bash stays a habit and is not a broken tool.
+    const calls = Array.from({ length: TOOL_FAILURE_PAGE_ROWS + 1 }, (_, i) => bashCall(`c${i}`, i % 2 === 0, 'Exit code 1\nboom')).flat();
+    const rows = [{ ...calls[0], hidden: true }, ...calls].map((row, i) => ({ ...row, id: i + 1 }));
+    const query = vi.fn(async (_sql: string, params: unknown[] = []) => {
+      const afterId = Number(params[3]);
+      return { rows: rows.filter((r) => r.id > afterId).slice(0, TOOL_FAILURE_PAGE_ROWS) };
+    });
+
+    const result = await fetchToolFailures({ query } as unknown as MessageRowDb, '/ws/one', {
+      since: '2026-11-20T00:00:00.000Z',
+      currentSessionId: 'me',
+    });
+
+    // 1,003 rows in pages of 500 is three reads, each one after the last id it saw.
+    expect(query.mock.calls.map((c) => c[1]?.[3])).toEqual([0, TOOL_FAILURE_PAGE_ROWS, 2 * TOOL_FAILURE_PAGE_ROWS]);
+    expect((result as { days: unknown[] }).days).toEqual([
+      { day: '2026-11-20', bucket: 'habit', key: 'Bash:exit-code', calls: TOOL_FAILURE_PAGE_ROWS + 1, failures: TOOL_FAILURE_PAGE_ROWS / 2 + 1 },
+    ]);
+  });
+
+  it('gives the same counts and samples from rows with large inputs and large successful output', async () => {
+    // A successful call with a huge input and output, and a failed call with a
+    // long error. Only the failed text may reach the samples.
+    const big = 'x'.repeat(100_000);
+    const at = '2026-11-20T10:00:00.000Z';
+    const base = { session_id: 's1', created_at: at, message_kind: 'tool', hidden: false, session_created_at: at };
+    const rows = [
+      { ...base, content: JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'ok', name: 'Write', input: { content: big } }] } }) },
+      { ...base, content: JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'ok', content: big }] } }) },
+      ...bashCall('bad', true, `Exit code 2\n${'e'.repeat(300)}`),
+      { ...base, content: JSON.stringify({ method: 'item/completed', params: { item: { id: 'cx', type: 'commandExecution', status: 'completed', exitCode: 0, aggregatedOutput: big } } }) },
+    ];
+    const { db } = makeDb(rows);
+
+    const result = (await fetchToolFailures(db, '/ws/one', { since: '2026-11-20T00:00:00.000Z', currentSessionId: 'me' })) as {
+      days: unknown[];
+      samples: { text: string }[];
+    };
+
+    expect(result.days).toEqual([{ day: '2026-11-20', bucket: 'habit', key: 'Bash:exit-code', calls: 1, failures: 1 }]);
+    expect(result.samples.map((s) => s.text)).toEqual([`Exit code 2\n${'e'.repeat(188)}`]);
   });
 
   it('returns an error result when the workspace id is empty', async () => {
