@@ -234,7 +234,10 @@ function parseHookBody(raw: string): Record<string, unknown> | null {
 
 /**
  * Runs the harness checks for one call before it starts, in the fixed order: stopped,
- * empty stack, the one-time allow, then the gate. It never throws.
+ * empty stack, the one-time allow, then the gate. It does not throw. A session with a
+ * non-empty stack gets deny `harness:error` when the one-time allow, the gate or the
+ * approval request throws. A stack that cannot be read gives deny `harness:error` when
+ * `harnessed` is true, and no decision when it is false.
  *
  * @param sessionId The Nimbalyst session that owns this Codex process.
  * @param facts The call that Codex wants to run.
@@ -255,7 +258,25 @@ async function decideHookCall(sessionId: string, facts: HookCallFacts, harnessed
     return denyAnswer('harness:error', `The harness stack could not be read: ${why}`);
   }
   if (layerCount === 0) return NO_DECISION_ANSWER;
+  try {
+    return await decideForHarnessedStack(sessionId, facts);
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    return denyAnswer('harness:error', `The harness check failed: ${why}`);
+  }
+}
 
+/**
+ * The second half of `decideHookCall`, for a session whose stack has at least one layer:
+ * the tool name map, the one-time allow, the gate and the approval request.
+ *
+ * @param sessionId The Nimbalyst session that owns this Codex process.
+ * @param facts The call that Codex wants to run.
+ * @returns The answer for the hook script.
+ * @throws Error When the one-time allow, the gate or the approval request throws. The
+ *   caller turns this into deny `harness:error`.
+ */
+async function decideForHarnessedStack(sessionId: string, facts: HookCallFacts): Promise<HookAnswer> {
   const call = normalizeToolCall('openai-codex', facts.toolName, facts.toolInput, facts.cwd);
   if (call === null) {
     return denyAnswer('harness:error', `The harness does not know the tool "${facts.toolName}", so it denies the call.`);
@@ -347,6 +368,59 @@ function buildHookCommand(script: string): string {
   );
 }
 
+/** What `buildRegistration` needs from `prepareShellTracking`. */
+type RegistrationParts = {
+  sessionId: string;
+  generation: string;
+  command: string;
+  env: Record<string, string>;
+  server: http.Server;
+  /** Shared with the request handler: `true` once the registration is disposed. */
+  state: { disposed: boolean };
+};
+
+/**
+ * Builds the registration object that the Codex protocol uses: the hook command, the
+ * environment, and the functions that report tool and turn events and clean up.
+ *
+ * @param parts The session, the tracking generation, the command, the environment, the
+ *   loopback server and the shared `disposed` flag.
+ * @returns The registration. `dispose` closes the server and releases the generation once.
+ */
+function buildRegistration(parts: RegistrationParts) {
+  const { sessionId, generation, server, state } = parts;
+  return {
+    command: parts.command,
+    env: parts.env,
+    toolStarted: (id: string, kind: 'shell' | 'patch' | 'mcp') => shellFileAttribution.started(generation, id, kind),
+    turnStarted: (id: string) => shellTrackingCoverage.turn(generation, id),
+    unavailable: () => {
+      void shellTrackingCoverage.unavailable(sessionId);
+    },
+    toolCompleted: (id: string) => {
+      void shellFileAttribution.completed(generation, id);
+    },
+    endTurn: () => {
+      const turnId = shellTrackingCoverage.currentTurn(generation);
+      shellFileAttribution.endTurn(generation);
+      // Keep queued event diagnostics associated with their original turn.
+      void shellFileAttribution.drain([sessionId]).then(() => {
+        if (turnId) shellTrackingCoverage.endTurn(generation, turnId);
+        return shellTrackingCoverage.flush([sessionId]);
+      });
+    },
+    dispose: () => {
+      if (state.disposed) return;
+      state.disposed = true;
+      server.close();
+      void shellFileAttribution
+        .release(generation)
+        .then(() => shellTrackingCoverage.close(generation))
+        .catch((error) => logger.main.warn('[CodexShellTracking] Cleanup failed:', error));
+    },
+  };
+}
+
 /**
  * Starts one loopback endpoint for an owned Codex process; no port-wide cleanup.
  *
@@ -367,9 +441,9 @@ export async function prepareShellTracking(sessionId: string, workspace: string,
   const generation = await shellFileAttribution.register(sessionId, workspace),
     token = randomBytes(24).toString('hex');
   await shellTrackingCoverage.open(sessionId, generation);
-  let disposed = false;
+  const state = { disposed: false };
   const server = http.createServer(async (req, res) => {
-    if (disposed || req.method !== 'POST' || req.url !== '/' + token) {
+    if (state.disposed || req.method !== 'POST' || req.url !== '/' + token) {
       res.writeHead(404).end();
       return;
     }
@@ -400,40 +474,18 @@ export async function prepareShellTracking(sessionId: string, workspace: string,
   server.unref();
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Missing loopback address');
-  return {
+  return buildRegistration({
+    sessionId,
+    generation,
     command: buildHookCommand(script),
     env: {
       NIMBALYST_SHELL_HOOK_URL: `http://127.0.0.1:${address.port}/${token}`,
       NIMBALYST_SESSION_ID: sessionId,
       ...(harnessed ? { NIMBALYST_HARNESS: '1' } : {}),
-    } as Record<string, string>,
-    toolStarted: (id: string, kind: 'shell' | 'patch' | 'mcp') => shellFileAttribution.started(generation, id, kind),
-    turnStarted: (id: string) => shellTrackingCoverage.turn(generation, id),
-    unavailable: () => {
-      void shellTrackingCoverage.unavailable(sessionId);
     },
-    toolCompleted: (id: string) => {
-      void shellFileAttribution.completed(generation, id);
-    },
-    endTurn: () => {
-      const turnId = shellTrackingCoverage.currentTurn(generation);
-      shellFileAttribution.endTurn(generation);
-      // Keep queued event diagnostics associated with their original turn.
-      void shellFileAttribution.drain([sessionId]).then(() => {
-        if (turnId) shellTrackingCoverage.endTurn(generation, turnId);
-        return shellTrackingCoverage.flush([sessionId]);
-      });
-    },
-    dispose: () => {
-      if (disposed) return;
-      disposed = true;
-      server.close();
-      void shellFileAttribution
-        .release(generation)
-        .then(() => shellTrackingCoverage.close(generation))
-        .catch((error) => logger.main.warn('[CodexShellTracking] Cleanup failed:', error));
-    },
-  };
+    server,
+    state,
+  });
 }
 
 /**

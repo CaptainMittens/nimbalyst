@@ -528,13 +528,21 @@ export class CodexAppServerProtocol implements AgentProtocol {
     }
   }
 
-  private async spawnAndInit(options: SessionOptions): Promise<AppServerSessionRaw> {
-    const binary = resolveCodexBinaryPath(this.resolveCodexPathOverride);
-    const harnessed = options.raw?.nimbalystHarnessed === true;
-    const tracking = await prepareCodexShellTracking(options);
-    if (harnessed && !tracking) {
-      throw new Error('[CodexAppServer] A session with a harness cannot start: the hook tracking is not available.');
-    }
+  /**
+   * Starts the Codex app-server child process and wires its JSON-RPC client: the
+   * environment (with the hook variables of the host), the hook arguments, the stderr
+   * capture, the cleanup on exit and the handlers for requests from the server.
+   *
+   * @param options The session options.
+   * @param binary The path of the Codex binary.
+   * @param tracking The hook tracking of the session, if any.
+   * @returns The child process, its client, the stderr tail and the working folder.
+   */
+  private startCodexChild(
+    options: SessionOptions,
+    binary: string,
+    tracking: Awaited<ReturnType<typeof prepareCodexShellTracking>>
+  ) {
     const env = this.buildEnv(options, binary);
     Object.assign(env, tracking?.registration.env);
     const cwd = options.workspacePath || process.cwd();
@@ -560,6 +568,17 @@ export class CodexAppServerProtocol implements AgentProtocol {
       nimbalystSessionId: typeof options.raw?.nimbalystSessionId === 'string' ? options.raw.nimbalystSessionId : undefined,
       workspacePath: cwd,
     });
+    return { child, client, stderrTail, cwd };
+  }
+
+  private async spawnAndInit(options: SessionOptions): Promise<AppServerSessionRaw> {
+    const binary = resolveCodexBinaryPath(this.resolveCodexPathOverride);
+    const harnessed = options.raw?.nimbalystHarnessed === true;
+    const tracking = await prepareCodexShellTracking(options);
+    if (harnessed && !tracking) {
+      throw new Error('[CodexAppServer] A session with a harness cannot start: the hook tracking is not available.');
+    }
+    const { child, client, stderrTail, cwd } = this.startCodexChild(options, binary, tracking);
     let initResponse: InitializeResponse;
     try {
       initResponse = await client.request<InitializeResponse>('initialize', {

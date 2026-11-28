@@ -162,6 +162,13 @@ it('an ask answers deny with the waiting text at once: requestHarnessApproval re
   expect(Date.now() - t).toBeLessThan(3000);
 });
 
-it('Review Focus 4: a body that is not JSON, or has no tool_name, answers deny without a throw', async () => {
+it('the gate throws on a non-empty stack: the receiver answers deny with harness:error, not an HTTP error', async () => {
+  gateSpy.mockRejectedValue(new Error('gate crashed'));
+  const r = await post(RM_BODY);
+  expect(r.decision).toBe('deny');
+  expect(r.reason).toContain('harness:error');
+});
+
+it('Review Focus 4:a body that is not JSON, or has no tool_name, answers deny without a throw', async () => {
   for (const body of ['{not json', '{}', '{"hook_event_name":"PreToolUse"}']) expect((await post(body)).decision).toBe('deny');
 });

@@ -73,7 +73,7 @@ it('fences foreign identity through the executable hook and loopback host withou
   expect(post).toHaveBeenCalledWith(expect.any(String), 'foreign', { sessionId: 'child-session', turnId: 'child-turn', agentType: 'worker', tool: 'Bash' });
 });
 
-it('accepts legacy hooks and rejects invalid optional identities at the HTTP boundary', async () => {
+it('accepts hook bodies in the Codex key names and rejects invalid optional identities at the HTTP boundary', async () => {
   registration = await prepareShellTracking('validation-test', '/workspace', false);
   const send = (fields: Record<string, unknown>) => fetch(registration!.env.NIMBALYST_SHELL_HOOK_URL, {
     method: 'POST', body: JSON.stringify({ hook_event_name: 'PreToolUse', tool_use_id: 'legacy', tool_name: 'Bash', ...fields }),
