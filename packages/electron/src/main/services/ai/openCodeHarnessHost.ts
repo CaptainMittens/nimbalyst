@@ -413,6 +413,9 @@ export class OpenCodeHarnessHostImpl implements OpenCodeHarnessHost {
   }
 }
 
+/** The host that `configureOpenCodeHarnessHost` made. `null` until that call runs. */
+let configuredHost: OpenCodeHarnessHostImpl | null = null;
+
 /**
  * Gives the OpenCode provider the harness host and starts its endpoint. A failed start is
  * logged; the provider then starts the server without the plugin, and a session that has a
@@ -424,8 +427,26 @@ export class OpenCodeHarnessHostImpl implements OpenCodeHarnessHost {
  */
 export function configureOpenCodeHarnessHost(): void {
   const host = new OpenCodeHarnessHostImpl();
+  configuredHost = host;
   OpenCodeProvider.setHarnessHost(host);
   host.start().catch((error) => {
     logger.main.warn('[OpenCodeHarness] The endpoint could not start:', error);
   });
+}
+
+/**
+ * Gives the host that `configureOpenCodeHarnessHost` made. Only the test-only IPC handlers in
+ * `SessionHandlers.ts` call it.
+ *
+ * Returns:
+ *     OpenCodeHarnessHostImpl
+ *         The one app-wide host.
+ *
+ * Throws:
+ *     Error
+ *         When `configureOpenCodeHarnessHost` has not run yet.
+ */
+export function getOpenCodeHarnessHost(): OpenCodeHarnessHostImpl {
+  if (configuredHost === null) throw new Error('The OpenCode harness host is not configured yet');
+  return configuredHost;
 }
