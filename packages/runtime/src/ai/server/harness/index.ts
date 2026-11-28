@@ -4,3 +4,4 @@
  */
 export { snapshotLayer, childStack, forkStack, stackHash } from './harnessStack';
 export type { HarnessLayer, HarnessStack } from './harnessStack';
+export { assertHarnessSupported, HarnessUnsupportedError } from './harnessProviderSupport';
