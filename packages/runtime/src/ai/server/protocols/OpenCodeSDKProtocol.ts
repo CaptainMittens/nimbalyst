@@ -34,6 +34,13 @@ import {
   normalizeOpenCodePermissionRequest,
   type OpenCodePermissionHost,
 } from './openCodePermissions';
+import type { OpenCodeHarnessHost } from '../harness/openCodeHarnessHostTypes';
+
+/**
+ * The two harness host calls that the protocol makes. The provider hands them over in its
+ * constructor and forwards each one to the host that Electron set.
+ */
+export type OpenCodeProtocolHarnessHost = Pick<OpenCodeHarnessHost, 'registerRootSession' | 'assertPluginLoaded'>;
 
 /**
  * Minimal interface for the OpenCode SDK client.
@@ -197,6 +204,18 @@ export class OpenCodeServerManager {
   /** Identity of the currently running server process, for cache keys. */
   get serverGeneration(): number {
     return this.generation;
+  }
+
+  /**
+   * The process id of the running `opencode serve` child.
+   *
+   * Returns:
+   *     number | undefined
+   *         The id, or undefined when no server process runs. The harness plugin posts its own
+   *         process id, and the host compares the two to know the plugin runs in this server.
+   */
+  get serverPid(): number | undefined {
+    return this.serverProcess?.pid;
   }
 
   get isRunning(): boolean {
@@ -595,6 +614,7 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
    */
   private slashCommandCache: { key: string; commands: Promise<string[]> } | null = null;
   private permissionHost: OpenCodePermissionHost | null;
+  private harnessHost: OpenCodeProtocolHarnessHost | null = null;
 
   /**
    * @param loadSdkModule - Optional SDK loader for testing
@@ -617,6 +637,51 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
   }
 
   /**
+   * Sets the host that registers root sessions and checks the harness plugin.
+   *
+   * Args:
+   *     harnessHost::OpenCodeProtocolHarnessHost
+   *         The two host calls. The provider forwards both to the Electron host.
+   */
+  setHarnessHost(harnessHost: OpenCodeProtocolHarnessHost): void {
+    this.harnessHost = harnessHost;
+  }
+
+  /**
+   * Tells the harness host that an OpenCode session belongs to a Nimbalyst session. It does
+   * nothing when the caller gave no Nimbalyst session id (for example a compaction).
+   *
+   * Args:
+   *     options::SessionOptions
+   *         The session options. `raw.nimbalystSessionId` holds the Nimbalyst session id.
+   *     openCodeSessionId::string
+   *         The id of the root OpenCode session.
+   */
+  private registerHarnessRoot(options: SessionOptions, openCodeSessionId: string): void {
+    const nimbalystSessionId = options.raw?.nimbalystSessionId;
+    if (typeof nimbalystSessionId !== 'string' || !nimbalystSessionId) return;
+    this.harnessHost?.registerRootSession(nimbalystSessionId, openCodeSessionId);
+  }
+
+  /**
+   * Refuses the turn when the session has a harness and the running server did not load the
+   * harness plugin. It does nothing when the caller gave no Nimbalyst session id.
+   *
+   * Args:
+   *     options::SessionOptions | undefined
+   *         The session options. `raw.nimbalystSessionId` holds the Nimbalyst session id.
+   *
+   * Throws:
+   *     Error
+   *         The refusal from the host.
+   */
+  private async assertHarnessPluginLoaded(options: SessionOptions | undefined): Promise<void> {
+    const nimbalystSessionId = options?.raw?.nimbalystSessionId;
+    if (typeof nimbalystSessionId !== 'string' || !nimbalystSessionId) return;
+    await this.harnessHost?.assertPluginLoaded(nimbalystSessionId, OpenCodeServerManager.getInstance().serverPid);
+  }
+
+  /**
    * Create a new session
    */
   async createSession(options: SessionOptions): Promise<ProtocolSession> {
@@ -634,6 +699,7 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
 
       const sessionId = result.data?.id ?? (result as any).id;
       console.log('[OPENCODE-PROTOCOL] Session created:', sessionId);
+      this.registerHarnessRoot(options, sessionId);
       this.retainServerReference(sessionId);
       acquisitionOutstanding = false;
 
@@ -663,6 +729,7 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
       await this.registerMcpServers(client, options);
 
       console.log('[OPENCODE-PROTOCOL] Resuming session:', sessionId);
+      this.registerHarnessRoot(options, sessionId);
       this.retainServerReference(sessionId);
       acquisitionOutstanding = false;
 
@@ -854,6 +921,10 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
 
     const client = await this.getClient(baseUrl);
     const sessionId = session.id;
+
+    // A session with a harness must not run on a server that lacks the harness plugin. The
+    // check runs before the event subscription opens, so a refusal leaves nothing open.
+    await this.assertHarnessPluginLoaded(session.raw?.options as SessionOptions | undefined);
 
     // Subscribe to SSE events
     const subscription = await client.event.subscribe({
