@@ -12,6 +12,7 @@ import {
 } from '@nimbalyst/runtime/ai/server/types';
 import type { UpdateSessionMetadataPayload } from '@nimbalyst/runtime/ai/adapters/sessionStore';
 import { stampHarnessMetadata } from '@nimbalyst/runtime/ai/server/harness';
+import { AgentToolHooks } from '@nimbalyst/runtime/ai/server/permissions/AgentToolHooks';
 import { getWorkspaceHarnessDefaultPath } from '../utils/store';
 import path from "path";
 import { BrowserWindow } from 'electron';
@@ -928,6 +929,55 @@ export async function registerSessionHandlers() {
             console.error('[SessionHandlers] test:insert-session error:', error);
             return { success: false, error: String(error) };
         }
+    });
+
+    /**
+     * Test-only: ask the Claude Code PreToolUse hook what it says about one tool call.
+     * The end-to-end harness check uses this to prove that the real app denies a call
+     * without a real Claude Code turn. The handler builds the same hook that Claude Code
+     * runs before each tool call, and returns the hook's answer unchanged.
+     *
+     * Args:
+     *     payload.workspacePath::string
+     *         The workspace folder of the session. Required.
+     *     payload.sessionId::string
+     *         The id of an existing session. Its harness stack decides the answer. Required.
+     *     payload.toolName::string
+     *         The Claude Code tool name, for example `Bash`. Required.
+     *     payload.toolInput::unknown
+     *         The input of the tool call, for example `{ command: 'rm -rf build' }`.
+     *
+     * Returns:
+     *     The hook's answer: `{ hookSpecificOutput: { permissionDecision, permissionDecisionReason } }`
+     *     when the harness denies or asks, else an answer with no decision.
+     *
+     * Throws:
+     *     Error
+     *         When `workspacePath`, `sessionId` or `toolName` is missing.
+     */
+    if (isTestEnv) safeHandle('test:harness-pretooluse', async (_event, payload: {
+        workspacePath: string;
+        sessionId: string;
+        toolName: string;
+        toolInput: unknown;
+    }) => {
+        const { workspacePath, sessionId, toolName, toolInput } = payload ?? {};
+        if (!workspacePath || !sessionId || !toolName) {
+            throw new Error('test:harness-pretooluse needs workspacePath, sessionId and toolName');
+        }
+        // The hook needs a few callbacks. This test needs none of them to do anything.
+        const hooks = new AgentToolHooks({
+            workspacePath,
+            sessionId,
+            emit: () => undefined,
+            logAgentMessage: async () => undefined,
+            logSecurity: () => undefined,
+        });
+        return await hooks.createPreToolUseHook()(
+            { tool_name: toolName, tool_input: toolInput, cwd: workspacePath },
+            undefined,
+            { signal: new AbortController().signal },
+        );
     });
 
     /**

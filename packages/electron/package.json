@@ -289,6 +289,14 @@
         "to": "node_modules/libheif-js"
       },
       {
+        "from": "../../node_modules/web-tree-sitter/web-tree-sitter.wasm",
+        "to": "web-tree-sitter.wasm"
+      },
+      {
+        "from": "../../node_modules/tree-sitter-bash/tree-sitter-bash.wasm",
+        "to": "tree-sitter-bash.wasm"
+      },
+      {
         "from": "out/worker.bundle.js",
         "to": "worker.bundle.js"
       },
