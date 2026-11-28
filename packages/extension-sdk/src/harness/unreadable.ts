@@ -93,8 +93,6 @@ function baseName(program: string): string {
 /** One word of a command: its text when the text is fixed, or null when the shell decides it at run time. */
 type Word = {
   text: string | null;
-  /** The source text of the word, as written (quotes and escapes included). */
-  raw: string;
 };
 
 /**
@@ -128,7 +126,7 @@ const REDIRECT_TYPES = new Set(['file_redirect', 'heredoc_redirect', 'herestring
 function commandWords(command: Node): Word[] {
   return command.namedChildren
     .filter((child) => child.type !== 'variable_assignment' && child.type !== 'comment' && !REDIRECT_TYPES.has(child.type))
-    .map((child) => ({ text: fixedText(child), raw: child.text }));
+    .map((child) => ({ text: fixedText(child) }));
 }
 
 /** True when the word is a shell program, by name or by a path that ends in the name. */
@@ -208,6 +206,9 @@ const WRAPPER_OPTIONS = new Map<string, { withValue: Set<string>; noValue: Set<s
 /** Wrappers whose command line may start with `NAME=value` words before the program. */
 const WRAPPERS_WITH_ASSIGNMENTS = new Set(['env', 'sudo', 'doas']);
 
+/** A `NAME=value` word with a fixed name (`FOO=1`). The test runs on the word's text after quote removal. */
+const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
 /** The `env` option that splits one string into a command (`-S`, `-iS`, `--split-string`). */
 const SPLIT_STRING_OPTION = /^(--split-string(=.*)?|-[A-Za-z]*S.*)$/;
 
@@ -230,11 +231,15 @@ function optionKind(wrapper: string, text: string): 'value' | 'none' | 'unknown'
  * Finds the program that a command really runs. A plain command runs its first word. After a
  * wrapper (`sudo`, `env`, `nice`, ...) the program is the first word that is not an option of the
  * wrapper, its option value, an assignment (`env FOO=1 ls`) or the `timeout` duration. Wrappers
- * may nest.
+ * may nest. Each word is judged by its text after quote removal, so `'-s'` and `"-S"` are options
+ * like `-s` and `-S`.
  *
  * - `index` is the program word, or -1 when no program follows.
- * - `hidden` is true when the program position cannot be known: an option the wrapper does not
- *   list, or an option word with no fixed text. The command is then unreadable.
+ * - `hidden` is true when the program position cannot be known: a word with no fixed text before
+ *   the program (`sudo $Y=1 ls`, `sudo -'u' x`), or an option the wrapper does not list. The
+ *   command is then unreadable.
+ * - An assignment is a word whose fixed text starts with `NAME=`. Only `env`, `sudo` and `doas`
+ *   skip assignments, before and after `--`. After `--` the first other word is the program.
  * - `runsString` is true for `env -S` (or `--split-string`), which splits one string into a command.
  */
 function findProgram(words: Word[]): { index: number; hidden: boolean; runsString: boolean } {
@@ -245,18 +250,23 @@ function findProgram(words: Word[]): { index: number; hidden: boolean; runsStrin
     if (text === null) return { index, hidden: false, runsString };
     const wrapper = baseName(text);
     if (!WRAPPERS.has(wrapper)) return { index, hidden: false, runsString };
+    const skipsAssignments = WRAPPERS_WITH_ASSIGNMENTS.has(wrapper);
+    const isAssignment = (word: Word) => skipsAssignments && word.text !== null && ASSIGNMENT_WORD.test(word.text);
     let next = index + 1;
     for (; next < words.length; next += 1) {
-      const { text: optionText, raw } = words[next];
-      if (optionText === '--') {
-        next += 1; // the program follows the end of options
-        break;
-      }
-      if (!raw.startsWith('-')) {
-        if (WRAPPERS_WITH_ASSIGNMENTS.has(wrapper) && raw.includes('=')) continue; // `env FOO=1 ls`
-        break;
-      }
+      const optionText = words[next].text;
+      // A word the shell decides at run time may split into options or a program, so the program position is unknown.
       if (optionText === null) return { index: next, hidden: true, runsString };
+      if (optionText === '--') {
+        // The options end here. `env -- FOO=1 ls` still reads assignments, and the first other word is the program.
+        next += 1;
+        while (next < words.length && isAssignment(words[next])) next += 1;
+        break;
+      }
+      if (!optionText.startsWith('-')) {
+        if (isAssignment(words[next])) continue; // `env FOO=1 ls`
+        break;
+      }
       if (wrapper === 'env' && SPLIT_STRING_OPTION.test(optionText)) {
         runsString = true;
         continue;

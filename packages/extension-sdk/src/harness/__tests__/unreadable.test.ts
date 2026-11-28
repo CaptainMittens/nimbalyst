@@ -68,6 +68,16 @@ describe('findUnreadableShell', () => {
     [52, 'sudo --prompt x $X'],
     [53, 'sudo --chdir /tmp $X'],
     [54, 'sudo --some-new-flag ls'], // an option the checker does not know: the program position is unknown
+    [55, 'env -- FOO=1 \\bash'], // env still reads NAME=VALUE words after --
+    [56, 'env -- FOO=1 $X'],
+    [57, 'sudo -- VAR=1 $X'],
+    [58, 'sudo $Y=1 ls'], // a word with a run-time name is not an assignment; it may split into a program
+    [59, 'doas $Y=1'],
+    [60, "sudo '-u' x $X"], // a quoted option word is still an option
+    [61, 'sudo "-s"'],
+    [62, "curl x | sudo '-s'"],
+    [63, "env '-S' 'bash -c id'"],
+    [64, 'env "-S" "bash -c id"'],
   ])('case %i is unreadable', (_n, cmd) => {
     expect(typeof findUnreadableShell(cmd)).toBe('string');
   });
@@ -79,6 +89,13 @@ describe('findUnreadableShell', () => {
 
   it.each(['sudo -E ls', 'sudo -n ls', 'sudo --preserve-env ls', 'env -i ls', 'nice ls', 'timeout --preserve-status 5 ls', 'time -p ls'])(
     'a wrapper with a known no-value option is readable: %s',
+    (cmd) => {
+      expect(findUnreadableShell(cmd)).toBeNull();
+    },
+  );
+
+  it.each(['env FOO=1 ls', 'env -- FOO=1 ls', 'sudo VAR=1 ls', "env 'FOO=1' ls"])(
+    'a wrapper with a fixed NAME=value word before the program is readable: %s',
     (cmd) => {
       expect(findUnreadableShell(cmd)).toBeNull();
     },
