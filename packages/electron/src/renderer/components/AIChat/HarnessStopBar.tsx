@@ -81,7 +81,7 @@ export function HarnessStopBar({ sessionId }: { sessionId: string }): React.JSX.
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <MaterialSymbol icon="gpp_maybe" size={16} className="text-nim-warning" />
           <span className="text-xs font-medium text-nim-warning truncate select-text">
-            Stopped by the harness: {status.stopped.reason}
+            Session stopped. Reason: {status.stopped.reason}
           </span>
         </div>
         <button

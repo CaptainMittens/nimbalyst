@@ -4,6 +4,7 @@ import { Provider } from 'jotai';
 import { store } from '@nimbalyst/runtime/store/store';
 import { render, screen, waitFor, cleanup, act, fireEvent } from '@testing-library/react';
 import { HarnessStopBar } from '../HarnessStopBar';
+import { sessionProcessingAtom } from '../../../store/atoms/sessions';
 import { initHarnessFileChangedListeners } from '../../../store/listeners/harnessFileChangedListener';
 
 type Status = { layerCount: number; provider: string; stopped: { reason: string; at: number } | null };
@@ -62,7 +63,7 @@ describe('HarnessStopBar', () => {
   it('a stopped session shows the reason and Resume calls ai:harness-resume', async () => {
     status({ layerCount: 1, stopped: { reason: 'rule no-rm', at: 1 } });
     mount();
-    await screen.findByText(/rule no-rm/);
+    await screen.findByText('Session stopped. Reason: rule no-rm');
     fireEvent.click(screen.getByRole('button', { name: /resume/i }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('ai:harness-resume', 's1'));
   });
@@ -70,7 +71,9 @@ describe('HarnessStopBar', () => {
   it('an empty stack renders nothing', async () => {
     status({ layerCount: 0, stopped: null });
     const { container } = mount();
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith('ai:harness-status', 's1'));
+    // Let the status reply arrive and the bar re-render before checking it is empty.
+    await act(async () => {});
+    expect(invoke).toHaveBeenCalledWith('ai:harness-status', 's1');
     expect(container.firstChild).toBeNull();
   });
 
@@ -81,5 +84,15 @@ describe('HarnessStopBar', () => {
     invoke.mockClear();
     act(() => handlers.get('ai:harness-file-changed')!({ text: 'x' }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('ai:harness-status', 's1'));
+  });
+
+  it('loads ai:harness-status again when the session starts or ends a turn', async () => {
+    status({ layerCount: 1, stopped: null });
+    mount();
+    await screen.findByRole('button', { name: /stop/i });
+    invoke.mockClear();
+    act(() => store.set(sessionProcessingAtom('s1'), true));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('ai:harness-status', 's1'));
+    act(() => store.set(sessionProcessingAtom('s1'), false));
   });
 });
