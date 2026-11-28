@@ -7,3 +7,4 @@ export type { HarnessLayer, HarnessStack } from './harnessStack';
 export { assertHarnessSupported, HarnessUnsupportedError } from './harnessProviderSupport';
 export { writeTargets, isProtectedTarget, bashTouchesProtected, mcpTouchesProtected } from './protectedTargets';
 export { normalizeToolCall } from './normalizeToolCall';
+export { stampHarnessMetadata, resumeHarnessMetadata, type StampContext } from './stampHarness';
