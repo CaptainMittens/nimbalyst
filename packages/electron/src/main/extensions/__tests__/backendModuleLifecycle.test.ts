@@ -29,6 +29,7 @@ vi.mock('../../utils/logger', () => ({
 
 import {
   WorkspaceBackendLifecycle,
+  startBackendModule,
   startExtensionBackendModules,
   stopExtensionBackendModules,
   startWorkspaceBackendModules,
@@ -111,6 +112,41 @@ describe('backendModuleLifecycle', () => {
     const deps = makeDeps({ collectWorkspaces: vi.fn(() => []) });
     await startExtensionBackendModules(EXT, deps);
     expect(deps.startModule).not.toHaveBeenCalled();
+  });
+
+  it('startBackendModule starts only the named module in the given workspaces', async () => {
+    const twoModules = resolved({
+      modules: [
+        { id: MOD, entry: 'dist/backend.js', runtime: 'utility-process' } as any,
+        { id: 'other-engine', entry: 'dist/other.js', runtime: 'utility-process' } as any,
+      ],
+      // The user asked for this module by name, so a lazy agent-provider module still starts.
+      agentProviderModuleIds: [MOD],
+    });
+    const deps = makeDeps({ resolveBackendModules: vi.fn(async () => twoModules) });
+
+    await startBackendModule(EXT, MOD, ['/ws/a'], deps);
+
+    expect(deps.startModule).toHaveBeenCalledTimes(1);
+    expect((deps.startModule as any).mock.calls[0][0]).toMatchObject({
+      extensionId: EXT,
+      module: { id: MOD },
+      workspacePath: '/ws/a',
+    });
+  });
+
+  it('startBackendModule does nothing when the extension is disabled', async () => {
+    const deps = makeDeps({ isExtensionEnabled: vi.fn(() => false) });
+    await startBackendModule(EXT, MOD, ['/ws/a'], deps);
+    expect(deps.resolveBackendModules).not.toHaveBeenCalled();
+    expect(deps.startModule).not.toHaveBeenCalled();
+  });
+
+  it('startBackendModule uses the open workspaces when none are given', async () => {
+    const deps = makeDeps();
+    await startBackendModule(EXT, MOD, undefined, deps);
+    const paths = (deps.startModule as any).mock.calls.map((c: any[]) => c[0].workspacePath).sort();
+    expect(paths).toEqual(['/ws/a', '/ws/b']);
   });
 
   it('stopExtensionBackendModules stops every tracked instance and clears that module\'s tools', async () => {

@@ -14,7 +14,8 @@ import { checkPastCalls } from '../dryRun/check';
 import { MESSAGES_SQL, SESSIONS_SQL } from '../dryRun/sql';
 import { summaryLine } from '../dryRun/summary';
 import { parseHarness } from '../schema';
-import { findHarnessFiles, listHarnessFiles, readHarnessFile } from '../panel/harnessFiles';
+import { findHarnessFiles, harnessFilePath, listHarnessFiles, readHarnessFile } from '../panel/harnessFiles';
+import type { HarnessFileRef } from '../panel/harnessFiles';
 import { DryRunPanel } from '../panel/DryRunPanel';
 
 /**
@@ -43,6 +44,9 @@ rules:
       tool: Bash
       command: 'git push.*--force'
 `;
+
+/** The shell command that lists the `.harness` files in the workspace root folder. */
+const WORKSPACE_FIND = "find . -maxdepth 1 -type f -name '*.harness'";
 
 /** The text shown when the picker finds no file. */
 const EMPTY_PICKER =
@@ -88,6 +92,10 @@ interface FakeHostOptions {
   projectLs?: string;
   /** The `ls` output of the user folder. Default: nothing. */
   userLs?: string;
+  /** The `find` output of the workspace root folder, such as `./team.harness`. Default: the `find` command fails with exit 127. */
+  workspaceLs?: string;
+  /** The exit code of the `find` command for the workspace root. Default: 0 when `workspaceLs` is set. */
+  workspaceExit?: number;
   /** The exit code of both `ls` commands. Default: 0. */
   lsExit?: number;
   /** The text `cat` prints. Default: the force-push harness. */
@@ -118,6 +126,7 @@ function fakeHost(options: FakeHostOptions = {}) {
     if (cmd.startsWith('ls -1 -- ')) return execResult(options.userLs ?? '', options.lsExit);
     if (cmd.startsWith('ls -1 ')) return execResult(options.projectLs ?? 'team.harness\n', options.lsExit);
     if (cmd.startsWith('cat -- ')) return options.cat ? options.cat(cmd) : execResult(options.fileText ?? HARNESS_TEXT);
+    if (cmd === WORKSPACE_FIND && options.workspaceLs !== undefined) return execResult(options.workspaceLs, options.workspaceExit);
     return execResult('', 127);
   });
   const query = vi.fn(async (sql: string, params?: unknown[]) => (options.query ? options.query(sql, params) : []));
@@ -263,6 +272,50 @@ describe('listHarnessFiles', () => {
       { folder: 'user', dir: '/g/harnesses', name: 'team.harness' },
     ]);
   });
+
+  /** The workspace root files sit after the project files and before the user files. */
+  it('root files are listed after the project files and before the user files', async () => {
+    const { host, exec } = fakeHost({ projectLs: 'p.harness\n', workspaceLs: './w.harness\n./x.harness\n', userLs: 'u.harness\n' });
+    expect(await listHarnessFiles(host)).toEqual([
+      { folder: 'project', dir: '.nimbalyst/harnesses', name: 'p.harness' },
+      { folder: 'workspace', dir: '.', name: 'w.harness' },
+      { folder: 'workspace', dir: '.', name: 'x.harness' },
+      { folder: 'user', dir: '/g/harnesses', name: 'u.harness' },
+    ]);
+    expect(exec.mock.calls.map(([cmd]) => cmd)).toContain(WORKSPACE_FIND);
+  });
+
+  /** A name from `find` that is not plain `.harness` text is dropped, like in the other folders. */
+  it('a bad name from find is dropped', async () => {
+    const { host } = fakeHost({ projectLs: '', workspaceLs: './ok.harness\n./b;rm.harness\n./notes.md\nbare.harness.txt\n' });
+    expect(await listHarnessFiles(host)).toEqual([{ folder: 'workspace', dir: '.', name: 'ok.harness' }]);
+  });
+
+  /** A `find` that ends with a non-zero exit code gives no root entries. */
+  it('a failed find gives no root entries', async () => {
+    const { host } = fakeHost({ projectLs: 'p.harness\n', workspaceLs: './w.harness\n', workspaceExit: 1 });
+    expect(await listHarnessFiles(host)).toEqual([{ folder: 'project', dir: '.nimbalyst/harnesses', name: 'p.harness' }]);
+  });
+
+  /** A name that sits in the root and in the project folder gives two entries. */
+  it('the same name in the root and the project folder gives two entries', async () => {
+    const { host } = fakeHost({ projectLs: 'team.harness\n', workspaceLs: './team.harness\n' });
+    const files = await listHarnessFiles(host);
+    expect(files.map((file) => file.folder)).toEqual(['project', 'workspace']);
+  });
+});
+
+/** Checks the absolute path of a harness file. */
+describe('harnessFilePath', () => {
+  /** A relative folder joins with the workspace; an absolute folder stands alone. */
+  it('gives the absolute path for the three folder kinds', () => {
+    const project: HarnessFileRef = { folder: 'project', dir: '.nimbalyst/harnesses', name: 'a.harness' };
+    const workspace: HarnessFileRef = { folder: 'workspace', dir: '.', name: 'b.harness' };
+    const user: HarnessFileRef = { folder: 'user', dir: '/g/harnesses', name: 'c.harness' };
+    expect(harnessFilePath('/ws', project)).toBe('/ws/.nimbalyst/harnesses/a.harness');
+    expect(harnessFilePath('/ws', workspace)).toBe('/ws/b.harness');
+    expect(harnessFilePath('/ws', user)).toBe('/g/harnesses/c.harness');
+  });
 });
 
 /** Checks that a harness file is read with a safe shell command. */
@@ -276,6 +329,14 @@ describe('readHarnessFile', () => {
 
     const failing = { exec: vi.fn(async () => execResult('', 1)) };
     await expect(readHarnessFile(failing, ref)).rejects.toThrow();
+  });
+
+  /** A root file has the folder `.`; `cat` runs in the workspace folder, so the path is the bare name. */
+  it('readHarnessFile reads a workspace root file by its bare name', async () => {
+    const { host, exec } = fakeHost({ fileText: 'phases: [a]\n' });
+    const ref = { folder: 'workspace' as const, dir: '.', name: 'team.harness' };
+    expect(await readHarnessFile(host, ref)).toBe('phases: [a]\n');
+    expect(exec).toHaveBeenCalledWith("cat -- 'team.harness'");
   });
 });
 
@@ -629,6 +690,59 @@ rules:
     expect(alert.textContent).toContain('bad.harness');
     fireEvent.change(screen.getByLabelText('Harness file'), { target: { value: '1' } });
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  /** The panel opens on the file that `presetFile` names, and Run reads that file. */
+  it('presetFile selects its entry and Run reads that file', async () => {
+    const { host, exec } = fakeHost({ projectLs: 'a.harness\nb.harness\n' });
+    const presetFile: HarnessFileRef = { folder: 'project', dir: '.nimbalyst/harnesses', name: 'b.harness' };
+    render(<DryRunPanel host={host} presetFile={presetFile} />);
+    const picker = (await screen.findByLabelText('Harness file')) as HTMLSelectElement;
+    expect(picker.value).toBe('1');
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    await waitFor(() => expect(exec).toHaveBeenCalledWith("cat -- '.nimbalyst/harnesses/b.harness'"));
+    expect(exec).not.toHaveBeenCalledWith("cat -- '.nimbalyst/harnesses/a.harness'");
+  });
+
+  /** A preset that is not in the list falls back to the first entry. */
+  it('a presetFile that is not in the list selects the first entry', async () => {
+    const { host } = fakeHost({ projectLs: 'a.harness\nb.harness\n' });
+    const presetFile: HarnessFileRef = { folder: 'workspace', dir: '.', name: 'gone.harness' };
+    render(<DryRunPanel host={host} presetFile={presetFile} />);
+    expect(((await screen.findByLabelText('Harness file')) as HTMLSelectElement).value).toBe('0');
+  });
+
+  /** A new presetFile moves the picker and drops the old result. */
+  it('a new presetFile moves the picker and clears the result', async () => {
+    const { host } = fakeHost({ projectLs: 'a.harness\nb.harness\nc.harness\n', query: oneSessionRows });
+    const dir = '.nimbalyst/harnesses';
+    const { container, rerender } = render(<DryRunPanel host={host} presetFile={{ folder: 'project', dir, name: 'b.harness' }} />);
+    const picker = (await screen.findByLabelText('Harness file')) as HTMLSelectElement;
+    expect(picker.value).toBe('1');
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    await waitFor(() => expect(summaryText(container)).toBe('Checked 1 session — 1 rule hit, 1 at wall deny'));
+
+    rerender(<DryRunPanel host={host} presetFile={{ folder: 'project', dir, name: 'c.harness' }} />);
+    await waitFor(() => expect(picker.value).toBe('2'));
+    await waitFor(() => expect(summaryText(container)).toBeUndefined());
+    expect(container.querySelectorAll('tr.dry-run-row')).toHaveLength(0);
+  });
+
+  /** A pick in the select box wins until `presetFile` names another file. */
+  it('a user pick wins until presetFile changes again', async () => {
+    const { host } = fakeHost({ projectLs: 'a.harness\nb.harness\nc.harness\n' });
+    const dir = '.nimbalyst/harnesses';
+    const { rerender } = render(<DryRunPanel host={host} presetFile={{ folder: 'project', dir, name: 'b.harness' }} />);
+    const picker = (await screen.findByLabelText('Harness file')) as HTMLSelectElement;
+    fireEvent.change(picker, { target: { value: '0' } });
+    expect(picker.value).toBe('0');
+
+    // The same file in a new object is not a change.
+    rerender(<DryRunPanel host={host} presetFile={{ folder: 'project', dir, name: 'b.harness' }} />);
+    expect(picker.value).toBe('0');
+
+    rerender(<DryRunPanel host={host} presetFile={{ folder: 'project', dir, name: 'c.harness' }} />);
+    await waitFor(() => expect(picker.value).toBe('2'));
   });
 
   /** A skipped user folder shows its reason, and the Windows note stays away. */

@@ -119,6 +119,26 @@ async function loadHarness(host: Pick<PanelHost, 'exec'>, ref: HarnessFileRef): 
 }
 
 /**
+ * Finds the place of one file in the file list, so the picker can select it.
+ *
+ * Args:
+ *     files::HarnessFileRef[]
+ *         The list that the picker shows.
+ *     preset::HarnessFileRef | undefined
+ *         The file the caller wants selected. Two files are the same when the folder
+ *         kind, the folder path and the name are all equal.
+ *
+ * Returns:
+ *     number
+ *         The index of the file, or 0 when there is no preset or it is not in the list.
+ */
+function presetIndex(files: HarnessFileRef[], preset: HarnessFileRef | undefined): number {
+  if (!preset) return 0;
+  const found = files.findIndex((f) => f.folder === preset.folder && f.dir === preset.dir && f.name === preset.name);
+  return found === -1 ? 0 : found;
+}
+
+/**
  * Counts the sessions that the run left out because they are not Claude Code sessions.
  *
  * Args:
@@ -174,11 +194,15 @@ function notesOf(result: DryRunResult): string[] {
  * The dry run panel.
  *
  * Args:
- *     props::{ host: PanelHost }
+ *     props::{ host: PanelHost; presetFile?: HarnessFileRef }
  *         `host` is the panel host from Nimbalyst. It gives the workspace path, the
  *         shell (`exec`), the database (`data.query`), the global folder (`files`)
  *         and, when the extension has the permission, the session transcript
- *         component (`components`).
+ *         component (`components`). `presetFile` is the file the picker should
+ *         select. When the file is not in the list, the picker selects the first
+ *         entry. When `presetFile` changes to a different file, the picker follows
+ *         it and the old result goes away. A file the user picks in the select box
+ *         wins until `presetFile` changes again.
  *
  * Returns:
  *     JSX.Element
@@ -186,8 +210,8 @@ function notesOf(result: DryRunResult): string[] {
  *         the rows. A click on a row opens the transcript of that session in a side
  *         pane, or shows the session id when the host has no transcript component.
  */
-export function DryRunPanel(props: { host: PanelHost }): JSX.Element {
-  const { host } = props;
+export function DryRunPanel(props: { host: PanelHost; presetFile?: HarnessFileRef }): JSX.Element {
+  const { host, presetFile } = props;
   const [files, setFiles] = useState<HarnessFileRef[] | null>(null);
   const [skippedFolder, setSkippedFolder] = useState<string | null>(null);
   const [picked, setPicked] = useState(0);
@@ -201,6 +225,13 @@ export function DryRunPanel(props: { host: PanelHost }): JSX.Element {
   // The number of the newest run. A pick of a file or a role starts a new number, so the
   // answer of an older run that is still in flight is dropped.
   const runId = useRef(0);
+  // The newest `presetFile`, so the file list load (which runs once) reads the current one.
+  const presetRef = useRef(presetFile);
+  presetRef.current = presetFile;
+  // The file name of the preset that the picker already follows. A new object with the
+  // same folder, path and name is not a change.
+  const presetKey = presetFile ? `${presetFile.folder}\n${presetFile.dir}\n${presetFile.name}` : null;
+  const appliedPresetKey = useRef(presetKey);
 
   /**
    * Drops the result on screen and any run still in flight. The file picker and the
@@ -223,6 +254,7 @@ export function DryRunPanel(props: { host: PanelHost }): JSX.Element {
       .then((found) => {
         if (!live) return;
         setFiles(found.files);
+        setPicked(presetIndex(found.files, presetRef.current));
         setSkippedFolder(found.skipped);
       })
       .catch((e: unknown) => {
@@ -234,6 +266,18 @@ export function DryRunPanel(props: { host: PanelHost }): JSX.Element {
       live = false;
     };
   }, [host]);
+
+  // Follow a new `presetFile`: select its entry and drop the old result, like the file
+  // picker does. The effect runs only when the preset changes, so a pick of the user
+  // stays until then. A preset that arrives before the list loads is read by the load.
+  useEffect(() => {
+    if (presetKey === appliedPresetKey.current) return;
+    appliedPresetKey.current = presetKey;
+    if (presetKey === null || files === null) return;
+    setPicked(presetIndex(files, presetFile));
+    discardResult();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presetKey]);
 
   const chosen = files?.[picked];
 

@@ -2033,6 +2033,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         scope: 'workspace' | 'global';
         workspacePath: string;
       }) => ipcRenderer.invoke('ext-permissions:revoke-module', args),
+      enableModule: (args: {
+        extensionId: string;
+        moduleId: string;
+        scope: 'workspace' | 'global';
+        workspacePath?: string;
+      }) => ipcRenderer.invoke('ext-permissions:enable-module', args),
       handleUninstall: (args: { extensionId: string; workspacePath?: string }) =>
         ipcRenderer.invoke('ext-permissions:handle-uninstall', args),
       listHostState: () => ipcRenderer.invoke('ext-permissions:list-host-state'),

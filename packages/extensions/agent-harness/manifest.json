@@ -25,11 +25,11 @@
     ],
     "panels": [
       {
-        "id": "dry-run",
-        "title": "Harness dry run",
+        "id": "harness",
+        "title": "Agent Harness",
         "icon": "shield",
         "placement": "fullscreen",
-        "tooltip": "Check past sessions against a harness. Shows the past calls each rule matches. Not enforced yet."
+        "tooltip": "Write and edit harnesses on a canvas, start from a template, and check past sessions against a harness. Not enforced yet."
       }
     ],
     "aiTools": [

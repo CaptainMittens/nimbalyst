@@ -1039,6 +1039,12 @@ interface ElectronAPI {
         scope: 'workspace' | 'global';
         workspacePath: string;
       }) => Promise<{ success: boolean; removedRows: number }>;
+      enableModule: (args: {
+        extensionId: string;
+        moduleId: string;
+        scope: 'workspace' | 'global';
+        workspacePath?: string;
+      }) => Promise<{ success: boolean }>;
       handleUninstall: (args: { extensionId: string; workspacePath?: string }) => Promise<{ success: boolean }>;
       listHostState: () => Promise<Array<ModuleHandleRow>>;
       usageSummary: () => Promise<Array<UsageSummaryRow>>;

@@ -472,7 +472,17 @@ export class PrivilegedExtensionHost extends EventEmitter {
         raisedAt: Date.now(),
       };
 
-      const resolution = await raisePermissionPrompt(request);
+      const resolution = await raisePermissionPrompt(request, {
+        isAlreadyGranted: async () =>
+          (
+            await canModuleStart({
+              extensionId: args.extensionId,
+              moduleId: args.module.id,
+              declaredPermissions: declared,
+              workspacePath: args.workspacePath,
+            })
+          ).ok,
+      });
 
       if (resolution.decision === 'not-now') {
         this.setState(managed, {
