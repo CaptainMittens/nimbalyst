@@ -116,7 +116,9 @@ describe('predicate registry on the team schema lane (NIM-6653)', () => {
   afterEach(() => {
     for (const peer of peers.splice(0)) peer.engine.destroy();
     for (const fn of unregister.splice(0)) fn();
-    fs.rmSync(tmp, { recursive: true, force: true });
+    // A destroyed engine can still finish a write into tmp, and the delete then
+    // fails with ENOTEMPTY on a loaded machine. maxRetries makes Node try again.
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   async function connectPeer(name: string, server: ReturnType<typeof createFakeServer>): Promise<Peer> {
