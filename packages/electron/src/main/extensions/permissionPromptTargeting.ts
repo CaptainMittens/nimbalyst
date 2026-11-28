@@ -50,11 +50,13 @@ export function windowBindsWorkspace(
 }
 
 /**
- * Choose which window ids a prompt for `workspacePath` should be delivered to.
+ * Choose which window ids a prompt for one or more waiting workspaces should be
+ * delivered to. Several workspaces can wait on one shared prompt, so the
+ * argument may be a single path or a list of paths.
  *
  * Preference order:
- *   1. Every window that binds the workspace (primary/active/additional).
- *   2. If none bind it, the focused window (so a native-code consent is never
+ *   1. Every window that binds ANY of the workspaces (primary/active/additional).
+ *   2. If none bind them, the focused window (so a native-code consent is never
  *      silently dropped — the modal names the workspace, so it is still
  *      actionable).
  *   3. If nothing is focused either, all windows.
@@ -63,9 +65,12 @@ export function windowBindsWorkspace(
  */
 export function selectPromptTargetWindowIds(
   windows: WindowForTargeting[],
-  workspacePath: string
+  workspacePaths: string | readonly string[]
 ): number[] {
-  const binding = windows.filter((w) => windowBindsWorkspace(w.state, workspacePath));
+  const paths = typeof workspacePaths === 'string' ? [workspacePaths] : workspacePaths;
+  const binding = windows.filter((w) =>
+    paths.some((path) => windowBindsWorkspace(w.state, path))
+  );
   if (binding.length > 0) return binding.map((w) => w.id);
 
   const focused = windows.find((w) => w.focused);
@@ -75,14 +80,20 @@ export function selectPromptTargetWindowIds(
 }
 
 /**
- * A window may resolve a prompt iff the prompt was actually delivered to it.
- * Keyed on the delivered-to id set rather than a re-derived active match, so a
- * window that legitimately received the modal can always dismiss it.
+ * A window may show and answer a prompt if it got the modal, or it hosts a
+ * workspace whose module start waits on this prompt. The second case lets a
+ * window rescue a prompt that was only sent to another workspace's window and
+ * that nobody there answered.
  */
-export function canWindowResolvePrompt(
+export function windowMayHandlePrompt(
   targetWindowIds: number[],
-  senderWindowId: number | null
+  windowId: number | null,
+  state: WindowState | undefined,
+  workspacePaths: readonly string[]
 ): boolean {
-  if (senderWindowId === null) return false;
-  return targetWindowIds.includes(senderWindowId);
+  if (windowId === null) return false;
+  return (
+    targetWindowIds.includes(windowId) ||
+    workspacePaths.some((path) => windowBindsWorkspace(state, path))
+  );
 }

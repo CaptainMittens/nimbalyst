@@ -3,7 +3,7 @@ import type { WindowState } from '../../types';
 import {
   windowBindsWorkspace,
   selectPromptTargetWindowIds,
-  canWindowResolvePrompt,
+  windowMayHandlePrompt,
   type WindowForTargeting,
 } from '../permissionPromptTargeting';
 
@@ -91,16 +91,31 @@ describe('selectPromptTargetWindowIds', () => {
   });
 });
 
-describe('canWindowResolvePrompt', () => {
-  it('authorizes a window the prompt was delivered to', () => {
-    expect(canWindowResolvePrompt([1, 2], 2)).toBe(true);
-  });
-
-  it('rejects a window the prompt was not delivered to (cross-workspace guard)', () => {
-    expect(canWindowResolvePrompt([1, 2], 3)).toBe(false);
-  });
-
-  it('rejects a null sender window', () => {
-    expect(canWindowResolvePrompt([1, 2], null)).toBe(false);
+describe('selectPromptTargetWindowIds with several waiting workspaces', () => {
+  it('targets windows that bind any of the waiting workspaces', () => {
+    const windows = [
+      win(1, { workspacePath: WS }),
+      win(2, { workspacePath: OTHER }),
+      win(3, { workspacePath: '/Users/me/third' }),
+    ];
+    expect(selectPromptTargetWindowIds(windows, [WS, OTHER]).sort()).toEqual([1, 2]);
   });
 });
+
+describe('windowMayHandlePrompt', () => {
+  it('lets a window that got the modal handle it', () => {
+    expect(windowMayHandlePrompt([4], 4, state({ workspacePath: OTHER }), [WS])).toBe(true);
+  });
+
+  it('lets a window of a second workspace that waits on the shared prompt handle it', () => {
+    // 12 workspaces opened at once: the modal went to the WS window only, but
+    // OTHER's module start also waits on it. OTHER's window must be able to
+    // show and answer it, or a missed modal keeps both modules off.
+    expect(windowMayHandlePrompt([1], 2, state({ workspacePath: OTHER }), [WS, OTHER])).toBe(true);
+  });
+
+  it('refuses a window with no waiting workspace that never got the modal', () => {
+    expect(windowMayHandlePrompt([1], 3, state({ workspacePath: '/Users/me/third' }), [WS, OTHER])).toBe(false);
+  });
+});
+

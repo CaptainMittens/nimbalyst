@@ -234,6 +234,42 @@ export async function startExtensionBackendModules(
 }
 
 /**
+ * Start ONE named backend module of an extension, in the given workspaces (or in
+ * every open workspace when `workspaces` is undefined). Called when the user
+ * enables that module from Settings, so a module that was stuck waiting for
+ * consent comes up without an app restart.
+ *
+ * Only the named module starts, so other modules (and other extensions' denied
+ * modules) do not raise their consent prompts again. The agent-provider list is
+ * cleared on purpose: the user asked for this module by name, so a module that
+ * normally starts lazily starts now too. No-op if the extension is disabled or
+ * the module is not declared.
+ */
+export async function startBackendModule(
+  extensionId: string,
+  moduleId: string,
+  workspaces: string[] | undefined,
+  deps: BackendModuleLifecycleDeps
+): Promise<void> {
+  if (!deps.isExtensionEnabled(extensionId)) {
+    return;
+  }
+  const resolved = await deps.resolveBackendModules(extensionId);
+  if (!resolved) {
+    return;
+  }
+  const module = resolved.modules.find((m) => m.id === moduleId);
+  if (!module) {
+    return;
+  }
+  await startModulesAcrossWorkspaces(
+    { ...resolved, modules: [module], agentProviderModuleIds: [] },
+    workspaces ?? deps.collectWorkspaces(),
+    deps
+  );
+}
+
+/**
  * Stop every running instance of an extension's backend modules (across every
  * workspace the host tracks, not just currently-open ones) and clear their
  * advertised MCP tools. Called when the extension is disabled.
