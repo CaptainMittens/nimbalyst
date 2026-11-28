@@ -67,10 +67,15 @@ jobs:
   # Unsigned validation. No `environment:`, and no `secrets.*` reference
   # anywhere in this job -- that absence is the security property, so do not
   # add one here.
+  #
+  # GitHub only. On the Forgejo runner the setup-java and setup-android steps
+  # inside the composite action never run, and the runner image has no Java or
+  # Android SDK, so the job always failed at `sdkmanager: command not found`.
+  # The fork ships no Android app, so on Forgejo the job is skipped instead.
   android-validate:
     name: Android Build
     runs-on: ubuntu-latest
-    if: github.ref_type != 'tag' && !(github.event_name == 'workflow_dispatch' && inputs.signed == 'true')
+    if: github.server_url == 'https://github.com' && github.ref_type != 'tag' && !(github.event_name == 'workflow_dispatch' && inputs.signed == 'true')
     permissions:
       contents: read
 
