@@ -9,6 +9,7 @@ import {
   getSessionStore,
   hasSessionStore,
   setSessionStore,
+  getWorkspaceDefaultPath,
   type SessionStore,
   type SessionMeta,
   type UpdateSessionMetadataPayload,
@@ -29,6 +30,7 @@ import { parseContextUsageMessage } from './utils/contextUsage';
 import { fromDbBoolean } from '../../core/dbBoolean';
 import { TranscriptMigrationRepository } from '../../storage/repositories/TranscriptMigrationRepository';
 import { stagedAttachmentRegistry } from './attachments/stagedAttachmentRegistry';
+import { stampHarnessMetadata } from './harness/stampHarness';
 
 /** Parsed tool_progress event from the agent stream */
 interface ToolProgressEvent {
@@ -880,7 +882,9 @@ export class SessionManager {
     const workspace = workspacePath;
     const normalizedModel = normalizeStoredModelIdentifier(provider, model);
 
-    await AISessionsRepository.create({
+    // Record which harness files apply before the row exists. A refused stamp
+    // reaches the caller like a failed create, and no row is made.
+    const stamped = await stampHarnessMetadata({
       id: sessionId,
       provider,
       model: normalizedModel,
@@ -898,7 +902,8 @@ export class SessionManager {
       createdBySessionId,
       parentSessionId,
       ...(metadata ? { metadata } : {}),
-    });
+    }, { workspacePath: workspace, workspaceDefaultPath: getWorkspaceDefaultPath(workspace) });
+    await AISessionsRepository.create(stamped);
 
     // Canonical transform columns default to null in the DB schema, so new
     // sessions need no explicit write here. TranscriptTransformer will
@@ -984,7 +989,8 @@ export class SessionManager {
 
     // Create the branch session with branch tracking
     // NOTE: branchedFromSessionId is SEPARATE from parentSessionId (hierarchical workstreams)
-    await AISessionsRepository.create({
+    // The branch copies the parent's harness stack (forkOf).
+    const stamped = await stampHarnessMetadata({
       id: branchSessionId,
       provider: parentSession.provider,
       model: parentSession.model,
@@ -1001,7 +1007,8 @@ export class SessionManager {
       branchedFromSessionId: parentSessionId,  // The session this branch was forked from
       branchPointMessageId,
       branchedAt: now,
-    });
+    }, { workspacePath: workspace, workspaceDefaultPath: getWorkspaceDefaultPath(workspace), forkOf: parentSessionId });
+    await AISessionsRepository.create(stamped);
 
     const session: SessionData = {
       id: branchSessionId,

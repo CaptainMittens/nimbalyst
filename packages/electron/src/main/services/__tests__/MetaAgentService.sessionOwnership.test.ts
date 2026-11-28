@@ -60,7 +60,9 @@ vi.mock('electron', () => ({
 
 vi.mock('../SyncManager', () => ({ getSyncProvider: () => ({ pushChange: vi.fn() }) }));
 vi.mock('../../utils/ipcRegistry', () => ({ safeHandle: vi.fn() }));
-vi.mock('../../utils/store', () => ({ getDefaultAIModel: () => null }));
+// The stamp reads the creator row through a repository copy this mock set does not reach, so it passes the payload through.
+vi.mock('@nimbalyst/runtime/ai/server/harness', () => ({ stampHarnessMetadata: vi.fn(async (payload: unknown) => payload) }));
+vi.mock('../../utils/store', () => ({ getDefaultAIModel: () => null, getWorkspaceHarnessDefaultPath: vi.fn(() => undefined) }));
 vi.mock('../../utils/timestampUtils', () => ({ toMillis: (v: unknown) => v }));
 vi.mock('../WorktreeStore', () => ({ createWorktreeStore: vi.fn() }));
 vi.mock('../GitWorktreeService', () => ({ GitWorktreeService: class {} }));
@@ -84,6 +86,7 @@ vi.mock('../ai/claudeCliLauncherSingleton', () => ({
 
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
+import { stampHarnessMetadata } from '@nimbalyst/runtime/ai/server/harness';
 import { database } from '../../database/PGLiteDatabaseWorker';
 import { MetaAgentService } from '../MetaAgentService';
 import { buildClaudeCodeSystemPrompt } from '@nimbalyst/runtime/ai/prompt';
@@ -114,6 +117,18 @@ describe('MetaAgentService session ownership', () => {
     vi.mocked(AISessionsRepository.updateMetadata).mockReset();
     vi.mocked(AgentMessagesRepository.create).mockReset();
     vi.mocked(database.query).mockClear();
+  });
+
+  it('stamps the harness with the spawning session as creator, so the child inherits its layers', async () => {
+    const { svc } = service();
+    vi.mocked(AISessionsRepository.get).mockResolvedValue(OWNED_CALLER as any);
+    vi.mocked(stampHarnessMetadata).mockClear();
+
+    await (svc as any).spawnSession('caller', '/workspace/path', { prompt: 'do the thing' });
+
+    const [payload, ctx] = vi.mocked(stampHarnessMetadata).mock.calls[0] as any[];
+    expect(ctx).toMatchObject({ workspacePath: '/workspace/path', creatorSessionId: 'caller' });
+    expect(payload.createdBySessionId).toBe('caller');
   });
 
   it('spawn_session from an owned session writes the owner and notifyParent on the child row itself', async () => {

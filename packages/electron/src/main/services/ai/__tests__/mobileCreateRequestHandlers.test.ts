@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../utils/logger', () => ({ logger: { main: mocks.logger } }));
-vi.mock('../../../utils/store', () => ({ getDefaultAIModel: () => 'claude-code:opus-1m' }));
+vi.mock('../../../utils/store', () => ({ getDefaultAIModel: () => 'claude-code:opus-1m', getWorkspaceHarnessDefaultPath: vi.fn(() => undefined) }));
 vi.mock('../../../window/WindowManager', () => ({
   createWindow: vi.fn(),
   findWindowByWorkspace: mocks.findWindowByWorkspace,

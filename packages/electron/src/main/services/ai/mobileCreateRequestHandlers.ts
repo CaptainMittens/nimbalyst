@@ -1,7 +1,8 @@
 import type { BrowserWindow } from 'electron';
 import * as fs from 'fs';
 import { logger } from '../../utils/logger';
-import { getDefaultAIModel } from '../../utils/store';
+import { getDefaultAIModel, getWorkspaceHarnessDefaultPath } from '../../utils/store';
+import { stampHarnessMetadata } from '@nimbalyst/runtime/ai/server/harness';
 import { createWindow, findWindowByWorkspace } from '../../window/WindowManager';
 import { getLocalHostDeviceId, isTargetedAtAnotherDevice, stampSessionHost } from './sessionHostAttribution';
 import type { SessionManager } from '@nimbalyst/runtime/ai/server';
@@ -422,14 +423,17 @@ export function registerMobileCreateWorktreeHandler(
       const sessionId = randomUUID();
       const sessionTitle = `Worktree: ${worktree.name}`;
 
-      await AISessionsRepository.create({
+      await AISessionsRepository.create(await stampHarnessMetadata({
         id: sessionId,
         provider: 'claude-code',
         model: defaultModel,
         title: sessionTitle,
         workspaceId: request.projectId,
         worktreeId: worktree.id,
-      });
+      }, {
+        workspacePath: request.projectId,
+        workspaceDefaultPath: getWorkspaceHarnessDefaultPath(request.projectId),
+      }));
       await stampSessionHost(sessionId, hostDeviceId);
       logger.main.info('[MobileSync] Worktree session created:', sessionId, 'worktreeId:', worktree.id);
 

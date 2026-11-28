@@ -37,7 +37,8 @@ import { AISessionsRepository } from '@nimbalyst/runtime';
 import { searchSessionsForVoice } from './sessionSearch';
 import { getSessionSummaryForVoice } from './sessionSummary';
 import { getDatabase } from '../../database/initialize';
-import { getDefaultAIModel, getPreferredAgentLanguage } from '../../utils/store';
+import { getDefaultAIModel, getPreferredAgentLanguage, getWorkspaceHarnessDefaultPath } from '../../utils/store';
+import { stampHarnessMetadata } from '@nimbalyst/runtime/ai/server/harness';
 import { randomUUID } from 'crypto';
 import { resolveSessionModelSelection } from '../ai/sessionModelSelection';
 import { buildVoiceTaskCompletion } from './voiceTaskCompletion';
@@ -1114,13 +1115,13 @@ export function initVoiceModeService() {
             );
             const newTitle = title?.trim() || 'New Session';
 
-            await AISessionsRepository.create({
+            await AISessionsRepository.create(await stampHarnessMetadata({
               id: newSessionId,
               provider,
               model,
               title: newTitle,
               workspaceId: wp,
-            });
+            }, { workspacePath: wp, workspaceDefaultPath: getWorkspaceHarnessDefaultPath(wp) }));
 
             // Navigation is only visual; sessionHandoff pins the next coding
             // prompt to this ID even if renderer selection lags or changes.

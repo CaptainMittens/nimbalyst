@@ -11,6 +11,8 @@ import {
     type AIProviderType,
 } from '@nimbalyst/runtime/ai/server/types';
 import type { UpdateSessionMetadataPayload } from '@nimbalyst/runtime/ai/adapters/sessionStore';
+import { stampHarnessMetadata } from '@nimbalyst/runtime/ai/server/harness';
+import { getWorkspaceHarnessDefaultPath } from '../utils/store';
 import path from "path";
 import { BrowserWindow } from 'electron';
 import { safeHandle, safeOn } from '../utils/ipcRegistry';
@@ -140,9 +142,11 @@ export async function registerSessionHandlers() {
         launchSource?: string;
         /** A boolean, deliberately never the draft text itself. */
         hadPrefilledPrompt?: boolean;
+        /** A `.harness` file for this session only. Main reads the file; the renderer sends no layer text. */
+        harnessLayerPath?: string;
     }): Promise<SessionCreateResult> => {
         try {
-            const { session, workspaceId, launchSource, hadPrefilledPrompt } = payload;
+            const { session, workspaceId, launchSource, hadPrefilledPrompt, harnessLayerPath } = payload;
 
             const requestedProvider = session.provider as AIProviderType;
             const { provider, model } = resolveSessionModelSelection(requestedProvider, session.model);
@@ -176,7 +180,11 @@ export async function registerSessionHandlers() {
             };
             // console.log('[SessionHandlers] Creating session with payload:', JSON.stringify(createPayload));
 
-            await AISessionsRepository.create(createPayload);
+            await AISessionsRepository.create(await stampHarnessMetadata(createPayload, {
+                workspacePath: workspaceId,
+                workspaceDefaultPath: getWorkspaceHarnessDefaultPath(workspaceId),
+                sessionLayerPath: harnessLayerPath,
+            }));
             trackCreateAISession(provider, {
                 worktreeId: createPayload.worktreeId,
                 parentSessionId: (session.parentSessionId as string | null | undefined) ?? null,
@@ -590,7 +598,11 @@ export async function registerSessionHandlers() {
                 metadata: inheritedOwnership(parentRow?.metadata),
             };
 
-            await AISessionsRepository.create(createPayload as any);
+            await AISessionsRepository.create(await stampHarnessMetadata(createPayload as any, {
+                workspacePath,
+                workspaceDefaultPath: getWorkspaceHarnessDefaultPath(workspacePath),
+                creatorSessionId: parentSessionId,
+            }));
             // Always `workstream_child`: this handler exists only to parent a
             // session under another one, so the surface is knowable here and
             // does not need to be passed in.

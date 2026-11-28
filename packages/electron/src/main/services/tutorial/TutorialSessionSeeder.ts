@@ -7,6 +7,8 @@ import type {
   SessionStore,
 } from "@nimbalyst/runtime";
 import type { AgentMessagesStore } from "@nimbalyst/runtime/storage/repositories/AgentMessagesRepository";
+import { stampHarnessMetadata } from "@nimbalyst/runtime/ai/server/harness";
+import { getWorkspaceHarnessDefaultPath } from "../../utils/store";
 import { ElectronDocumentService } from "../ElectronDocumentService";
 import { getTutorialTemplateDirectory } from "./tutorialTemplateDirectory";
 import {
@@ -300,20 +302,28 @@ export async function seedTutorialSessions(
       const updatedAt =
         createdAt + Math.max(0, fixture.messages.length - 1) * 1_000;
 
-      await sessionStore.create({
-        id: sessionId,
-        workspaceId: absoluteWorkspacePath,
-        provider: fixture.session.provider,
-        model: fixture.session.model,
-        title: fixture.session.title,
-        sessionType: "session",
-        mode: "agent",
-        agentRole: fixture.session.agentRole ?? "standard",
-        createdAt,
-        updatedAt,
-        metadata,
-        hasBeenNamed: true,
-      } as Parameters<SessionStore["create"]>[0]);
+      await sessionStore.create(
+        await stampHarnessMetadata(
+          {
+            id: sessionId,
+            workspaceId: absoluteWorkspacePath,
+            provider: fixture.session.provider,
+            model: fixture.session.model,
+            title: fixture.session.title,
+            sessionType: "session",
+            mode: "agent",
+            agentRole: fixture.session.agentRole ?? "standard",
+            createdAt,
+            updatedAt,
+            metadata,
+            hasBeenNamed: true,
+          } as Parameters<SessionStore["create"]>[0],
+          {
+            workspacePath: absoluteWorkspacePath,
+            workspaceDefaultPath: getWorkspaceHarnessDefaultPath(absoluteWorkspacePath),
+          }
+        )
+      );
       createdSessionIds.push(sessionId);
 
       const messages: CreateAgentMessageInput[] = fixture.messages.map(

@@ -21,6 +21,10 @@ describe('assertHarnessSupported', () => {
     expect(() => assertHarnessSupported('claude-code', ONE)).not.toThrow();
   });
 
+  it('system passes with one layer', () => {
+    expect(() => assertHarnessSupported('system', ONE)).not.toThrow();
+  });
+
   it('copilot-cli passes with an empty stack', () => {
     expect(() => assertHarnessSupported('copilot-cli', { layers: [] })).not.toThrow();
   });

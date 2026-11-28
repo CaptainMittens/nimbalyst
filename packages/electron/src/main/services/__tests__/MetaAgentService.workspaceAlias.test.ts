@@ -87,8 +87,11 @@ vi.mock('../SyncManager', () => ({ getSyncProvider: () => ({ pushChange: vi.fn()
 vi.mock('../../utils/ipcRegistry', () => ({ safeHandle: vi.fn() }));
 // `workspaceDetection` imports this module too; give it the whole surface it
 // reads so the real path-identity logic can run unmocked.
+// The stamp reads the creator row through a repository copy this mock set does not reach, so it passes the payload through.
+vi.mock('@nimbalyst/runtime/ai/server/harness', () => ({ stampHarnessMetadata: vi.fn(async (payload: unknown) => payload) }));
 vi.mock('../../utils/store', () => ({
   getDefaultAIModel: () => null,
+  getWorkspaceHarnessDefaultPath: vi.fn(() => undefined),
   getAgentPermissions: () => ({}),
   getAttachedFolders: () => [],
   getRecentItems: () => [],

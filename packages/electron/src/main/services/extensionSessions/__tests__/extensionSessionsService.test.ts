@@ -122,6 +122,7 @@ describe('extension session broker scoping', () => {
       ownerMetadata: { chapter: 1 },
       sessionDirective: 'You are Ada.',
       effortLevel: 'high',
+      harness: { layers: [] },
     });
     expect(AISessionsRepository.updateMetadata).not.toHaveBeenCalled();
     // The prompt is queued only after the row (and its owner) exists.

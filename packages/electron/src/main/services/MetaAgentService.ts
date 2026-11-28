@@ -13,10 +13,11 @@ import {
   type EffortLevel,
 } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { stampHarnessMetadata } from '@nimbalyst/runtime/ai/server/harness';
 import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { SessionFilesRepository } from '@nimbalyst/runtime/storage/repositories/SessionFilesRepository';
 import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStateManager';
-import { getDefaultAIModel } from '../utils/store';
+import { getDefaultAIModel, getWorkspaceHarnessDefaultPath } from '../utils/store';
 import { resolveStoredWorkspaceId, sameWorkspaceIdentity } from '../utils/workspaceIdentity';
 import {
   reserveChildSpawnCapacity,
@@ -678,7 +679,8 @@ export class MetaAgentService {
         ...(args.parentSessionIdOverride === null && !args.useWorktree ? { isolated: true } : {}),
       };
 
-      const treeParentId = await createUnderParentOrBeside(parentSessionId => AISessionsRepository.create({
+      // Stamp once, before the create. The retry beside the caller reuses the stamped payload.
+      const stamped = await stampHarnessMetadata({
         id: sessionId,
         provider,
         model: normalizedModel,
@@ -687,14 +689,22 @@ export class MetaAgentService {
         worktreeId: worktreeId ?? undefined,
         agentRole: 'standard',
         createdBySessionId: metaSessionId,
-        parentSessionId,
         // When the meta-agent (or any caller of spawn_session) supplies an
         // explicit title, treat the session as already named. claude-code reads
         // this flag (via documentContext.hasBeenNamed) to set hasOutOfBandNaming
         // and suppress in-band self-naming, so the child keeps the parent's title.
         hasBeenNamed: callerProvidedTitle,
         metadata: childMetadata,
-      }), preferredParentId, besideCallerParentId);
+      }, {
+        workspacePath: workspaceKey,
+        workspaceDefaultPath: getWorkspaceHarnessDefaultPath(workspaceKey),
+        creatorSessionId: metaSessionId,
+      });
+      const treeParentId = await createUnderParentOrBeside(
+        parentSessionId => AISessionsRepository.create({ ...stamped, parentSessionId }),
+        preferredParentId,
+        besideCallerParentId,
+      );
 
       const initialPrompt = args.prompt?.trim();
       const shouldBypassExecution = this.shouldBypassChildAgentExecutionForTests();

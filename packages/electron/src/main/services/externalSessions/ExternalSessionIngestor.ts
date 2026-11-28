@@ -6,6 +6,8 @@ import { isDeepStrictEqual } from "util";
 import type { SessionStore } from "@nimbalyst/runtime/ai/adapters/sessionStore";
 import { extractSearchable } from "@nimbalyst/runtime/ai/server/transcript/searchableTextExtractor";
 import { DEFAULT_MODELS } from "@nimbalyst/runtime/ai/modelConstants";
+import { stampHarnessMetadata } from "@nimbalyst/runtime/ai/server/harness";
+import { getWorkspaceHarnessDefaultPath } from "../../utils/store";
 import type { ExternalSessionPersistence } from "./ExternalSessionPersistence";
 import type {
   ExternalCursor,
@@ -319,25 +321,34 @@ export class ExternalSessionIngestor {
         : "fallback";
       sessionId = randomUUID();
       fence.sessionId = sessionId;
-      await this.deps.sessions.create({
-        id: sessionId,
-        workspaceId: route.workspacePath,
-        provider: ref.providerId,
-        providerSessionId: ref.externalId,
-        sessionType: "session",
-        title: createdTitle,
-        model: batch.model ?? ref.model ?? DEFAULT_MODELS[ref.providerId],
-        providerConfig: {
-          imported: true,
-          importedAt: Date.now(),
-          externalSource: ref.providerId,
-        },
-        worktreeId: route.worktreeId,
-        worktreePath: route.worktreeId ? ref.workspacePath : undefined,
-        worktreeProjectPath: route.worktreeId ? route.workspacePath : undefined,
-        createdAt: ref.createdAt ?? ref.updatedAt,
-        updatedAt: ref.updatedAt,
-      });
+      await this.deps.sessions.create(
+        await stampHarnessMetadata(
+          {
+            id: sessionId,
+            workspaceId: route.workspacePath,
+            provider: ref.providerId,
+            providerSessionId: ref.externalId,
+            sessionType: "session",
+            title: createdTitle,
+            model: batch.model ?? ref.model ?? DEFAULT_MODELS[ref.providerId],
+            providerConfig: {
+              imported: true,
+              importedAt: Date.now(),
+              externalSource: ref.providerId,
+            },
+            worktreeId: route.worktreeId,
+            worktreePath: route.worktreeId ? ref.workspacePath : undefined,
+            worktreeProjectPath: route.worktreeId ? route.workspacePath : undefined,
+            createdAt: ref.createdAt ?? ref.updatedAt,
+            updatedAt: ref.updatedAt,
+          },
+          {
+            workspacePath: route.workspacePath,
+            workspaceDefaultPath: getWorkspaceHarnessDefaultPath(route.workspacePath),
+            isImport: true,
+          }
+        )
+      );
       if (!eligible()) return skipped();
       session = await this.deps.sessions.get(sessionId);
       if (!eligible() || owned()) return skipped();

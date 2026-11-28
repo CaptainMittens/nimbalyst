@@ -13,6 +13,9 @@ import type { HarnessStack } from './harnessStack';
  */
 const HARNESS_SUPPORTED_PROVIDERS: readonly string[] = ['claude-code'];
 
+/** Providers that run no agent and no tool calls, so a harness has nothing to block there. */
+const NO_TOOL_PROVIDERS: readonly string[] = ['system'];
+
 /** The error for a harness on a provider that has no harness adapter. */
 export class HarnessUnsupportedError extends Error {
   /** The provider id that was refused. */
@@ -44,9 +47,11 @@ export class HarnessUnsupportedError extends Error {
  * Throws:
  *     HarnessUnsupportedError
  *         When the stack has at least one layer and the provider is not on the list.
+ *         The provider `system` (the blitz parent row, no tools) never throws.
  */
 export function assertHarnessSupported(provider: string, stack: HarnessStack): void {
   if (stack.layers.length === 0) return;
+  if (NO_TOOL_PROVIDERS.includes(provider)) return;
   if (!HARNESS_SUPPORTED_PROVIDERS.includes(provider)) {
     throw new HarnessUnsupportedError(provider);
   }

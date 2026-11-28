@@ -19,6 +19,8 @@ import { createWorktreeStore } from '../services/WorktreeStore';
 import { getDatabase } from '../database/initialize';
 import { getQueuedPromptsStore } from '../services/RepositoryManager';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { stampHarnessMetadata } from '@nimbalyst/runtime/ai/server/harness';
+import { getWorkspaceHarnessDefaultPath } from '../utils/store';
 import { ModelIdentifier, type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
 import {
   CLAUDE_CODE_VARIANT_VERSIONS,
@@ -176,14 +178,14 @@ export function registerBlitzHandlers(): void {
       const blitzId = crypto.randomUUID();
       const now = Date.now();
 
-      await AISessionsRepository.create({
+      await AISessionsRepository.create(await stampHarnessMetadata({
         id: blitzId,
         provider: 'system',
         sessionType: 'blitz',
         title: 'New blitz',
         workspaceId: workspacePath,
         metadata: { prompt: prompt.trim(), modelConfig, ...(analysisModel ? { analysisModel } : {}) },
-      } as any);
+      } as any, { workspacePath, workspaceDefaultPath: getWorkspaceHarnessDefaultPath(workspacePath) }));
 
       logger.info('Blitz session created', { blitzId, totalWorktrees });
 
@@ -255,7 +257,7 @@ export function registerBlitzHandlers(): void {
           modelLabelIndexes.set(baseLabel, labelIndex);
           const sessionTitle = totalForLabel > 1 ? `${baseLabel}-${labelIndex}` : baseLabel;
 
-          await AISessionsRepository.create({
+          await AISessionsRepository.create(await stampHarnessMetadata({
             id: sessionId,
             provider,
             model,
@@ -264,7 +266,7 @@ export function registerBlitzHandlers(): void {
             workspaceId: workspacePath,
             worktreeId: gitWorktree.id,
             parentSessionId: blitzId,
-          });
+          }, { workspacePath, workspaceDefaultPath: getWorkspaceHarnessDefaultPath(workspacePath) }));
 
           sessionIds.push(sessionId);
 
@@ -567,7 +569,7 @@ export function registerBlitzHandlers(): void {
       // Create the analysis session
       const analysisSessionId = crypto.randomUUID();
 
-      await AISessionsRepository.create({
+      await AISessionsRepository.create(await stampHarnessMetadata({
         id: analysisSessionId,
         provider: analysisProvider,
         model: analysisModelId,
@@ -576,7 +578,7 @@ export function registerBlitzHandlers(): void {
         workspaceId: workspacePath,
         parentSessionId: blitzId,
         metadata: { isAnalysisSession: true },
-      } as any);
+      } as any, { workspacePath, workspaceDefaultPath: getWorkspaceHarnessDefaultPath(workspacePath) }));
 
       // Build and queue the analysis prompt
       const childSessionList = childSessions.map((c: any, i: number) =>
