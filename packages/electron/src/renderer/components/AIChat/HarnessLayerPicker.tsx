@@ -7,41 +7,16 @@
  * session the sidebar creates. It does not change the session on screen.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useAtom } from 'jotai';
 import { harnessLayerPathAtom } from '../../store/atoms/harnessLayer';
-
-/** The ending that marks a harness file. */
-const HARNESS_EXTENSION = '.harness';
+import { useHarnessFiles } from '../../hooks/useHarnessFiles';
 
 /** The value of the "No harness" choice. */
 const NONE_VALUE = '';
 
-/** The shape of one hit from the file-name search that this picker reads. */
-interface FileNameHit {
-  path: string;
-  type?: 'file' | 'directory';
-}
-
 interface HarnessLayerPickerProps {
   workspacePath: string;
-}
-
-/**
- * Turns a full file path into a shorter label by removing the project folder
- * from the front. The folder is removed only when the next character is a
- * path separator, so `/w2/a.harness` stays whole under the project `/w`.
- *
- * @param path - The full path of a file.
- * @param workspacePath - The full path of the project folder.
- * @returns The path without the project folder at the start.
- */
-function toLabel(path: string, workspacePath: string): string {
-  const root = workspacePath.replace(/[\\/]+$/, '');
-  if (!root || !path.startsWith(root)) return path;
-  const next = path.charAt(root.length);
-  if (next !== '/' && next !== '\\') return path;
-  return path.slice(root.length + 1) || path;
 }
 
 /**
@@ -54,35 +29,12 @@ function toLabel(path: string, workspacePath: string): string {
  */
 export function HarnessLayerPicker({ workspacePath }: HarnessLayerPickerProps) {
   const [chosen, setChosen] = useAtom(harnessLayerPathAtom);
-  const [files, setFiles] = useState<string[]>([]);
+  const { files, error, labelFor } = useHarnessFiles(workspacePath);
 
-  // One request when the picker appears or the project changes. The list is
-  // built the same way as on the project Harness settings page.
+  // A failed search leaves the list empty. The picker still offers "No harness".
   useEffect(() => {
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const hits = await window.electronAPI.invoke(
-          'search-workspace-file-names',
-          workspacePath,
-          HARNESS_EXTENSION,
-          { fileMask: `*${HARNESS_EXTENSION}` },
-        );
-        if (cancelled) return;
-        const found = ((hits ?? []) as FileNameHit[])
-          .filter((hit) => hit.type !== 'directory' && hit.path.endsWith(HARNESS_EXTENSION))
-          .map((hit) => hit.path);
-        setFiles([...new Set(found)].sort());
-      } catch (error) {
-        // A failed search leaves the list empty. The picker still offers "No harness".
-        console.warn('[HarnessLayerPicker] Could not list harness files:', error);
-      }
-    };
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [workspacePath]);
+    if (error) console.warn('[HarnessLayerPicker] Could not list harness files:', error);
+  }, [error]);
 
   // The chosen file may sit outside the search results. Keep it in the list so
   // the select can still show it.
@@ -105,7 +57,7 @@ export function HarnessLayerPicker({ workspacePath }: HarnessLayerPickerProps) {
       >
         <option value={NONE_VALUE}>No harness</option>
         {options.map((path) => (
-          <option key={path} value={path}>{toLabel(path, workspacePath)}</option>
+          <option key={path} value={path}>{labelFor(path)}</option>
         ))}
       </select>
     </span>

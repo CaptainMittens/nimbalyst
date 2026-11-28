@@ -9,39 +9,14 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-
-/** The ending that marks a harness file. */
-const HARNESS_EXTENSION = '.harness';
+import { HARNESS_EXTENSION, useHarnessFiles } from '../../../hooks/useHarnessFiles';
 
 /** The value of the "None" choice. It is also what the app saves for "None". */
 const NONE_VALUE = '';
 
-/** The shape of one hit from the file-name search that this page reads. */
-interface FileNameHit {
-  path: string;
-  type?: 'file' | 'directory';
-}
-
 interface ProjectHarnessPanelProps {
   workspacePath: string;
   workspaceName: string;
-}
-
-/**
- * Turns a full file path into a shorter label by removing the project folder
- * from the front. The folder is removed only when the next character is a
- * path separator, so `/w2/a.harness` stays whole under the project `/w`.
- *
- * @param path - The full path of a file.
- * @param workspacePath - The full path of the project folder.
- * @returns The path without the project folder at the start.
- */
-function toLabel(path: string, workspacePath: string): string {
-  const root = workspacePath.replace(/[\\/]+$/, '');
-  if (!root || !path.startsWith(root)) return path;
-  const next = path.charAt(root.length);
-  if (next !== '/' && next !== '\\') return path;
-  return path.slice(root.length + 1) || path;
 }
 
 /**
@@ -54,38 +29,34 @@ function toLabel(path: string, workspacePath: string): string {
  * @returns The page content.
  */
 export function ProjectHarnessPanel({ workspacePath, workspaceName }: ProjectHarnessPanelProps) {
-  const [files, setFiles] = useState<string[]>([]);
+  // The list of harness files comes from the hook that the chat toolbar picker
+  // shares, so both lists always match.
+  const { files, loaded: filesLoaded, error: filesError, labelFor } = useHarnessFiles(workspacePath);
   const [current, setCurrent] = useState<string>(NONE_VALUE);
-  const [loaded, setLoaded] = useState(false);
+  const [stateLoaded, setStateLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Read the saved default and the list of harness files together, so the
-  // select never shows a half-loaded state.
+  // The select stays disabled until both the saved default and the file list
+  // have arrived, so it never shows a half-loaded state.
+  const loaded = stateLoaded && filesLoaded;
+
+  // Read the saved default.
   useEffect(() => {
     let cancelled = false;
-    Promise.all([
-      window.electronAPI.invoke('workspace:get-state', workspacePath),
-      // The file mask filters before the search keeps its 50 best hits, so a
-      // real harness file cannot be pushed out by other fuzzy matches.
-      window.electronAPI.invoke('search-workspace-file-names', workspacePath, HARNESS_EXTENSION, {
-        fileMask: `*${HARNESS_EXTENSION}`,
-      }),
-    ])
-      .then(([state, hits]) => {
+    setStateLoaded(false);
+    window.electronAPI
+      .invoke('workspace:get-state', workspacePath)
+      .then((state) => {
         if (cancelled) return;
         const saved = state?.agentHarness?.defaultPath;
         setCurrent(typeof saved === 'string' ? saved : NONE_VALUE);
-        const found = ((hits ?? []) as FileNameHit[])
-          .filter((hit) => hit.type !== 'directory' && hit.path.endsWith(HARNESS_EXTENSION))
-          .map((hit) => hit.path);
-        setFiles([...new Set(found)].sort());
       })
       .catch((e) => {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
       })
       .finally(() => {
-        if (!cancelled) setLoaded(true);
+        if (!cancelled) setStateLoaded(true);
       });
     return () => {
       cancelled = true;
@@ -148,7 +119,7 @@ export function ProjectHarnessPanel({ workspacePath, workspaceName }: ProjectHar
         >
           <option value={NONE_VALUE}>None</option>
           {options.map((path) => (
-            <option key={path} value={path}>{toLabel(path, workspacePath)}</option>
+            <option key={path} value={path}>{labelFor(path)}</option>
           ))}
         </select>
         {loaded && files.length === 0 && (
@@ -158,7 +129,9 @@ export function ProjectHarnessPanel({ workspacePath, workspaceName }: ProjectHar
         )}
       </div>
 
-      {error && <div className="text-[13px] text-[var(--nim-error)] select-text" role="alert">{error}</div>}
+      {(error ?? filesError) && (
+        <div className="text-[13px] text-[var(--nim-error)] select-text" role="alert">{error ?? filesError}</div>
+      )}
 
       <p className="m-0 text-[12px] text-[var(--nim-text-faint)] leading-normal">
         Running sessions keep the rules they started with. A change here applies to new sessions only.

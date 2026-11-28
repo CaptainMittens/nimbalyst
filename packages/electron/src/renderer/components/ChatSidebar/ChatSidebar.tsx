@@ -20,9 +20,29 @@ import {
 } from '../../store';
 import { defaultAgentModelAtom } from '../../store/atoms/appSettings';
 import { harnessLayerPathAtom } from '../../store/atoms/harnessLayer';
+import { relativeInsideWorkspace } from '../../hooks/useHarnessFiles';
 import { isWorkstreamContainer } from '../../store/atoms/sessionListFilter';
 import type { SerializableDocumentContext } from '../../hooks/useDocumentContext';
 import { useResizeDragShield } from '../../hooks/useResizeDragShield';
+
+/**
+ * Gives the harness file path to send with a new session, or `undefined` for
+ * none. The path from the chat toolbar counts only when it sits inside this
+ * project. A path picked in another project would make the session create
+ * fail, so it is left out.
+ *
+ * @param store - The Jotai store that holds the toolbar choice.
+ * @param workspacePath - The full path of the project folder.
+ * @returns The chosen path when it is inside the project, otherwise `undefined`.
+ */
+function harnessPathForWorkspace(
+  store: ReturnType<typeof useStore>,
+  workspacePath: string,
+): string | undefined {
+  const chosen = store.get(harnessLayerPathAtom);
+  if (!chosen) return undefined;
+  return relativeInsideWorkspace(workspacePath, chosen) === null ? undefined : chosen;
+}
 
 export interface ChatSidebarRef {
   focusInput: () => void;
@@ -145,7 +165,7 @@ export const ChatSidebar = forwardRef<ChatSidebarRef, ChatSidebarProps>(({
           title: newSessionTitle,
         },
         workspaceId: workspacePath,
-        harnessLayerPath: jotaiStore.get(harnessLayerPathAtom) ?? undefined,
+        harnessLayerPath: harnessPathForWorkspace(jotaiStore, workspacePath),
       }
     );
     if (result?.success) {
@@ -158,6 +178,8 @@ export const ChatSidebar = forwardRef<ChatSidebarRef, ChatSidebarProps>(({
       }
       selectSession(newSessionId);
       refreshSessions();
+    } else {
+      console.error('[ChatSidebar] Failed to create session:', result?.error);
     }
   }, [
     defaultModel,
@@ -292,13 +314,15 @@ export const ChatSidebar = forwardRef<ChatSidebarRef, ChatSidebarProps>(({
               title: 'New Session',
             },
             workspaceId: workspacePath,
-            harnessLayerPath: jotaiStore.get(harnessLayerPathAtom) ?? undefined,
+            harnessLayerPath: harnessPathForWorkspace(jotaiStore, workspacePath),
           }
         );
         if (result?.success) {
           selectSession(newSessionId);
           // Refresh the session list to include the new session
           refreshSessions();
+        } else {
+          console.error('[ChatSidebar] Failed to create session:', result?.error);
         }
       } catch (err) {
         console.error('[ChatSidebar] Failed to init session:', err);

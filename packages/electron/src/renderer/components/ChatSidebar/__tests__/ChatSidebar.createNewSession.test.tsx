@@ -95,6 +95,35 @@ describe('ChatSidebar createNewSession ref action', () => {
     }
   });
 
+  it('does not send a harness file that sits outside this project, and logs a failed create', async () => {
+    const { getDefaultStore } = await import('jotai');
+    const { harnessLayerPathAtom } = await import('../../../store/atoms/harnessLayer');
+    // The path was picked in another project. A sibling folder with the same
+    // name start must not count as inside.
+    getDefaultStore().set(harnessLayerPathAtom, '/workspace-two/a.harness');
+    (window as any).electronAPI.invoke = vi
+      .fn()
+      .mockResolvedValue({ success: false, error: 'create failed' });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const ref = createRef<ChatSidebarRef>();
+    render(<ChatSidebar ref={ref} workspacePath="/workspace" isActive={false} />);
+
+    try {
+      await act(async () => {
+        await ref.current?.createNewSession();
+      });
+
+      const payload = (window.electronAPI.invoke as ReturnType<typeof vi.fn>).mock.calls[0][1];
+      expect(payload.harnessLayerPath).toBeUndefined();
+      expect(consoleError).toHaveBeenCalledWith(
+        '[ChatSidebar] Failed to create session:',
+        'create failed',
+      );
+    } finally {
+      getDefaultStore().set(harnessLayerPathAtom, null);
+    }
+  });
+
   it('uses a controlled session without auto-selecting or creating another session', () => {
     const view = render(
       <ChatSidebar
