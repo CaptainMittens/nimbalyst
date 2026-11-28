@@ -12,6 +12,7 @@
  */
 import { Language, Parser } from 'web-tree-sitter';
 import type { Node } from 'web-tree-sitter';
+import { SPLIT_STRING_OPTION, WRAPPERS, WRAPPERS_WITH_ASSIGNMENTS, optionKind } from './shellWrappers.js';
 
 /** Where the two wasm files are. A Node caller passes file paths and a browser caller passes URLs. */
 export type ShellParserPaths = {
@@ -32,9 +33,6 @@ const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
 
 /** Programs that run a text string with `-c`: every shell, and `su` (it runs the string as another user). */
 const STRING_RUNNERS = new Set([...SHELLS, 'su']);
-
-/** Programs that run another program, so a shell after them is still a shell that runs. */
-const WRAPPERS = new Set(['env', 'command', 'builtin', 'exec', 'nice', 'nohup', 'time', 'sudo', 'doas', 'timeout']);
 
 /** Programs that run text as commands (`eval`, `trap`) or build commands from input (`xargs`). */
 const COMMAND_BUILDERS = new Set(['eval', 'xargs', 'trap']);
@@ -190,70 +188,6 @@ function shellPosition(words: Word[]): number {
 function startsCommandBuilder(words: Word[]): boolean {
   const isBuilder = (word: Word) => word.text !== null && COMMAND_BUILDERS.has(baseName(word.text));
   return isBuilder(words[0]) || (isWrapped(words) && words.slice(1).some(isBuilder));
-}
-
-/**
- * The options of each wrapper that this file knows. `withValue` options take the next word as
- * their value (`sudo -u root`), so that word is not the program. `noValue` options take none.
- * An option that is in neither set makes the program position unknown, and the command is
- * unreadable. Options that start a shell (`sudo -s`, `sudo -i`) are left out on purpose.
- */
-const WRAPPER_OPTIONS = new Map<string, { withValue: Set<string>; noValue: Set<string> }>([
-  [
-    'sudo',
-    {
-      withValue: new Set(['-u', '--user', '-g', '--group', '-h', '--host', '-p', '--prompt', '-C', '--close-from', '-D', '--chdir', '-R', '--chroot', '-r', '--role', '-t', '--type', '-T', '--command-timeout', '-U', '--other-user']),
-      noValue: new Set(['-E', '--preserve-env', '-n', '--non-interactive', '-H', '--set-home', '-S', '--stdin', '-b', '--background', '-k', '--reset-timestamp', '-A', '--askpass', '-P', '--preserve-groups']),
-    },
-  ],
-  ['doas', { withValue: new Set(['-u', '-C']), noValue: new Set(['-n', '-L']) }],
-  ['nice', { withValue: new Set(['-n', '--adjustment']), noValue: new Set() }],
-  [
-    'env',
-    {
-      withValue: new Set(['-u', '--unset', '-C', '--chdir']),
-      noValue: new Set(['-', '-i', '--ignore-environment', '-0', '--null', '-v', '--debug']),
-    },
-  ],
-  [
-    'time',
-    {
-      withValue: new Set(['-f', '--format', '-o', '--output']),
-      noValue: new Set(['-p', '--portability', '-a', '--append', '-v', '--verbose', '-q', '--quiet']),
-    },
-  ],
-  [
-    'timeout',
-    {
-      withValue: new Set(['-s', '--signal', '-k', '--kill-after']),
-      noValue: new Set(['--preserve-status', '--foreground', '-v', '--verbose']),
-    },
-  ],
-  ['command', { withValue: new Set(), noValue: new Set(['-p', '-v', '-V']) }],
-  ['builtin', { withValue: new Set(), noValue: new Set() }],
-  ['exec', { withValue: new Set(['-a']), noValue: new Set(['-c', '-l']) }],
-  ['nohup', { withValue: new Set(), noValue: new Set() }],
-]);
-
-/** Wrappers whose command line may start with `NAME=value` words before the program. */
-const WRAPPERS_WITH_ASSIGNMENTS = new Set(['env', 'sudo', 'doas']);
-
-/** The `env` option that splits one string into a command (`-S`, `-iS`, `--split-string`). */
-const SPLIT_STRING_OPTION = /^(--split-string(=.*)?|-[A-Za-z]*S.*)$/;
-
-/** How a wrapper treats an option word: it takes the next word as its value, takes none, or is not known. */
-function optionKind(wrapper: string, text: string): 'value' | 'none' | 'unknown' {
-  const options = WRAPPER_OPTIONS.get(wrapper);
-  if (!options) return 'unknown';
-  const hasEquals = text.startsWith('--') && text.includes('=');
-  const name = hasEquals ? text.slice(0, text.indexOf('=')) : text;
-  // `--user=root` is one word, so it needs no value skip.
-  if (options.withValue.has(name)) return hasEquals ? 'none' : 'value';
-  if (options.noValue.has(name)) return 'none';
-  if (wrapper === 'nice' && /^-\d+$/.test(text)) return 'none'; // `nice -5 ls`
-  // A group of short flags such as `sudo -nE ls`: every letter must take no value.
-  if (/^-[A-Za-z]{2,}$/.test(text) && [...text.slice(1)].every((letter) => options.noValue.has(`-${letter}`))) return 'none';
-  return 'unknown';
 }
 
 /**

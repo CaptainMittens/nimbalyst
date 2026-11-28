@@ -7,10 +7,12 @@
  * plain values. The engine of a later sub-project imports it too.
  */
 import { minimatch } from 'minimatch';
-import { isAbsolute, normalize, relative } from 'pathe';
+import { basename, isAbsolute, normalize, relative } from 'pathe';
 import { RE2JS } from 're2js';
+import { parse as parseShellWords } from 'shell-quote';
 import { splitShellCommandParts } from '../shellSplit.js';
 import type { Harness, Rule } from './schema.js';
+import { WRAPPERS, WRAPPERS_WITH_ASSIGNMENTS, optionKind } from './shellWrappers.js';
 
 /** One tool call to check: the tool name, the input the agent gave it and the folder it runs in. */
 export interface ToolCall {
@@ -69,7 +71,10 @@ interface Inputs {
   ctx: EvaluationContext;
   /** The phase list of the harness, in order. */
   phases: string[];
-  /** Gives the single commands of the call's shell command. It splits once per call. */
+  /**
+   * Gives the texts of the call's shell command that a command pattern tries: each single
+   * command as typed, then its cleaned form (see `cleanCommandPart`). It runs once per call.
+   */
   commandParts: (command: string) => string[];
   /** Gives the compiled regular expression for a pattern text. It compiles once per harness. */
   regexOf: (pattern: string) => RE2JS;
@@ -132,6 +137,93 @@ export function splitCommandParts(command: string): string[] {
   return splitShellCommandParts(command);
 }
 
+/** A `NAME=value` word at the start of a command. */
+const LEADING_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+/**
+ * Reads the words of one single command with `shell-quote`, which removes the quotes. A
+ * variable stays as written. A glob gives its pattern. Other operators are dropped.
+ *
+ * Args:
+ *     part::string
+ *         One single command, as the splitter gave it.
+ *
+ * Returns:
+ *     string[]
+ *         The words. Empty when `shell-quote` cannot read the text.
+ */
+function wordsOf(part: string): string[] {
+  try {
+    return parseShellWords(part, (name) => '$' + name).flatMap((token) => {
+      if (typeof token === 'string') return [token];
+      return 'op' in token && token.op === 'glob' && 'pattern' in token ? [token.pattern as string] : [];
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Finds where the real program starts in a list of words: it skips `NAME=value` words and
+ * the wrapper words in front (`env`, `command`, `nice`, `nohup`, `exec`, `time`, `sudo`,
+ * `timeout` and the others of `shellWrappers.ts`) with their options. Wrappers may nest.
+ * An option the table does not list is skipped as one word.
+ *
+ * Args:
+ *     words::string[]
+ *         The words of one single command.
+ *
+ * Returns:
+ *     number
+ *         The index of the program word, or `words.length` when only prefix words remain.
+ */
+function programIndex(words: string[]): number {
+  let index = 0;
+  while (index < words.length) {
+    if (LEADING_ASSIGNMENT.test(words[index])) {
+      index += 1;
+      continue;
+    }
+    const wrapper = basename(words[index]);
+    if (!WRAPPERS.has(wrapper)) return index;
+    const skipsAssignments = WRAPPERS_WITH_ASSIGNMENTS.has(wrapper);
+    index += 1;
+    while (index < words.length) {
+      const word = words[index];
+      if (skipsAssignments && LEADING_ASSIGNMENT.test(word)) index += 1;
+      else if (word === '--') {
+        index += 1;
+        break;
+      } else if (!word.startsWith('-')) break;
+      else index += optionKind(wrapper, word) === 'value' ? 2 : 1;
+    }
+    if (wrapper === 'timeout') index += 1; // the duration, as in `timeout 5 ls`
+  }
+  return index;
+}
+
+/**
+ * Gives the cleaned form of one single command, so a rule that starts with the program name
+ * (`^git`) also sees `env git push`, `FOO=1 git push`, `/usr/bin/git push` and `"git" push`.
+ * The cleaned form has the quotes removed, the leading `NAME=value` words and the wrapper
+ * words dropped, the program cut to its base name, and the words joined by single spaces.
+ * `command -v rm` becomes `rm`: a known small over-block, in harnessed sessions only.
+ *
+ * Args:
+ *     part::string
+ *         One single command, as the splitter gave it.
+ *
+ * Returns:
+ *     string | undefined
+ *         The cleaned text, or undefined when nothing is left to test.
+ */
+export function cleanCommandPart(part: string): string | undefined {
+  const words = wordsOf(part);
+  const start = programIndex(words);
+  if (start >= words.length) return undefined;
+  return [basename(words[start]), ...words.slice(start + 1)].join(' ');
+}
+
 /** The compiled command patterns of each harness, by pattern text. */
 const PATTERN_CACHE = new WeakMap<Harness, Map<string, RE2JS>>();
 
@@ -163,8 +255,9 @@ function compiledPattern(harness: Harness, pattern: string): RE2JS {
 
 /**
  * Checks the `command` key: the tool is `Bash`, the command is text, and the pattern
- * matches at least one single command of it (see `splitCommandParts`). The call's
- * command is split once, and each pattern is compiled once for the harness.
+ * matches at least one single command of it (see `splitCommandParts`) as typed, or the
+ * cleaned form of that command (see `cleanCommandPart`). The call's command is split once,
+ * and each pattern is compiled once for the harness.
  *
  * Args:
  *     inputs::Inputs
@@ -392,11 +485,15 @@ export function evaluateToolCall(harness: Harness, call: ToolCall, context: Eval
   const phases = harness.phases ?? [];
   const skipped: Evaluation['skipped'] = [];
   let best: { rule: BeforeToolRule; priority: number } | undefined;
-  // Split each command text once for this call, whatever the number of command rules
+  // Split and clean each command text once for this call, whatever the number of command rules
   const splits = new Map<string, string[]>();
   const commandParts = (command: string): string[] => {
     let parts = splits.get(command);
-    if (parts === undefined) splits.set(command, (parts = splitCommandParts(command)));
+    if (parts === undefined) {
+      const typed = splitCommandParts(command);
+      const cleaned = typed.map(cleanCommandPart).filter((text): text is string => text !== undefined);
+      splits.set(command, (parts = [...typed, ...cleaned]));
+    }
     return parts;
   };
   const regexOf = (pattern: string): RE2JS => compiledPattern(harness, pattern);

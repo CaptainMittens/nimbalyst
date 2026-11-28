@@ -288,6 +288,8 @@ async function createOwnedSession(
   } as Parameters<typeof AISessionsRepository.create>[0], {
     workspacePath: scope.workspacePath,
     workspaceDefaultPath: getWorkspaceHarnessDefaultPath(scope.workspacePath),
+    // The creating session's harness rules carry over to the session it starts.
+    creatorSessionId: createdBySessionId,
   }));
   broadcastSessionCreated({ workspacePath: scope.workspacePath, sessionId, parentSessionId: workstreamId });
 

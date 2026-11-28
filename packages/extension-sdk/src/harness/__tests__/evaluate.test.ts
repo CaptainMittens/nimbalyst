@@ -506,3 +506,77 @@ describe('evaluateToolCall conditions', () => {
     expect(evaluateToolCall(harness, bash('ls'), {}).skipped).toEqual([{ ruleId: 'r', why: 'role not known' }]);
   });
 });
+
+/** Checks that a word in front of a program does not hide the program from a command rule. */
+describe('evaluateToolCall prefix words', () => {
+  /** A deny rule on the program name, and one on a list of programs. */
+  const HARNESS = make([
+    rule('no-git', { tool: 'Bash', command: '^git push\\b.*(--force|-f\\b)' }),
+    rule('no-rm', { tool: 'Bash', command: '^(rm|shred)\\b' }),
+  ]);
+
+  /**
+   * Checks that each prefix form of a force-push is denied by the `^git` rule.
+   *
+   * Args:
+   *     _name::string
+   *         The label of the case.
+   *     command::string
+   *         The whole shell command.
+   */
+  it.each([
+    ['env', 'env git push --force'],
+    ['command', 'command git push --force'],
+    ['nice', 'nice git push --force'],
+    ['nice with an option', 'nice -n 5 git push --force'],
+    ['an assignment', 'FOO=1 git push --force'],
+    ['env and an assignment', 'env FOO=1 git push --force'],
+    ['an absolute path', '/usr/bin/git push --force'],
+    ['a quoted program', '"git" push --force'],
+    ['sudo', 'sudo git push --force'],
+    ['sudo with an option value', 'sudo -u root git push --force'],
+    ['timeout', 'timeout 5 git push --force'],
+    ['timeout with an option', 'timeout -s KILL 5 git push --force'],
+    ['nohup', 'nohup git push --force'],
+    ['exec', 'exec git push --force'],
+    ['time', 'time git push --force'],
+    ['two wrappers', 'sudo env FOO=1 nice git push --force'],
+    ['a chained part', 'ls && env git push --force'],
+  ])('a force-push behind %s is a deny', (_name, command) => {
+    const result = evaluateToolCall(HARNESS, bash(command), {});
+    expect(result.decision).toBe('deny');
+    expect(result.ruleId).toBe('no-git');
+  });
+
+  /**
+   * Checks that the list rule sees the program behind a prefix word too.
+   *
+   * Args:
+   *     _name::string
+   *         The label of the case.
+   *     command::string
+   *         The whole shell command.
+   */
+  it.each([
+    ['env', 'env rm -rf x'],
+    ['an absolute path', '/bin/rm -rf x'],
+    ['an assignment', 'FOO=1 rm -rf x'],
+    ['a quoted program', "'shred' x"],
+  ])('rm behind %s is a deny', (_name, command) => {
+    expect(evaluateToolCall(HARNESS, bash(command), {}).ruleId).toBe('no-rm');
+  });
+
+  /** Checks that git as an argument of another program is not the program. */
+  it('echo git push --force is not matched by the git rule', () => {
+    expect(evaluateToolCall(HARNESS, bash('echo git push --force'), {}).decision).toBe('none');
+    expect(evaluateToolCall(HARNESS, bash('env echo git push --force'), {}).decision).toBe('none');
+  });
+
+  /**
+   * Checks the known small over-block: `command -v rm` only looks up `rm`, but the cleaned
+   * text is `rm`, so the rm rule matches. It affects harnessed sessions only and is accepted.
+   */
+  it('command -v rm is matched by the rm rule (a known small over-block)', () => {
+    expect(evaluateToolCall(HARNESS, bash('command -v rm'), {}).ruleId).toBe('no-rm');
+  });
+});
