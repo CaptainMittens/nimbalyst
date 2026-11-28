@@ -6,6 +6,11 @@
  * app's own PreToolUse hook (the check that runs before every Claude Code tool call)
  * for an answer through the test-only IPC channel `test:harness-pretooluse`.
  *
+ * Case 4 proves the Codex side the same way. The app starts its own Codex hook endpoint
+ * for the session (test-only channel `test:harness-endpoints`). The test then runs the real
+ * `codex-shell-hook.cjs` script as a child process, with the environment Codex would give
+ * it, and reads the answer on stdout.
+ *
  * Case 2 also proves that both shell-parser wasm files load: the parser must read
  * `echo $(whoami)` before the gate can call it unreadable.
  *
@@ -16,6 +21,7 @@
 
 import { test, expect, _electron } from '@playwright/test';
 import type { ElectronApplication, Page } from '@playwright/test';
+import { execFileSync } from 'child_process';
 import { randomUUID } from 'crypto';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -155,4 +161,25 @@ test('2 Claude Code: echo $(whoami) is denied harness:unreadable-command (proves
 test('3 Claude Code: echo hi is not denied', async () => {
   const r = await pre('Bash', { command: 'echo hi' });
   expect(r?.hookSpecificOutput?.permissionDecision).not.toBe('deny');
+});
+
+test('4 Codex: the hook script denies rm -rf build with no-rm', async () => {
+  const { codexHookScript, codexEnv } = await page.evaluate(
+    (payload) => (window as any).electronAPI.invoke('test:harness-endpoints', payload),
+    { sessionId, workspacePath },
+  );
+  const stdin = JSON.stringify({
+    hook_event_name: 'PreToolUse',
+    tool_use_id: 't1',
+    tool_name: 'Bash',
+    tool_input: { command: 'rm -rf build' },
+    cwd: workspacePath,
+    session_id: 'c1',
+    turn_id: 'u1',
+  });
+  const out = JSON.parse(
+    execFileSync('node', [codexHookScript], { input: stdin, env: { ...process.env, ...codexEnv } }).toString(),
+  );
+  expect(out.hookSpecificOutput.permissionDecision).toBe('deny');
+  expect(out.hookSpecificOutput.permissionDecisionReason).toContain('no-rm');
 });

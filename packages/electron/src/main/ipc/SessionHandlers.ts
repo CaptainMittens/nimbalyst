@@ -34,6 +34,8 @@ import { externalIdentityForSession } from '../services/externalSessions/Externa
 import { isLocalWikiItemId } from '../services/localWiki/localWikiItemIds';
 import { createTrailingSingleFlight } from '../utils/asyncCache';
 import { createUncommittedSessionLookup } from './uncommittedSessionLookup';
+import { prepareShellTracking } from '../services/ai/codexShellTrackingHost';
+import { codexHookScriptPath } from '../services/ai/harnessProtectedPaths';
 
 // Several listeners refresh the list on one event; eight identical calls in the
 // same millisecond each materialized every session row before the OOM abort.
@@ -978,6 +980,55 @@ export async function registerSessionHandlers() {
             undefined,
             { signal: new AbortController().signal },
         );
+    });
+
+    /**
+     * Test-only: start the Codex hook endpoint of a session, so a test can run the real
+     * Codex hook script against the real app. The handler does the same set-up that a
+     * harnessed Codex turn does, then returns the script path and the environment that
+     * Codex would give the script.
+     *
+     * The endpoint stays open until the next call for the same session, or until the app
+     * process exits. Each call closes the endpoint of an earlier call for that session first, so
+     * a test leaves no open server behind.
+     *
+     * Args:
+     *     payload.sessionId::string
+     *         The id of an existing session. Its harness stack decides the answer. Required.
+     *     payload.workspacePath::string
+     *         The workspace folder of the session. Required.
+     *
+     * Returns:
+     *     `{ codexHookScript, codexEnv }`. `codexHookScript` is the path of
+     *     `codex-shell-hook.cjs`. `codexEnv` holds `NIMBALYST_SHELL_HOOK_URL`,
+     *     `NIMBALYST_SESSION_ID` and `NIMBALYST_HARNESS=1`.
+     *
+     * Throws:
+     *     Error
+     *         When `sessionId` or `workspacePath` is missing, or when the hook script
+     *         file does not exist in this build.
+     */
+    const codexEndpointRegistrations = new Map<string, { dispose: () => void }>();
+    if (isTestEnv) process.once('exit', () => {
+        for (const registration of codexEndpointRegistrations.values()) registration.dispose();
+        codexEndpointRegistrations.clear();
+    });
+    if (isTestEnv) safeHandle('test:harness-endpoints', async (_event, payload: {
+        sessionId: string;
+        workspacePath: string;
+    }) => {
+        const { sessionId, workspacePath } = payload ?? {};
+        if (!sessionId || !workspacePath) {
+            throw new Error('test:harness-endpoints needs sessionId and workspacePath');
+        }
+        codexEndpointRegistrations.get(sessionId)?.dispose();
+        codexEndpointRegistrations.delete(sessionId);
+        const registration = await prepareShellTracking(sessionId, workspacePath, true);
+        if (!registration) {
+            throw new Error('test:harness-endpoints: the Codex hook script file is missing');
+        }
+        codexEndpointRegistrations.set(sessionId, registration);
+        return { codexHookScript: codexHookScriptPath(), codexEnv: registration.env };
     });
 
     /**

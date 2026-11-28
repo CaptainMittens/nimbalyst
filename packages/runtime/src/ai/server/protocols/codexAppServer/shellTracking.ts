@@ -13,7 +13,16 @@ export interface CodexShellTrackingRegistration {
   endTurn(): void;
   dispose(): void;
 }
-type Host = (sessionId: string, workspacePath: string) => Promise<CodexShellTrackingRegistration | undefined>;
+/**
+ * The function the host app gives to start hook tracking for one session.
+ * `harnessed` is true when the session has a harness. The host then puts
+ * `NIMBALYST_HARNESS=1` in the registration `env`, so a broken hook denies the call.
+ */
+type Host = (
+  sessionId: string,
+  workspacePath: string,
+  harnessed: boolean
+) => Promise<CodexShellTrackingRegistration | undefined>;
 let host: Host | undefined;
 /** Electron supplies observation; runtime never imports Electron services. */
 export function setCodexShellTrackingHost(value: Host | undefined): void {
@@ -79,15 +88,24 @@ export function observeCodexShellTracking(
   });
 }
 
+/**
+ * Starts hook tracking for one Codex session and builds the `-c` hook settings and the
+ * trust step for it.
+ *
+ * @param options The session options. `raw.nimbalystSessionId` names the Nimbalyst
+ *   session. `raw.nimbalystHarnessed === true` says the session has a harness.
+ * @returns The registration, the Codex arguments and the trust step, or `undefined` when
+ *   no host is set, the options have no session id or workspace, or the host gave nothing.
+ */
 export async function prepareCodexShellTracking(options: SessionOptions) {
   const id = options.raw?.nimbalystSessionId;
   if (!host || typeof id !== 'string' || !id || !options.workspacePath) return undefined;
-  const registration = await host(id, options.workspacePath);
+  const registration = await host(id, options.workspacePath, options.raw?.nimbalystHarnessed === true);
   if (!registration) return undefined;
-  const matcher = '^(Bash|apply_patch|mcp__.*)$';
+  const matcher = '^(Bash|apply_patch|mcp__.*|Agent)$';
   const group = `[{ matcher = ${JSON.stringify(
     matcher
-  )}, hooks = [{ type = "command", command = ${JSON.stringify(registration.command)}, timeout = 5 }] }]`;
+  )}, hooks = [{ type = "command", command = ${JSON.stringify(registration.command)}, timeout = 10 }] }]`;
   return {
     registration,
     args: ['-c', `hooks.PreToolUse=${group}`, '-c', `hooks.PostToolUse=${group}`],
@@ -125,7 +143,7 @@ export async function prepareCodexShellTracking(options: SessionOptions) {
       const definition = [
         {
           matcher,
-          hooks: [{ type: 'command', command: registration.command, timeout: 5 }],
+          hooks: [{ type: 'command', command: registration.command, timeout: 10 }],
         },
       ];
       return {

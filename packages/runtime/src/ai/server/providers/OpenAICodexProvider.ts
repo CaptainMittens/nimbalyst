@@ -18,6 +18,7 @@ import {
   AIProviderType,
   ModelIdentifier,
   ChatAttachment,
+  getPatternDisplayName,
 } from '../types';
 import { AgentCapabilities, BUILTIN_AGENT_CAPABILITIES } from '../agentCapabilities';
 import type { FileChangeFidelity } from '../providerFileTracking';
@@ -43,6 +44,16 @@ import { AgentProtocolTranscriptAdapter } from './agentProtocol/AgentProtocolTra
 import { buildCodexToolLookupId } from '../toolLookupIds';
 import { reverseCodexPatch, type CodexPatchKind } from './codex/patchReverse';
 import { createCodexApprovalBindings, type CodexApprovalTurn } from './codex/codexApprovalBindings';
+import { evaluateToolCall, parseHarness } from '@nimbalyst/extension-sdk/harness';
+import { decideWithGate } from '../harness/HarnessGate';
+import { hasSessionStore } from '../../adapters/sessionStore';
+import { getSessionHarness } from '../harness/getSessionHarness';
+import { HarnessUnsupportedError } from '../harness/harnessProviderSupport';
+import { stackHash, type HarnessStack } from '../harness/harnessStack';
+import { isRecord } from '../harness/protectedTargets';
+import type { McpElicitationResponse } from '../protocols/codexAppServer/types';
+import type { UserDecisionRequirement } from '../permissions/permissionPromptPolicy';
+import { buildToolDescription, generateToolPattern } from '../permissions/toolPermissionHelpers';
 
 /**
  * Codex transport selection.
@@ -112,6 +123,13 @@ const PERSISTED_APP_SERVER_NOTIFICATION_METHODS = new Set([
   'turn/failed',
   'error',
 ]);
+
+/** The harness stack of a session that has no harness. */
+const NO_HARNESS_STACK: HarnessStack = { layers: [] };
+
+/** The answers to a Codex MCP elicitation. Codex rejects `null`, so each has the full struct (#797). */
+const ELICITATION_ACCEPT: McpElicitationResponse = { action: 'accept', content: null, _meta: null };
+const ELICITATION_DECLINE: McpElicitationResponse = { action: 'decline', content: null, _meta: null };
 
 export class OpenAICodexProvider extends BaseAgentProvider {
   static readonly DEFAULT_MODEL = DEFAULT_MODELS['openai-codex'];
@@ -192,6 +210,9 @@ export class OpenAICodexProvider extends BaseAgentProvider {
   private readonly permissionService: ToolPermissionService;
   private readonly mcpConfigService: McpConfigService;
   private readonly pendingAskUserQuestions = new Map<string, PendingAskUserQuestionEntry>();
+  /** Transcript cards of the harness asks that wait for a person, by request id. */
+  private readonly harnessAskCards = new Map<string, { sessionId: string; card: string }>();
+  private harnessAskCounter = 0;
   /** Running turns by Nimbalyst session id, for Codex approval requests (#1884). */
   private readonly codexApprovalTurns = new Map<string, CodexApprovalTurn>();
   private readonly codexApprovals = createCodexApprovalBindings({
@@ -392,7 +413,12 @@ export class OpenAICodexProvider extends BaseAgentProvider {
       this.protocol = new CodexAppServerProtocol({
         apiKey,
         resolveCodexPathOverride: resolvePackagedCodexBinaryPath,
-        host: { ...this.codexApprovals.bindings, ...OpenAICodexProvider.appServerHostBindings },
+        // The harness check comes last, so no host binding can replace it.
+        host: {
+          ...this.codexApprovals.bindings,
+          ...OpenAICodexProvider.appServerHostBindings,
+          handleMcpElicitation: (params, context) => this.handleMcpElicitation(params, context),
+        },
         clientInfo: { name: 'nimbalyst', version: process.env.NIMBALYST_VERSION ?? '0.0.0' },
       });
     } else if (deps?.loadSdkModule || deps?.resolveCodexPathOverride) {
@@ -430,7 +456,10 @@ export class OpenAICodexProvider extends BaseAgentProvider {
         securityLogger: BaseAgentProvider.securityLogger ?? undefined,
         emit: (event: string, data: any) => {
           // Log the Codex approval card only when the user is really asked.
-          if (event === 'toolPermission:pending') this.codexApprovals.onPermissionPrompt(data);
+          if (event === 'toolPermission:pending') {
+            this.codexApprovals.onPermissionPrompt(data);
+            this.onHarnessAskPrompt(data);
+          }
           this.emit(event, data);
         },
       });
@@ -1058,6 +1087,11 @@ export class OpenAICodexProvider extends BaseAgentProvider {
       return;
     }
 
+    // A harness needs the app-server transport. The refusal throws before the turn starts,
+    // so the stream's own error handler below cannot turn it into a normal error chunk.
+    const harnessStack = await this.readHarnessStack(sessionId);
+    this.assertHarnessTransport(harnessStack);
+
     const agentRole = await this.getAgentRole(sessionId);
     const isMetaAgent = agentRole === 'meta-agent';
     const workflowPreset = isMetaAgent ? await this.getWorkflowPreset(sessionId) : 'default';
@@ -1170,7 +1204,9 @@ export class OpenAICodexProvider extends BaseAgentProvider {
         ? OpenAICodexProvider.additionalDirectoriesLoader(workspacePath)
         : [];
 
-      const permissionKey = codexSessionConfigurationKey(permissionDecision.permissionMode, permissionDecision.agentVerified === true, workspacePath, additionalDirectories);
+      // A changed harness stack changes the key, so the next turn starts a new app-server thread.
+      const harnessKey = harnessStack.layers.length > 0 ? `|harness:${stackHash(harnessStack)}` : '';
+      const permissionKey = codexSessionConfigurationKey(permissionDecision.permissionMode, permissionDecision.agentVerified === true, workspacePath, additionalDirectories) + harnessKey;
       let cachedLiveSession = sessionId ? this.liveProtocolSessions.get(sessionId) : undefined;
       if (
         sessionId &&
@@ -1246,7 +1282,8 @@ export class OpenAICodexProvider extends BaseAgentProvider {
           systemPrompt,
           abortSignal: abortController.signal,
           agentVerified: permissionDecision.agentVerified === true,
-          codexConfigOverrides: this.buildCodexConfigOverrides(mcpServers),
+          codexConfigOverrides: { ...this.buildCodexConfigOverrides(mcpServers), ...this.harnessConfigOverrides(harnessStack) },
+          ...(harnessStack.layers.length > 0 ? { nimbalystHarnessed: true } : {}),
           ...(codexEnv ? { codexEnv } : {}),
           ...(this.config?.effortLevel ? { effortLevel: this.config.effortLevel } : {}),
           ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
@@ -1613,6 +1650,246 @@ export class OpenAICodexProvider extends BaseAgentProvider {
         this.createPermissionResultMessage(requestId, response, respondedBy)
       );
     }
+  }
+
+  /**
+   * Tells why a waiting permission prompt needs a person.
+   *
+   * @param requestId - The request id of the prompt.
+   * @returns 'escalated', 'hook-ask' or 'harness-ask' for a prompt that waits for that reason,
+   *   or undefined for a normal prompt or an id with no waiting prompt.
+   */
+  public getPendingPromptReason(requestId: string): UserDecisionRequirement | undefined {
+    return this.permissionService.getPendingReason(requestId);
+  }
+
+  /**
+   * Gives the permission service of this provider, for code that must open a human-only prompt.
+   *
+   * @returns The service. This provider always has one.
+   */
+  public getToolPermissionService(): ToolPermissionService | null {
+    return this.permissionService;
+  }
+
+  /**
+   * Reads the harness stack of a session before a turn starts.
+   *
+   * @param sessionId - The Nimbalyst session id. Undefined means no session, so no harness.
+   * @returns The stack. A session with no harness gives a stack with no layers. So does a host
+   *   that set no session store (the app always sets one), because no session can hold a harness there.
+   * @throws Error when the stack cannot be read. A turn must not start without a known stack.
+   */
+  private async readHarnessStack(sessionId: string | undefined): Promise<HarnessStack> {
+    if (!sessionId || !hasSessionStore()) return NO_HARNESS_STACK;
+    try {
+      return await getSessionHarness(sessionId);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`The harness of this session could not be read: ${reason}`);
+    }
+  }
+
+  /**
+   * Refuses a harnessed session on the old SDK transport. That transport has no way to check a call.
+   *
+   * @param stack - The harness stack of the session.
+   * @throws HarnessUnsupportedError when the transport is 'sdk' and the stack has a layer.
+   */
+  private assertHarnessTransport(stack: HarnessStack): void {
+    if (this.transport === 'sdk' && stack.layers.length > 0) {
+      throw new HarnessUnsupportedError('openai-codex');
+    }
+  }
+
+  /**
+   * Builds the Codex config that a harness needs. Codex has no gate for its own web search,
+   * so a harness that denies or asks for WebSearch turns the tool off for the whole session.
+   *
+   * @param stack - The harness stack of the session.
+   * @returns `{ web_search: 'disabled' }` when a layer would deny or ask for a WebSearch call.
+   *   Otherwise an empty object. A layer that does not parse adds nothing (the gate denies then).
+   */
+  private harnessConfigOverrides(stack: HarnessStack): Record<string, unknown> {
+    for (const layer of stack.layers) {
+      const harness = parseHarness(layer.text).harness;
+      if (!harness) continue;
+      const { decision } = evaluateToolCall(harness, { tool: 'WebSearch', input: {}, cwd: '' }, {});
+      if (decision === 'deny' || decision === 'ask') return { web_search: 'disabled' };
+    }
+    return {};
+  }
+
+  /**
+   * Finds the Nimbalyst session that owns a Codex thread.
+   *
+   * @param threadId - The Codex thread id from the request.
+   * @returns The Nimbalyst session id, or undefined when no live session has that thread.
+   */
+  private sessionIdForThread(threadId: string): string | undefined {
+    for (const [sessionId, session] of this.liveProtocolSessions) {
+      if (session.id === threadId) return sessionId;
+    }
+    return undefined;
+  }
+
+  /**
+   * Reads the parts of a Codex MCP elicitation that the harness needs.
+   *
+   * @param params - The request params from Codex. The shape is not checked by the protocol.
+   * @returns The thread id, the tool name in the form `mcp__<server>__<tool>` (the server from
+   *   `serverName`, the tool from `_meta.tool_name` only), and the tool input (`_meta.tool_params`).
+   *   `_meta.tool_title` is a display title, not a tool id, so it is never used as a name.
+   *   A part that is missing stays undefined.
+   */
+  private readElicitation(params: unknown): { threadId?: string; toolName?: string; toolInput?: unknown } {
+    const request = isRecord(params) ? params : {};
+    const meta = isRecord(request._meta) ? request._meta : {};
+    const server = typeof request.serverName === 'string' ? request.serverName : undefined;
+    const tool = typeof meta.tool_name === 'string' ? meta.tool_name : undefined;
+    return {
+      threadId: typeof request.threadId === 'string' ? request.threadId : undefined,
+      toolName: server && tool ? `mcp__${server}__${tool}` : undefined,
+      toolInput: meta.tool_params,
+    };
+  }
+
+  /**
+   * Answers a Codex MCP elicitation. Codex raises one before it runs an MCP tool. The harness
+   * decides: deny answers decline, ask opens a prompt that only a person can answer, and no
+   * decision answers accept, as the protocol did before the harness.
+   *
+   * The session comes from the context that the protocol passes (the session that started the
+   * Codex child). Only when the context names no session does the provider look the thread up
+   * among its live sessions. A request that maps to no session has no harness this provider can
+   * read, so it answers accept. A harnessed session whose tool name cannot be read answers decline.
+   *
+   * @param params - The request params from Codex.
+   * @param context - The session context from the protocol. Its `nimbalystSessionId` is used first.
+   * @returns The elicitation answer. It never throws.
+   */
+  private async handleMcpElicitation(
+    params: unknown,
+    context?: { nimbalystSessionId?: string },
+  ): Promise<McpElicitationResponse> {
+    const elicited = this.readElicitation(params);
+    const sessionId = context?.nimbalystSessionId
+      ?? (elicited.threadId ? this.sessionIdForThread(elicited.threadId) : undefined);
+    if (!sessionId) return ELICITATION_ACCEPT;
+    if (!elicited.toolName) return this.answerUnnamedElicitation(sessionId);
+
+    const toolInput = elicited.toolInput ?? {};
+    const decision = await decideWithGate(
+      {
+        sessionId,
+        provider: this.getProviderName(),
+        toolName: elicited.toolName,
+        toolInput,
+        cwd: this.codexApprovalTurns.get(sessionId)?.workspacePath ?? '',
+      },
+      getSessionHarness,
+    );
+    switch (decision.kind) {
+      case 'deny':
+        return ELICITATION_DECLINE;
+      case 'ask':
+        return this.askPersonAboutElicitation(sessionId, elicited.toolName, toolInput, decision.reason);
+      case 'no-decision':
+        return ELICITATION_ACCEPT;
+    }
+  }
+
+  /**
+   * Answers an elicitation whose tool the harness cannot name. The gate cannot judge such a call,
+   * so a harnessed session declines it and a session with no harness accepts it.
+   *
+   * @param sessionId - The Nimbalyst session id.
+   * @returns decline when the session has a harness layer or its stack cannot be read, else accept.
+   */
+  private async answerUnnamedElicitation(sessionId: string): Promise<McpElicitationResponse> {
+    try {
+      const stack = await getSessionHarness(sessionId);
+      return stack.layers.length > 0 ? ELICITATION_DECLINE : ELICITATION_ACCEPT;
+    } catch {
+      return ELICITATION_DECLINE;
+    }
+  }
+
+  /**
+   * Opens a prompt that only a person can answer, for a harness ask on an MCP tool.
+   *
+   * @param sessionId - The Nimbalyst session id.
+   * @param toolName - The tool in the form `mcp__<server>__<tool>`.
+   * @param toolInput - The input of the call.
+   * @param reason - The reason text of the harness rule. The prompt shows it.
+   * @returns accept when the person allows. decline when the person denies, when no turn is
+   *   running to show the prompt in, and when the prompt fails or the turn stops.
+   */
+  private async askPersonAboutElicitation(
+    sessionId: string,
+    toolName: string,
+    toolInput: unknown,
+    reason: string,
+  ): Promise<McpElicitationResponse> {
+    const turn = this.codexApprovalTurns.get(sessionId);
+    if (!turn) return ELICITATION_DECLINE;
+    const requestId = `codex-harness-ask-${sessionId}-${Date.now()}-${++this.harnessAskCounter}`;
+    const pattern = generateToolPattern(toolName, toolInput);
+    const patternDisplayName = getPatternDisplayName(pattern);
+    const toolDescription = `${buildToolDescription(toolName, toolInput)}\n${reason}`;
+    this.harnessAskCards.set(requestId, {
+      sessionId,
+      card: JSON.stringify({
+        type: 'nimbalyst_tool_use',
+        id: requestId,
+        name: 'ToolPermission',
+        input: {
+          suppressAlwaysAllowRule: true,
+          requestId,
+          toolName,
+          rawCommand: toolDescription,
+          pattern,
+          patternDisplayName,
+          isDestructive: true,
+          warnings: [],
+          workspacePath: turn.workspacePath,
+        },
+      }),
+    });
+    try {
+      const answer = await this.permissionService.requestToolPermission({
+        requestId,
+        sessionId,
+        workspacePath: turn.workspacePath,
+        permissionsPath: turn.permissionsPath,
+        toolName,
+        toolInput,
+        pattern,
+        patternDisplayName,
+        toolDescription,
+        isDestructive: true,
+        signal: turn.signal,
+        requiresUserDecision: 'harness-ask',
+      });
+      return answer.decision === 'allow' ? ELICITATION_ACCEPT : ELICITATION_DECLINE;
+    } catch (error) {
+      console.error('[CODEX] harness ask failed; declining', { requestId, error });
+      return ELICITATION_DECLINE;
+    } finally {
+      this.harnessAskCards.delete(requestId);
+    }
+  }
+
+  /**
+   * Writes the transcript card of a harness ask when the permission service shows the prompt.
+   * Called from the service's `toolPermission:pending` event. Other prompts do nothing here.
+   *
+   * @param event - The event data. Only `requestId` is read.
+   */
+  private onHarnessAskPrompt(event: { requestId?: string }): void {
+    const entry = event.requestId ? this.harnessAskCards.get(event.requestId) : undefined;
+    if (!entry) return;
+    void this.logAgentMessageBestEffort(entry.sessionId, 'output', entry.card);
   }
 
   public resolveAskUserQuestion(

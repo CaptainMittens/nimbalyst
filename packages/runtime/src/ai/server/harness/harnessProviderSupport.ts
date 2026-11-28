@@ -9,9 +9,11 @@ import type { HarnessStack } from './harnessStack';
 /**
  * The provider ids that have a harness adapter. Each later task that adds an adapter
  * adds one id here. The voice id `openai-realtime` is not a provider id in the runtime,
- * so it is never on this list.
+ * so it is never on this list. `openai-codex` is on the list for the app-server transport,
+ * which runs the hook script. The id has no transport part, so this check cannot tell the
+ * old `sdk` transport apart.
  */
-const HARNESS_SUPPORTED_PROVIDERS: readonly string[] = ['claude-code'];
+const HARNESS_SUPPORTED_PROVIDERS: readonly string[] = ['claude-code', 'openai-codex'];
 
 /** Providers that run no agent and no tool calls, so a harness has nothing to block there. */
 const NO_TOOL_PROVIDERS: readonly string[] = ['system'];
