@@ -1,0 +1,6 @@
+/**
+ * The runtime's harness export (`@nimbalyst/runtime/ai/server/harness`).
+ * Later tasks add their re-export line here.
+ */
+export { snapshotLayer, childStack, forkStack, stackHash } from './harnessStack';
+export type { HarnessLayer, HarnessStack } from './harnessStack';
