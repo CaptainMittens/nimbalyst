@@ -14,8 +14,8 @@ import { parseHarness } from '../schema.js';
 import type { Harness } from '../schema.js';
 
 /**
- * Reads one starter template into a typed harness. The templates stay in the
- * agent-harness extension, so the test reads the `.harness` file from disk.
+ * Reads one starter template into a typed harness. The test keeps its own copies of
+ * the templates in the `fixtures` folder, so the test reads the `.harness` file from disk.
  *
  * Args:
  *     name::string
@@ -27,10 +27,7 @@ import type { Harness } from '../schema.js';
  */
 const load = (name: string): Harness =>
   parseHarness(
-    readFileSync(
-      new URL(`../../../../extensions/agent-harness/src/templates/${name}.harness`, import.meta.url),
-      'utf8',
-    ),
+    readFileSync(new URL(`./fixtures/${name}.harness`, import.meta.url), 'utf8'),
   ).harness!;
 
 /**
