@@ -17,8 +17,8 @@ export const SESSION_OWNER_KEY = 'sessionOwner';
 export const OWNER_METADATA_KEY = 'ownerMetadata';
 export const SESSION_DIRECTIVE_KEY = 'sessionDirective';
 // The harness stack and the stop flag are written by the host only (stamp at create, the stop path).
-const HARNESS_KEY = 'harness';
-const STOPPED_BY_KEY = 'stoppedBy';
+export const HARNESS_KEY = 'harness';
+export const STOPPED_BY_KEY = 'stoppedBy';
 
 /**
  * The owner-bag write. Ordinary metadata writes (`updateMetadata`) drop the

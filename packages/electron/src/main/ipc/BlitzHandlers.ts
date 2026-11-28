@@ -227,18 +227,6 @@ export function registerBlitzHandlers(): void {
         const assignment = worktreeAssignments[i];
 
         try {
-          // Generate unique name (adding each created name to the set to prevent collisions)
-          const worktreeName = gitWorktreeService.generateUniqueWorktreeName(existingNames);
-          existingNames.add(worktreeName);
-
-          // Create git worktree (createWorktree handles locking internally)
-          const gitWorktree = await gitWorktreeService.createWorktree(workspacePath, { name: worktreeName });
-
-          // Store worktree record
-          await worktreeStore.create(gitWorktree);
-
-          worktreeResults.push({ success: true, worktree: gitWorktree });
-
           // Create session for this worktree, linked to blitz via parent_session_id
           const sessionId = crypto.randomUUID();
 
@@ -257,16 +245,30 @@ export function registerBlitzHandlers(): void {
           modelLabelIndexes.set(baseLabel, labelIndex);
           const sessionTitle = totalForLabel > 1 ? `${baseLabel}-${labelIndex}` : baseLabel;
 
-          await AISessionsRepository.create(await stampHarnessMetadata({
+          // Stamp before the git worktree is made, so a refused stamp leaves no orphan worktree.
+          const stamped = await stampHarnessMetadata({
             id: sessionId,
             provider,
             model,
             sessionType: 'session',
             title: sessionTitle,
             workspaceId: workspacePath,
-            worktreeId: gitWorktree.id,
             parentSessionId: blitzId,
-          }, { workspacePath, workspaceDefaultPath: getWorkspaceHarnessDefaultPath(workspacePath) }));
+          }, { workspacePath, workspaceDefaultPath: getWorkspaceHarnessDefaultPath(workspacePath) });
+
+          // Generate unique name (adding each created name to the set to prevent collisions)
+          const worktreeName = gitWorktreeService.generateUniqueWorktreeName(existingNames);
+          existingNames.add(worktreeName);
+
+          // Create git worktree (createWorktree handles locking internally)
+          const gitWorktree = await gitWorktreeService.createWorktree(workspacePath, { name: worktreeName });
+
+          // Store worktree record
+          await worktreeStore.create(gitWorktree);
+
+          worktreeResults.push({ success: true, worktree: gitWorktree });
+
+          await AISessionsRepository.create({ ...stamped, worktreeId: gitWorktree.id });
 
           sessionIds.push(sessionId);
 

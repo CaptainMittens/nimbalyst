@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
     create: vi.fn(async () => {}),
   },
   createSession: vi.fn(),
+  gitCreateWorktree: vi.fn(),
   queuePrompt: vi.fn(),
   sessionRepoCreate: vi.fn(async () => {}),
   sessionRepoGet: vi.fn(),
@@ -47,7 +48,7 @@ vi.mock('../../GitWorktreeService', () => ({
     getExistingWorktreeDirectories() { return [] as string[]; }
     async getAllBranchNames() { return [] as string[]; }
     generateUniqueWorktreeName() { return 'brave-otter'; }
-    async createWorktree() { return { id: 'wt-1', name: 'brave-otter', branch: 'brave-otter', path: '/tmp/wt' }; }
+    async createWorktree() { mocks.gitCreateWorktree(); return { id: 'wt-1', name: 'brave-otter', branch: 'brave-otter', path: '/tmp/wt' }; }
   },
 }));
 vi.mock('../../WorktreeStore', () => ({ createWorktreeStore: () => mocks.worktreeStore }));
@@ -55,6 +56,7 @@ vi.mock('../../RepositoryManager', () => ({ getQueuedPromptsStore: () => ({ crea
 vi.mock('../../../database/initialize', () => ({ getDatabase: () => ({}) }));
 vi.mock('../../../file/GitRefWatcher', () => ({ gitRefWatcher: { start: async () => {} } }));
 
+import { getWorkspaceHarnessDefaultPath } from '../../../utils/store';
 import {
   registerMobileCreateSessionHandler,
   registerMobileCreateWorktreeHandler,
@@ -406,6 +408,20 @@ describe('mobile create-worktree request handling', () => {
       requestId: 'req-4',
       success: true,
     });
+  });
+
+  it('makes no git worktree and no session row when the harness stamp refuses', async () => {
+    // A default harness file that does not exist makes the stamp throw.
+    vi.mocked(getWorkspaceHarnessDefaultPath).mockReturnValueOnce('/nonexistent/default.harness');
+    const { provider, captured } = fakeProvider(async () => ({ published: true, publishedSessionIds: [] }));
+    registerMobileCreateWorktreeHandler(provider as never, requestContext());
+
+    await captured.worktree!({ requestId: 'req-stamp', projectId: '/workspace' });
+
+    expect(mocks.gitCreateWorktree).not.toHaveBeenCalled();
+    expect(mocks.worktreeStore.create).not.toHaveBeenCalled();
+    expect(mocks.sessionRepoCreate).not.toHaveBeenCalled();
+    expect(provider.sendCreateWorktreeResponse.mock.calls[0][0]).toMatchObject({ requestId: 'req-stamp', success: false });
   });
 
   it('reports a retryable unpublished worktree row as failure', async () => {

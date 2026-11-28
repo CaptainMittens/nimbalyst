@@ -7,8 +7,10 @@ import { toMillis } from '../utils/timestampUtils';
 import { parseJsonObjectColumn } from '../utils/jsonColumn';
 import { assertSessionCreation, SESSION_DESCENDANTS_CTE, computeDescendantStats, publishSubtreeArchive, wrapSessionHierarchyWrites, deleteSessionAndLiftChildren, type HierarchyStatement } from './sessionHierarchy';
 import {
+  HARNESS_KEY,
   OWNER_METADATA_KEY,
   SESSION_OWNER_KEY,
+  STOPPED_BY_KEY,
   readSessionOwner,
   stripOwnerControlledMetadata,
 } from './extensionSessions/sessionOwnership';
@@ -541,6 +543,16 @@ export function createPGLiteSessionStore(db: PGliteLike, ensureDbReady?: EnsureR
           ...stripOwnerControlledMetadata(createMetadata),
           [SESSION_OWNER_KEY]: existingMetadata[SESSION_OWNER_KEY],
           [OWNER_METADATA_KEY]: existingMetadata[OWNER_METADATA_KEY] ?? {},
+        };
+      }
+      // The harness stack is a snapshot taken at the first create, and the stop flag is
+      // written by the host. A create on an existing row keeps both and ignores the incoming ones.
+      if (existingMetadata) {
+        const { [HARNESS_KEY]: _newStack, [STOPPED_BY_KEY]: _newStop, ...incoming } = createMetadata;
+        createMetadata = {
+          ...incoming,
+          ...(HARNESS_KEY in existingMetadata ? { [HARNESS_KEY]: existingMetadata[HARNESS_KEY] } : {}),
+          ...(STOPPED_BY_KEY in existingMetadata ? { [STOPPED_BY_KEY]: existingMetadata[STOPPED_BY_KEY] } : {}),
         };
       }
 

@@ -581,6 +581,56 @@ export class MetaAgentService {
     const sessionId = randomUUID();
     const releaseCapacity = await reserveChildSpawnCapacity(workspaceKey, metaSessionId, sessionId);
     try {
+      // Read-only tool segregation: persist a restricted capability scope so the
+      // child is granted only the matching dev tools at turn time (an analyze
+      // child physically cannot run_command, so it cannot build or claim to).
+      const childToolScope =
+        args.toolScope === 'read' || args.toolScope === 'write' ? args.toolScope : undefined;
+
+      // Reasoning effort: every turn reads it back out of session metadata
+      // (MessageStreamingHandler for codex/others, buildClaudeCodeRuntimeConfig
+      // for claude-code). Clamp to the resolved model's ceiling so the child's
+      // effort selector displays the same level the provider will actually run
+      // at, rather than a level the transport would silently lower. Writing
+      // nothing leaves the child on the app-wide default.
+      const childEffortLevel = requestedEffortLevel
+        ? clampEffortLevel(requestedEffortLevel, normalizedModel)
+        : undefined;
+
+      // Everything a reader must never see missing goes in the insert itself:
+      // notifyParent written after the prompt was queued let a fast child settle
+      // notify a parent that asked not to be told. A child of an extension-owned
+      // session inherits the owner (never the directive).
+      const childMetadata: Record<string, unknown> = {
+        ...inheritedOwnership(callerMetadata),
+        ...(childToolScope ? { toolScope: childToolScope } : {}),
+        ...(childEffortLevel ? { effortLevel: childEffortLevel } : {}),
+        ...childReportingMetadata(args.childReporting, metaSessionId),
+        ...(args.parentSessionIdOverride === null && !args.useWorktree ? { isolated: true } : {}),
+      };
+
+      // Stamp once, before any git worktree is made, so a refused stamp leaves no orphan
+      // worktree. The retry beside the caller reuses the stamped payload.
+      const stamped = await stampHarnessMetadata({
+        id: sessionId,
+        provider,
+        model: normalizedModel,
+        title,
+        workspaceId: workspaceKey,
+        agentRole: 'standard',
+        createdBySessionId: metaSessionId,
+        // When the meta-agent (or any caller of spawn_session) supplies an
+        // explicit title, treat the session as already named. claude-code reads
+        // this flag (via documentContext.hasBeenNamed) to set hasOutOfBandNaming
+        // and suppress in-band self-naming, so the child keeps the parent's title.
+        hasBeenNamed: callerProvidedTitle,
+        metadata: childMetadata,
+      }, {
+        workspacePath: workspaceKey,
+        workspaceDefaultPath: getWorkspaceHarnessDefaultPath(workspaceKey),
+        creatorSessionId: metaSessionId,
+      });
+
       let worktreeId: string | null = null;
       let worktreePath: string | null = null;
 
@@ -651,57 +701,8 @@ export class MetaAgentService {
       // Spawned sessions keep their configured role; parentage carries the tree.
 
 
-      // Read-only tool segregation: persist a restricted capability scope so the
-      // child is granted only the matching dev tools at turn time (an analyze
-      // child physically cannot run_command, so it cannot build or claim to).
-      const childToolScope =
-        args.toolScope === 'read' || args.toolScope === 'write' ? args.toolScope : undefined;
-
-      // Reasoning effort: every turn reads it back out of session metadata
-      // (MessageStreamingHandler for codex/others, buildClaudeCodeRuntimeConfig
-      // for claude-code). Clamp to the resolved model's ceiling so the child's
-      // effort selector displays the same level the provider will actually run
-      // at, rather than a level the transport would silently lower. Writing
-      // nothing leaves the child on the app-wide default.
-      const childEffortLevel = requestedEffortLevel
-        ? clampEffortLevel(requestedEffortLevel, normalizedModel)
-        : undefined;
-
-      // Everything a reader must never see missing goes in the insert itself:
-      // notifyParent written after the prompt was queued let a fast child settle
-      // notify a parent that asked not to be told. A child of an extension-owned
-      // session inherits the owner (never the directive).
-      const childMetadata: Record<string, unknown> = {
-        ...inheritedOwnership(callerMetadata),
-        ...(childToolScope ? { toolScope: childToolScope } : {}),
-        ...(childEffortLevel ? { effortLevel: childEffortLevel } : {}),
-        ...childReportingMetadata(args.childReporting, metaSessionId),
-        ...(args.parentSessionIdOverride === null && !args.useWorktree ? { isolated: true } : {}),
-      };
-
-      // Stamp once, before the create. The retry beside the caller reuses the stamped payload.
-      const stamped = await stampHarnessMetadata({
-        id: sessionId,
-        provider,
-        model: normalizedModel,
-        title,
-        workspaceId: workspaceKey,
-        worktreeId: worktreeId ?? undefined,
-        agentRole: 'standard',
-        createdBySessionId: metaSessionId,
-        // When the meta-agent (or any caller of spawn_session) supplies an
-        // explicit title, treat the session as already named. claude-code reads
-        // this flag (via documentContext.hasBeenNamed) to set hasOutOfBandNaming
-        // and suppress in-band self-naming, so the child keeps the parent's title.
-        hasBeenNamed: callerProvidedTitle,
-        metadata: childMetadata,
-      }, {
-        workspacePath: workspaceKey,
-        workspaceDefaultPath: getWorkspaceHarnessDefaultPath(workspaceKey),
-        creatorSessionId: metaSessionId,
-      });
       const treeParentId = await createUnderParentOrBeside(
-        parentSessionId => AISessionsRepository.create({ ...stamped, parentSessionId }),
+        parentSessionId => AISessionsRepository.create({ ...stamped, worktreeId: worktreeId ?? undefined, parentSessionId }),
         preferredParentId,
         besideCallerParentId,
       );
