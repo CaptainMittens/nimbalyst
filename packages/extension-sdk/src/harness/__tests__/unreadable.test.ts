@@ -33,8 +33,27 @@ describe('findUnreadableShell', () => {
     [17, '$SHELL -c x'], // a program name decided at run time
     [18, "sudo bash -c 'rm x'"], // a wrapper outside the brief's prefix list
     [19, "docker exec c bash -c 'rm x'"], // a shell with -c after a program that is not a wrapper
+    [20, "command eval 'id'"], // eval after a wrapper
+    [21, "builtin eval 'id'"],
+    [22, 'nice eval x'],
+    [23, 'sudo xargs id'], // xargs after a wrapper
+    [24, 'ls | env xargs id'],
+    [25, "\\bash -c 'id'"], // an escape hides the shell name
+    [26, "b\\ash -c 'id'"],
+    [27, "/bin/ba?h -c 'id'"], // a glob hides the shell name
+    [28, "/bin/b*sh -c 'id'"],
+    [29, "bash $F 'id'"], // a word decided at run time may be -c
+    [30, "bash -'c' 'id'"],
+    [31, "fish -c 'id'"],
+    [32, "trap 'id' EXIT"],
+    [33, "su -c 'id' root"],
   ])('case %i is unreadable', (_n, cmd) => {
     expect(typeof findUnreadableShell(cmd)).toBe('string');
+  });
+
+  it('a command with 200,000 words returns the too-large reason, not a throw', () => {
+    const reason = findUnreadableShell(`echo ${'a '.repeat(200_000)}`);
+    expect(reason).toContain('too large');
   });
 
   it('a quoted fixed program name is readable', () => {

@@ -28,16 +28,22 @@ export type ShellParserPaths = {
 const MAX_NODES = 100_000;
 
 /** Program names that start a new shell. */
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
+
+/** Programs that run a text string with `-c`: every shell, and `su` (it runs the string as another user). */
+const STRING_RUNNERS = new Set([...SHELLS, 'su']);
 
 /** Programs that run another program, so a shell after them is still a shell that runs. */
 const WRAPPERS = new Set(['env', 'command', 'builtin', 'exec', 'nice', 'nohup', 'time', 'sudo', 'doas', 'timeout']);
 
-/** Programs that run text as commands (`eval`) or build commands from input (`xargs`). */
-const COMMAND_BUILDERS = new Set(['eval', 'xargs']);
+/** Programs that run text as commands (`eval`, `trap`) or build commands from input (`xargs`). */
+const COMMAND_BUILDERS = new Set(['eval', 'xargs', 'trap']);
 
-/** A flag group that holds `c`, such as `-c`, `-lc` or `-xc`. A shell runs its next word with it. */
-const RUN_STRING_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
+/** A flag group that holds `c` (`-c`, `-lc`, `-xc`) or `--command`. The program runs a text string with it. */
+const RUN_STRING_FLAG = /^(--command(=.*)?|-[A-Za-z]*c[A-Za-z]*)$/;
+
+/** Characters that make a plain word hide its real text: an escape, a glob or a home folder (`b\ash`, `/bin/ba?h`). */
+const HIDING_CHARS = /[\\*?[\]~]/;
 
 const REASON_SPLIT = 'Split the command into simple commands';
 
@@ -94,6 +100,8 @@ type Word = { text: string | null };
 function fixedText(node: Node): string | null {
   switch (node.type) {
     case 'word':
+      // Escapes and globs change what the shell runs, so such a word has no fixed text.
+      return HIDING_CHARS.test(node.text) ? null : node.text;
     case 'number':
       return node.text;
     case 'raw_string':
@@ -124,22 +132,49 @@ function isShellWord(word: Word): boolean {
   return word.text !== null && SHELLS.has(baseName(word.text));
 }
 
+/** True when the word is a program that runs a text string with `-c`: a shell or `su`. */
+function isStringRunner(word: Word): boolean {
+  return word.text !== null && STRING_RUNNERS.has(baseName(word.text));
+}
+
+/** True when the command's program is a wrapper such as `env` or `nice`, so the words after it may name the real program. */
+function isWrapped(words: Word[]): boolean {
+  return words[0].text !== null && WRAPPERS.has(baseName(words[0].text));
+}
+
 /**
- * Finds the position of a shell that the command starts. The shell may be the program itself,
- * or come after a wrapper such as `env` or `nice`. A word the shell decides at run time counts
- * as a possible shell when it follows a wrapper. Returns -1 when the command starts no shell.
+ * Finds the first word that the command runs as a shell: the program itself, or a word after a
+ * wrapper. Returns -1 when the command starts no shell. Only fixed text counts here.
  */
 function shellPosition(words: Word[]): number {
   if (words.length === 0) return -1;
   if (isShellWord(words[0])) return 0;
-  const wrapper = words[0].text !== null && WRAPPERS.has(baseName(words[0].text));
-  if (!wrapper) return -1;
-  return words.findIndex((word, index) => index > 0 && (isShellWord(word) || word.text === null));
+  return isWrapped(words) ? words.findIndex((word, index) => index > 0 && isShellWord(word)) : -1;
 }
 
-/** True when a shell word with the `-c` flag (or a flag group that holds `c`) comes after the given position. */
+/** True when the program, or a word after a wrapper, is `eval`, `xargs` or `trap`. */
+function startsCommandBuilder(words: Word[]): boolean {
+  const isBuilder = (word: Word) => word.text !== null && COMMAND_BUILDERS.has(baseName(word.text));
+  return isBuilder(words[0]) || (isWrapped(words) && words.slice(1).some(isBuilder));
+}
+
+/**
+ * True when the string runner at `from` takes a text string to run. That is a `-c` flag group
+ * (or `--command`) anywhere after it, or a word the shell decides at run time before the first
+ * file operand (`bash $F 'id'` and `bash -'c' 'id'` may both mean `bash -c 'id'`).
+ */
 function hasRunStringFlag(words: Word[], from: number): boolean {
-  return words.slice(from + 1).some((word) => word.text !== null && RUN_STRING_FLAG.test(word.text));
+  let sawOperand = false;
+  for (const word of words.slice(from + 1)) {
+    if (word.text === null) {
+      if (!sawOperand) return true;
+    } else if (RUN_STRING_FLAG.test(word.text)) {
+      return true;
+    } else if (!word.text.startsWith('-')) {
+      sawOperand = true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -158,13 +193,17 @@ function checkCommand(command: Node): string | null {
   const words = commandWords(command);
   if (words.length === 0) return null;
   if (words[0].text === null) return REASONS.dynamicName;
-  if (COMMAND_BUILDERS.has(baseName(words[0].text))) return REASONS.builder;
+  if (startsCommandBuilder(words)) return REASONS.builder;
 
-  // A shell with `-c` can sit anywhere in the words (after `env`, `sudo`, `nice -n 5`, and so on).
-  const firstShell = words.findIndex(isShellWord);
-  if (firstShell >= 0 && hasRunStringFlag(words, firstShell)) return REASONS.shellString;
+  // A shell (or `su`) with `-c` can sit anywhere in the words (after `env`, `sudo`, `nice -n 5`, `docker exec c`).
+  const runner = words.findIndex(isStringRunner);
+  if (runner >= 0 && hasRunStringFlag(words, runner)) return REASONS.shellString;
+  // After a wrapper, a word decided at run time may be the shell itself (`env $SH -c x`).
+  if (isWrapped(words)) {
+    const dynamic = words.findIndex((word, index) => index > 0 && word.text === null);
+    if (dynamic >= 0 && hasRunStringFlag(words, dynamic)) return REASONS.shellString;
+  }
   const position = shellPosition(words);
-  if (position >= 0 && hasRunStringFlag(words, position)) return REASONS.shellString;
   if (position >= 0 && readsStandardInput(words, position)) return REASONS.shellInput;
   // A here-doc or here-string that feeds a shell hands it text to run.
   const feeds = command.namedChildren.some((child) => child.type === 'heredoc_redirect' || child.type === 'herestring_redirect');
@@ -174,7 +213,11 @@ function checkCommand(command: Node): string | null {
 
 /** True when the `command` node starts a shell (see `shellPosition`). */
 function startsShell(command: Node): boolean {
-  return command.type === 'command' && shellPosition(commandWords(command)) >= 0;
+  if (command.type !== 'command') return false;
+  const words = commandWords(command);
+  if (words.length === 0) return false;
+  // After a wrapper, a word decided at run time may be the shell (`curl x | env "$SH"`).
+  return shellPosition(words) >= 0 || (isWrapped(words) && words.slice(1).some((word) => word.text === null));
 }
 
 /** The `command` node of a pipeline stage. A stage with redirects wraps its command in a `redirected_statement`. */
@@ -263,7 +306,10 @@ export function findUnreadableShell(command: string): string | null {
       if (visited > MAX_NODES) return REASONS.tooLarge;
       const { reason, skipChildren } = checkNode(node);
       if (reason) return reason;
-      if (!skipChildren) stack.push(...node.namedChildren);
+      if (skipChildren) continue;
+      // A loop, not `push(...children)`: a command with 200,000 words would overflow the call arguments.
+      for (const child of node.namedChildren) stack.push(child);
+      if (visited + stack.length > MAX_NODES) return REASONS.tooLarge;
     }
     return null;
   } finally {
