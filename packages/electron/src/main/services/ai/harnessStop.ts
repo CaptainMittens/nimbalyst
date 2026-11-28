@@ -16,6 +16,7 @@ import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories
 import { assertHarnessSupported } from '@nimbalyst/runtime/ai/server/harness';
 import { getSessionHarness } from '@nimbalyst/runtime/ai/adapters/sessionStore';
 import { database } from '../../database/PGLiteDatabaseWorker';
+import { logger } from '../../utils/logger';
 import { STOPPED_BY_KEY } from '../extensionSessions/sessionOwnership';
 import { getQueuedPromptsStore } from '../RepositoryManager';
 
@@ -56,6 +57,12 @@ export interface HarnessStatus {
 type Interrupter = (sessionId: string) => Promise<unknown>;
 
 const stoppedSessions = new Map<string, HarnessStopState>();
+/**
+ * Session ids whose stored `stoppedBy` is already in the flag map. A session is read from
+ * the store once. After that, stop and resume keep the flag current, so a turn on a
+ * session without a harness costs no extra read.
+ */
+const hydratedSessions = new Set<string>();
 let interrupter: Interrupter | null = null;
 
 /**
@@ -101,7 +108,9 @@ export function markHarnessStopped(sessionId: string, reason = '', at: number = 
 }
 
 /**
- * Clears the in-memory stop flag. The durable copy stays as it is.
+ * Clears the in-memory stop flag and forgets that the session was read from the store,
+ * so the next `hydrateStoppedFlag` reads the stored copy again. The durable copy stays
+ * as it is.
  *
  * Args:
  *     sessionId::string
@@ -109,6 +118,7 @@ export function markHarnessStopped(sessionId: string, reason = '', at: number = 
  */
 export function clearHarnessStoppedFlag(sessionId: string): void {
   stoppedSessions.delete(sessionId);
+  hydratedSessions.delete(sessionId);
 }
 
 /** Reads a JSON column value that arrives as an object (PGLite) or as text (SQLite). */
@@ -137,12 +147,16 @@ function readStoppedBy(metadata: unknown): HarnessStopState | null {
   };
 }
 
-/** Sets the in-memory flag from a stored row. A row without the key leaves the flag as it is. */
+/**
+ * Sets the in-memory flag from a stored row and remembers that the session was read.
+ * A row without the key leaves the flag as it is.
+ */
 function applyStoredStop(sessionId: string, metadata: unknown): void {
   const stored = readStoppedBy(metadata);
   if (stored && !stoppedSessions.has(sessionId)) {
     markHarnessStopped(sessionId, stored.reason, stored.at);
   }
+  hydratedSessions.add(sessionId);
 }
 
 function requireInterrupter(): Interrupter {
@@ -172,25 +186,32 @@ export async function stopSessionByHarness(sessionId: string, reason: string): P
   const interrupt = requireInterrupter();
   const at = Date.now();
   markHarnessStopped(sessionId, reason, at);
+  hydratedSessions.add(sessionId);
   const patch = JSON.stringify({ [STOPPED_BY_KEY]: { by: 'harness', reason, at } });
   const { rows } = await database.query<{ id: string }>(STOPPED_BY_SET_SQL, [patch, sessionId]);
   if (rows.length === 0) {
     clearHarnessStoppedFlag(sessionId);
     throw new Error(`Session not found: ${sessionId}`);
   }
-  await AgentMessagesRepository.create({
-    sessionId,
-    source: 'claude-code',
-    direction: 'output',
-    content: JSON.stringify({
-      type: 'system',
-      subtype: 'informational',
-      level: 'warning',
-      content: `Harness stopped this session: ${reason}`,
-    }),
-    hidden: false,
-    createdAt: new Date(at),
-  });
+  // The transcript row is a courtesy. A failed write must not keep the queue failure
+  // and the interrupt from running, because a running turn would keep using tools.
+  try {
+    await AgentMessagesRepository.create({
+      sessionId,
+      source: 'claude-code',
+      direction: 'output',
+      content: JSON.stringify({
+        type: 'system',
+        subtype: 'informational',
+        level: 'warning',
+        content: `Harness stopped this session: ${reason}`,
+      }),
+      hidden: false,
+      createdAt: new Date(at),
+    });
+  } catch (rowError) {
+    logger.main.error(`[harnessStop] Could not write the stop row for session ${sessionId}:`, rowError);
+  }
   await getQueuedPromptsStore().failAllPendingForSession(sessionId, reason);
   await interrupt(sessionId);
 }
@@ -213,19 +234,23 @@ export async function resumeSessionByHarness(sessionId: string): Promise<void> {
     throw new Error(`Session not found: ${sessionId}`);
   }
   clearHarnessStoppedFlag(sessionId);
+  hydratedSessions.add(sessionId);
 }
 
 /**
  * Sets the in-memory flag from `metadata.stoppedBy`. After an app restart the flag is
- * empty, so every gate calls this before it reads the flag. It never clears the flag.
+ * empty, so every gate calls this before it reads the flag. It reads the store once per
+ * session id; later calls return at once, because stop and resume keep the flag current.
+ * It never clears the flag. A session that does not exist is not remembered.
  *
  * Args:
  *     sessionId::string
  *         The id of the session.
  */
 export async function hydrateStoppedFlag(sessionId: string): Promise<void> {
+  if (hydratedSessions.has(sessionId)) return;
   const session = await AISessionsRepository.get(sessionId);
-  applyStoredStop(sessionId, session?.metadata);
+  if (session) applyStoredStop(sessionId, session.metadata);
 }
 
 /**
@@ -236,6 +261,9 @@ export async function hydrateStoppedFlag(sessionId: string): Promise<void> {
  *         The id of the session.
  *     provider::string
  *         The provider id of the session now, because a session can change provider.
+ *     loadedMetadata::Record<string, unknown> | undefined
+ *         The metadata the caller already loaded with the session. When given, the flag
+ *         is set from it and the store is not read. The stack read still runs every turn.
  *
  * Returns:
  *     Promise<'stopped' | 'ok'>
@@ -245,8 +273,16 @@ export async function hydrateStoppedFlag(sessionId: string): Promise<void> {
  *     HarnessUnsupportedError
  *         When the session has a harness and the provider has no harness adapter.
  */
-export async function checkHarnessTurnGate(sessionId: string, provider: string): Promise<'stopped' | 'ok'> {
-  await hydrateStoppedFlag(sessionId);
+export async function checkHarnessTurnGate(
+  sessionId: string,
+  provider: string,
+  loadedMetadata?: Record<string, unknown>,
+): Promise<'stopped' | 'ok'> {
+  if (loadedMetadata !== undefined && !hydratedSessions.has(sessionId)) {
+    applyStoredStop(sessionId, loadedMetadata);
+  } else {
+    await hydrateStoppedFlag(sessionId);
+  }
   if (isHarnessStopped(sessionId)) return 'stopped';
   assertHarnessSupported(provider, await getSessionHarness(sessionId));
   return 'ok';

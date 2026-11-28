@@ -159,6 +159,10 @@ vi.mock('../../../tray/TrayManager', () => ({ TrayManager: { getInstance: () => 
 
 import { MessageStreamingHandler } from '../MessageStreamingHandler';
 import { AIService } from '../AIService';
+import { dispatchClaimedQueuedPrompt, SessionProcessingGuard } from '../queuedPromptDispatcher';
+import { logger } from '../../../utils/logger';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import {
   clearHarnessStoppedFlag, hydrateStoppedFlag, isHarnessStopped, markHarnessStopped,
   resumeSessionByHarness, setHarnessInterrupter, stopSessionByHarness,
@@ -178,14 +182,17 @@ class RecordingProvider extends EventEmitter {
   }
 }
 
-async function handle(overrides: Record<string, unknown> = {}) {
-  const session = { ...mocks.session, ...overrides };
+const STOPPED_MESSAGE = 'This session is stopped by its harness';
+const queuedIds = new Set<string>();
+
+async function handle(overrides: Record<string, unknown> = {}, documentContext?: Record<string, unknown>) {
+  const session = { ...mocks.session, metadata: mocks.metadata, ...overrides };
   mocks.providerFactory.createProvider.mockReturnValue(new RecordingProvider());
   const service = {
     sessionManager: { loadSession: vi.fn(async () => session), addMessage: vi.fn() },
     analytics: { sendEvent: vi.fn() },
     sendMessageHandler: null,
-    processingQueuedPromptIds: new Set(),
+    processingQueuedPromptIds: queuedIds,
     matchDebounceTimers: new Map(),
     sessionsProcessingQueue: new Set(),
     documentContextService: { prepareContext: vi.fn(() => ({ documentContext: {}, userMessageAdditions: {} })) },
@@ -198,7 +205,7 @@ async function handle(overrides: Record<string, unknown> = {}) {
     createToolHandler: vi.fn(() => vi.fn()),
   };
   const sender = { id: 7, isDestroyed: vi.fn(() => false), send: vi.fn() };
-  return new MessageStreamingHandler(service as never).handle({ sender } as never, 'Prompt', undefined, 's1', '/workspace');
+  return new MessageStreamingHandler(service as never).handle({ sender } as never, 'Prompt', documentContext as never, 's1', '/workspace');
 }
 
 describe('harness stop and resume', () => {
@@ -208,6 +215,7 @@ describe('harness stop and resume', () => {
     for (const key of Object.keys(mocks.metadata)) delete mocks.metadata[key];
     mocks.stack = { layers: [] };
     mocks.onGetHarness = null;
+    queuedIds.clear();
     mocks.providerFactory.getProvider.mockReturnValue(null);
     clearHarnessStoppedFlag('s1');
     setHarnessInterrupter(async (id) => { mocks.callLog.push('interrupt'); return mocks.interruptCurrentTurn(id); });
@@ -221,7 +229,7 @@ describe('harness stop and resume', () => {
 
   it('2 handle starts no turn while stopped (SC11)', async () => {
     await stopSessionByHarness('s1', 'r');
-    await expect(handle()).resolves.toEqual({ content: '' });
+    await expect(handle()).rejects.toThrow(STOPPED_MESSAGE);
     expect(mocks.startTurn).not.toHaveBeenCalled();
     await resumeSessionByHarness('s1');
     await handle();
@@ -270,7 +278,58 @@ describe('harness stop and resume', () => {
     expect(isHarnessStopped('s1')).toBe(false);
     await hydrateStoppedFlag('s1');
     expect(isHarnessStopped('s1')).toBe(true);
-    await handle();
+    await expect(handle()).rejects.toThrow(STOPPED_MESSAGE);
     expect(mocks.startTurn).not.toHaveBeenCalled();
+  });
+
+  it('8b handle sets the flag from the metadata it already loaded, with no second read', async () => {
+    mocks.metadata.stoppedBy = { by: 'harness', reason: 'r', at: 1 };
+    await expect(handle()).rejects.toThrow(STOPPED_MESSAGE);
+    expect(AISessionsRepository.get).not.toHaveBeenCalled();
+    expect(isHarnessStopped('s1')).toBe(true);
+  });
+
+  it('9 a refused turn throws, so a claimed queued prompt is failed and not completed', async () => {
+    await stopSessionByHarness('s1', 'r');
+    const queueStore = { listPending: vi.fn(), claim: vi.fn(), complete: vi.fn(async () => {}), fail: vi.fn(async () => {}) };
+    await dispatchClaimedQueuedPrompt({
+      claimed: { id: 'p1', prompt: 'Prompt' },
+      continueQueuedPromptChain: async () => {},
+      logError: vi.fn(),
+      onPromptClaimed: vi.fn(),
+      processingSet: new SessionProcessingGuard(),
+      queueStore,
+      sendMessageHandler: (_event, _message, documentContext) => handle({}, documentContext as Record<string, unknown>),
+      sessionId: 's1',
+      source: 'test',
+      startSession: async () => {},
+      targetWindow: { webContents: {} } as never,
+      workspacePath: '/workspace',
+    });
+    await vi.waitFor(() => expect(queueStore.fail).toHaveBeenCalledWith('p1', STOPPED_MESSAGE));
+    expect(queueStore.complete).not.toHaveBeenCalled();
+    expect(queuedIds.size).toBe(0);
+  });
+
+  it('10 a throwing transcript write still fails the queue and interrupts', async () => {
+    vi.mocked(AgentMessagesRepository.create).mockRejectedValueOnce(new Error('disk full'));
+    await expect(stopSessionByHarness('s1', 'r')).resolves.toBeUndefined();
+    expect(mocks.failAllPendingForSession).toHaveBeenCalledWith('s1', 'r');
+    expect(mocks.interruptCurrentTurn).toHaveBeenCalledWith('s1');
+    expect(logger.main.error).toHaveBeenCalledWith(expect.stringContaining('stop row'), expect.any(Error));
+  });
+
+  it('11 a second hydrate for the same id reads no store', async () => {
+    await hydrateStoppedFlag('s1');
+    await hydrateStoppedFlag('s1');
+    expect(AISessionsRepository.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('12 a read error in the dispatch path is logged and starts no turn', async () => {
+    const ai = Object.create(AIService.prototype);
+    vi.mocked(AISessionsRepository.get).mockRejectedValueOnce(new Error('store down'));
+    await expect(ai.tryDispatchNextQueuedPrompt('s1', '/workspace', null, 'test')).resolves.toBe(false);
+    expect(logger.main.warn).toHaveBeenCalledWith(expect.stringContaining('provider lookup failed'), expect.any(Error));
+    expect(mocks.dispatch).not.toHaveBeenCalled();
   });
 });

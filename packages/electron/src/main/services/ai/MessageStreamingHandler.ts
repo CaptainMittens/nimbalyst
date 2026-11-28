@@ -542,11 +542,12 @@ export class MessageStreamingHandler {
 
     // A stopped session starts no turn. The gate also refuses a harness on a provider
     // with no harness adapter (a session can change provider after the stamp).
+    // A refusal throws, so a claimed queued prompt is failed and not marked done, and a
+    // direct send shows an error instead of an empty reply.
     try {
-      if (await checkHarnessTurnGate(sessionId, session.provider) === 'stopped') {
+      if (await checkHarnessTurnGate(sessionId, session.provider, session.metadata) === 'stopped') {
         logger.main.info(`[AIService] Refused a turn on stopped harness session ${sessionId}`);
-        if (queuedPromptId) this.svc.processingQueuedPromptIds.delete(queuedPromptId);
-        return { content: '' };
+        throw new Error('This session is stopped by its harness');
       }
     } catch (gateError) {
       if (queuedPromptId) this.svc.processingQueuedPromptIds.delete(queuedPromptId);
