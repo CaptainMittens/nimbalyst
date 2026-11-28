@@ -970,7 +970,7 @@ export const SESSION_CONTEXT_TOOL_SCHEMAS = [
   {
     name: "get_tool_failures",
     description:
-      "Count the failed tool calls of every session in the current workspace, per UTC day, as JSON. Each failure lands in one bucket: `blocked` (a hook or Claude Code refused the call), `broken-tool` (the tool cannot run in this setup) or `habit` (the agent used the tool wrongly, keyed `<tool>:<class>`). Returns daily counts, habit hits and distinct days, up to 3 sample texts per key, and a before and after verdict for each habit key you pass. Built for the evolution-pass skill. The calling session is always left out, and `callerSessionId` names it. The `truncated` flag says when a cap was hit.",
+      "Count the failed tool calls of every session in the current workspace, per UTC day, as JSON. Each failure lands in one bucket: `blocked` (a hook or Claude Code refused the call), `broken-tool` (the tool fails almost every time) or `habit` (the agent used the tool wrongly, keyed `<tool>:<class>`). A call to a tool that does not exist (\"No such tool available\") is a habit with key `<tool>:no-such-tool`, never a broken tool. Returns daily counts, habit hits and distinct days, up to 3 sample texts per key, and a before and after verdict for each habit key you pass. Built for the evolution-pass skill. The calling session is always left out, and `callerSessionId` names it. The `truncated` flag says when a cap was hit.",
     inputSchema: {
       type: "object",
       properties: {

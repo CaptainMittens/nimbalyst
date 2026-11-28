@@ -9,7 +9,7 @@ One run of the evolution loop. The numbers come from the tool `get_tool_failures
 
 Words used here:
 - **blocked call**: a call that a hook or Claude Code itself refused.
-- **broken tool**: a tool that fails almost every time, or cannot run in this setup.
+- **broken tool**: a tool that fails almost every time. A call to a tool that does not exist is not a broken tool. It is a habit with class `no-such-tool`.
 - **habit key**: `<tool>:<class>`, a repeated failure that is neither of the above.
 - **lesson**: one line, "when X, do Y", for one habit key.
 - **verdict**: `effective`, `ineffective` or `inconclusive`. A **final verdict** is `effective` or `ineffective`.

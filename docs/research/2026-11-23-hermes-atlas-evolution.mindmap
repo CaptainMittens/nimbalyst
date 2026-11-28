@@ -23,7 +23,7 @@ layout: balanced
 - 14-day history replay seeds the first pass
 - Modules: signals, logwatch, backfill, telemetry, operations
 - Nimbalyst fit {color: green, status: done}
-  > Built: the tool get_tool_failures (sessionContextServer.ts) reads ai_agent_messages through toolFailures.ts. Three buckets: blocked, broken-tool, habit. Seven habit classes. Codex rows have their own pairing, with codex: keys.
+  > Built: the tool get_tool_failures (sessionContextServer.ts) reads ai_agent_messages through toolFailures.ts. Three buckets: blocked, broken-tool, habit. Eight habit classes, one of them no-such-tool. Codex rows have their own pairing, with codex: keys.
   - Not carried over: turn timing, API errors, skill use, owner corrections {status: todo}
 
 ## 2 Lessons {color: green}
@@ -112,12 +112,12 @@ layout: balanced
 - Done {status: done}
   - Spec, glossary terms, 8 tickets (NIL.6 to NIL.13)
   - Code and skill merged into the fork's main (PR #2, be28396f8)
-  - Spec and first-run checklist on docs/evolution-loop-spec, pushed to the fork, not merged
+  - Spec and first-run checklist on docs/evolution-loop-spec, merged into the fork's main
   - Gate on the final tree (f39b25dc5): typecheck passed; 16,700 tests passed, 26 skipped
   - Tracker: NIL.6 to NIL.12 done
 - Waiting {status: todo}
-  - Watched first run (NIL.13): ran 2026-11-25 in the installed fork build; 5 of 7 checks pass, check 3 fails (known gap), check 7 waits for the 06:00 run
-  - Merge the docs branch, so NIL.5 can close
+  - Watched first run (NIL.13): done; 6 of 7 checks pass, check 3 likely fails (known gap, not tested), check 7 passed on 2026-11-26 and 2026-11-27
+  - Docs branch merged into the fork's main
   - Upstream pull requests for the core parts
 - Risks {status: question}
   - Permission prompt on the MEMORY.md write can hang an unattended run
