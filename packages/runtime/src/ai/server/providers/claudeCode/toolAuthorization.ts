@@ -247,13 +247,33 @@ interface FallbackPermissionParams {
   sessionId: string | undefined;
   workspacePath: string | undefined;
   warnings?: string[];
+  /** The session runs a harness. A harnessed session never uses this fallback prompt. */
+  harnessed?: boolean;
 }
 
+/**
+ * Ask the user about a tool call through the provider's own prompt, used when the
+ * permission service is not available.
+ *
+ * @param deps - The provider hooks this path uses (pending prompts, logging, events).
+ * @param params - The tool call, the prompt options, and the session.
+ *   `params.harnessed` is true when the session runs a harness.
+ * @returns Allow or deny. A harnessed session always gets deny with rule id `harness:error`,
+ *   because the fallback prompt cannot keep a harness "ask" human-only.
+ */
 export async function handleToolPermissionFallback(
   deps: FallbackPermissionDeps,
   params: FallbackPermissionParams
 ): Promise<ToolAuthorizationDecision> {
-  const { toolName, input, options, sessionId, workspacePath, warnings = [] } = params;
+  const { toolName, input, options, sessionId, workspacePath, warnings = [], harnessed } = params;
+
+  if (harnessed) {
+    deps.logSecurity('[canUseTool] Fallback prompt refused in a harnessed session:', { toolName });
+    return {
+      behavior: 'deny',
+      message: 'Harness rule harness:error: the fallback prompt does not run in a harnessed session',
+    };
+  }
 
   const pattern = generateToolPattern(toolName, input);
   // A PreToolUse hook "ask" is answered by the user every time, never by a Session approval (#1741)

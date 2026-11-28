@@ -17,6 +17,8 @@ import { hasOpenPrompts, isPromptOpen } from '../openPromptRegistry';
 import { sessionFallbackMayCarryAnswer } from '../../../mcp/tools/interactivePromptFallback';
 import { hasLiveInteractivePrompt } from '../../../mcp/tools/interactivePromptLiveness';
 import { type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
+import { constrainPermissionResponse } from '@nimbalyst/runtime/ai/server/permissions/permissionPromptPolicy';
+import type { ToolPermissionProvider } from '@nimbalyst/runtime/ai/server/AIProvider';
 import type { ExitPlanModeResponse } from '@nimbalyst/runtime/ai/exitPlanModeDeferral';
 import { ipcMain } from 'electron';
 
@@ -246,13 +248,13 @@ export function registerInteractivePromptHandlers(ctx: AIServiceContext): void {
   safeHandle('claude-code:answer-tool-permission', async (event, {
     requestId,
     sessionId,
-    response
+    response: sentResponse
   }: {
     requestId: string;
     sessionId: string;
     response: { decision: 'allow' | 'deny'; scope: 'once' | 'session' | 'always' | 'always-all' }
   }) => {
-    logger.main.info(`[AIService] Tool permission response received: requestId=${requestId}, decision=${response.decision}, scope=${response.scope}`);
+    logger.main.info(`[AIService] Tool permission response received: requestId=${requestId}, decision=${sentResponse.decision}, scope=${sentResponse.scope}`);
 
     if (sessionId === 'unknown') {
       logger.main.warn(`[AIService] Unknown session for tool permission: ${requestId}`);
@@ -267,10 +269,17 @@ export function registerInteractivePromptHandlers(ctx: AIServiceContext): void {
       return { success: false, error: 'Session not found' };
     }
 
-    if (!reservePromptAnswer(sessionId, 'permission', requestId, response)) return { success: false, error: 'Permission already answered or delivery is unknown.' };
-
     // SDK path (ClaudeCodeProvider) resolves via the in-process provider.
     const provider = ProviderFactory.getProvider(session.provider as AIProviderType, sessionId);
+
+    // A harness "ask" is human-only: a person's "always" is stored as "once". Do this
+    // before the answer is reserved, delivered or written, so all three see the same answer.
+    const reason = (provider as ToolPermissionProvider | null)?.getPendingPromptReason?.(requestId);
+    const response: typeof sentResponse = reason === 'harness-ask'
+      ? constrainPermissionResponse(sentResponse, { suppressAlwaysAllowRule: true })
+      : sentResponse;
+
+    if (!reservePromptAnswer(sessionId, 'permission', requestId, response)) return { success: false, error: 'Permission already answered or delivery is unknown.' };
     if (provider && typeof (provider as any).resolveToolPermission === 'function') {
       (provider as any).resolveToolPermission(requestId, response, sessionId, 'desktop');
       return { success: true };

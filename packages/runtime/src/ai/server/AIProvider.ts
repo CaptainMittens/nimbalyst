@@ -21,6 +21,8 @@ import {
   type MessagesLoggedBatchEvent,
 } from '../../storage/repositories/AgentMessageWriteQueue';
 import { extractSearchable } from './transcript/searchableTextExtractor';
+import type { UserDecisionRequirement } from './permissions/permissionPromptPolicy';
+import type { ToolPermissionService } from './permissions/ToolPermissionService';
 
 /**
  * Interface for providers that support the AskUserQuestion tool
@@ -90,6 +92,23 @@ export interface ToolPermissionProvider {
     sessionId?: string,
     respondedBy?: 'desktop' | 'mobile'
   ): void;
+
+  /**
+   * Why a waiting permission prompt needs a person.
+   * The desktop and mobile answer handlers call this before they resolve a prompt. A
+   * 'harness-ask' takes a person's "always" as "once".
+   *
+   * @param requestId - The prompt's request ID.
+   * @returns The reason, or undefined for a normal prompt or an ID with no waiting prompt.
+   */
+  getPendingPromptReason?(requestId: string): UserDecisionRequirement | undefined;
+
+  /**
+   * The provider's permission service, for code that must open a human-only prompt.
+   *
+   * @returns The service, or null when the provider has none.
+   */
+  getToolPermissionService?(): ToolPermissionService | null;
 }
 
 /**

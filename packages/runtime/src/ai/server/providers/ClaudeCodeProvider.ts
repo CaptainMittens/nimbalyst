@@ -63,6 +63,7 @@ import { SessionManager } from '../SessionManager';
 import { parseBashForFileOps, hasShellChainingOperators, splitOnShellOperators } from '../permissions/BashCommandAnalyzer';
 
 import { ToolPermissionService } from '../permissions/ToolPermissionService';
+import { constrainPermissionResponse, pendingPromptReason, type UserDecisionRequirement } from '../permissions/permissionPromptPolicy';
 import { AgentToolHooks } from '../permissions/AgentToolHooks';
 import { McpConfigService } from '../services/McpConfigService';
 import { getMcpConfigService, isInternalMcpServerEnabled, areTrackerToolsEnabled, resolveTrackersWorkspacePath } from '../services/mcpServerConfig';
@@ -3114,17 +3115,34 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   }
 
   /**
+   * Why a waiting permission prompt needs a person.
+   *
+   * @param requestId - The prompt's request ID.
+   * @returns 'escalated', 'hook-ask' or 'harness-ask' for a prompt waiting for that reason,
+   *   or undefined for a normal prompt or an ID with no waiting prompt. Looks in the
+   *   permission service first, then in the provider's own waiting prompts.
+   */
+  public getPendingPromptReason(requestId: string): UserDecisionRequirement | undefined {
+    return this.permissionService?.getPendingReason(requestId)
+      ?? pendingPromptReason(this.permissions.pendingToolPermissions.get(requestId));
+  }
+
+  /**
    * Resolve a pending Bash permission request with user's response
    * Called by IPC handler when renderer provides a permission response
+   * A harness "ask" takes a person's "always" as "once", even if the caller did not.
    * @param sessionId - Session ID for persisting the response message
    * @param respondedBy - Device that responded ('desktop' or 'mobile')
    */
   public resolveToolPermission(
     requestId: string,
-    response: { decision: 'allow' | 'deny'; scope: 'once' | 'session' | 'always' | 'always-all' },
+    answer: { decision: 'allow' | 'deny'; scope: 'once' | 'session' | 'always' | 'always-all' },
     sessionId?: string,
     respondedBy: 'desktop' | 'mobile' = 'desktop'
   ): void {
+    const response = this.getPendingPromptReason(requestId) === 'harness-ask'
+      ? constrainPermissionResponse(answer, { suppressAlwaysAllowRule: true })
+      : answer;
     // Try ToolPermissionService first (primary path when service is available)
     if (this.permissionService) {
       this.permissionService.resolvePermission(requestId, response);
@@ -3253,12 +3271,14 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         // Get recent messages for this session
         const messages = await AgentMessagesRepository.list(sessionId, { limit: 50 });
 
-        // Look for a nimbalyst_tool_result that matches our requestId
+        // Look for a nimbalyst_tool_result that matches our requestId.
+        // A harness "ask" ignores both row types: an agent can write them, and only a person may answer.
+        const humanOnly = pendingPromptReason(this.permissions.pendingToolPermissions.get(requestId)) === 'harness-ask';
         for (const msg of messages) {
           try {
             const content = JSON.parse(msg.content);
             // Check for new nimbalyst_tool_result format
-            if (content.type === 'nimbalyst_tool_result' && content.tool_use_id === requestId) {
+            if (!humanOnly && content.type === 'nimbalyst_tool_result' && content.tool_use_id === requestId) {
               // Found a response - parse the result and resolve
               const result = typeof content.result === 'string' ? JSON.parse(content.result) : content.result;
               const pending = this.permissions.pendingToolPermissions.get(requestId);
@@ -3278,7 +3298,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
               return;
             }
             // Legacy: also check for permission_response (for backwards compatibility)
-            if (content.type === 'permission_response' && content.requestId === requestId) {
+            if (!humanOnly && content.type === 'permission_response' && content.requestId === requestId) {
               const pending = this.permissions.pendingToolPermissions.get(requestId);
               if (pending) {
                 pending.resolve({
