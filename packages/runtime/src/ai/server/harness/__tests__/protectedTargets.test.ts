@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   bashTouchesProtected,
   isProtectedTarget,
@@ -89,4 +90,31 @@ describe('protected targets', () => {
     expect(bashTouchesProtected(`echo x > ~/${REL_HOME_SETTINGS}`, '/w', PROT)).toBe(true);
     expect(bashTouchesProtected(`echo x > $HOME/${REL_HOME_SETTINGS}`, '/w', PROT)).toBe(true);
   });
+
+  // Fix round 1: forms that the first version let through.
+  it.each(['cj*', 'cj?', 'c[j]s'])('26-28 a glob word .%s names the hook script', (tail) =>
+    expect(bashTouchesProtected(`echo x > ${dirname(HOOK)}/codex-shell-hook.${tail}`, '/w', PROT)).toBe(true));
+  it('29 cd to the hook folder, then echo > the short name, hits', () =>
+    expect(bashTouchesProtected(`cd ${dirname(HOOK)} && echo x > codex-shell-hook.cjs`, '/w', PROT)).toBe(true));
+  it('30 cd then a read-only command on the protected file stays false', () => {
+    expect(bashTouchesProtected('cd /elsewhere && cat codex-shell-hook.cjs', '/w', PROT)).toBe(false);
+    expect(bashTouchesProtected(`cd ${dirname(HOOK)} && cat codex-shell-hook.cjs`, '/w', PROT)).toBe(false);
+  });
+  it('31 python with /./ inside the path hits', () =>
+    expect(bashTouchesProtected(`python3 -c "open('${dirname(HOOK)}/./codex-shell-hook.cjs','w')"`, '/w', PROT)).toBe(true));
+  it('32 python with // inside the path hits', () =>
+    expect(bashTouchesProtected(`python3 -c "open('${dirname(HOOK)}//codex-shell-hook.cjs','w')"`, '/w', PROT)).toBe(true));
+  it('33 mcp: a file:// URI hits', () =>
+    expect(mcpTouchesProtected({ uri: pathToFileURL(HOOK).href }, '/w', PROT)).toBe(true));
+  it('34 mcp: a command that holds the full path hits', () =>
+    expect(mcpTouchesProtected({ command: `echo x > ${HOOK}` }, '/w', PROT)).toBe(true));
+  it('35 mcp: a value with a leading space hits', () =>
+    expect(mcpTouchesProtected({ p: ` ${STACK}` }, '/w', PROT)).toBe(true));
+  it('36 mcp: an object nested 40 levels deep is denied', () => {
+    let deep: unknown = { p: 'hello' };
+    for (let i = 0; i < 40; i++) deep = { a: deep };
+    expect(mcpTouchesProtected(deep, '/w', PROT)).toBe(true);
+  });
+  it('37 a write to another file in the hook folder stays false', () =>
+    expect(bashTouchesProtected(`echo x > ${dirname(HOOK)}/other.txt`, '/w', PROT)).toBe(false));
 });

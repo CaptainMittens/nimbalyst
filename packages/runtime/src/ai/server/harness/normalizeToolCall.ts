@@ -7,6 +7,7 @@
  * checked against OpenCode v1.19.5 (see the fixture file in `__tests__/fixtures`).
  */
 import type { ToolCall } from '@nimbalyst/extension-sdk/harness';
+import { isRecord } from './protectedTargets';
 
 /** The prefix that the tools of the Nimbalyst extension-dev server carry in the rule names. */
 const EXTENSION_DEV_PREFIX = 'mcp__nimbalyst-extension-dev__';
@@ -44,10 +45,8 @@ export const OPENCODE_TOOL_TABLE: Readonly<Record<string, string | null>> = {
 /** The OpenCode tools whose file argument is called `filePath` (the rules read `file_path`). */
 const FILE_PATH_TOOLS = new Set(['read', 'write', 'edit']);
 
-/** True when the value is a plain object (not null, not an array). */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+// `isRecord` (a plain object, not null, not an array) is shared with `protectedTargets.ts`,
+// so the two files keep one copy.
 
 /**
  * Turns the tool call of one provider into the call that the harness rules read.
