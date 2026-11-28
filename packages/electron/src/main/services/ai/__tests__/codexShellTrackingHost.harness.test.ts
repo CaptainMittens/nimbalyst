@@ -169,6 +169,6 @@ it('the gate throws on a non-empty stack: the receiver answers deny with harness
   expect(r.reason).toContain('harness:error');
 });
 
-it('Review Focus 4:a body that is not JSON, or has no tool_name, answers deny without a throw', async () => {
+it('Review Focus 4: a body that is not JSON, or has no tool_name, answers deny without a throw', async () => {
   for (const body of ['{not json', '{}', '{"hook_event_name":"PreToolUse"}']) expect((await post(body)).decision).toBe('deny');
 });
