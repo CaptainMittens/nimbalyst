@@ -603,6 +603,9 @@ export interface WorkspaceState {
   aiProviderOverrides?: AIProviderOverrides;
   // Extension configuration for this project (extensionId -> key -> value)
   extensionConfiguration?: Record<string, Record<string, unknown>>;
+  // Agent harness settings for this project. `defaultPath` is the harness file
+  // new agent sessions use here; an empty string means the default was cleared.
+  agentHarness?: { defaultPath?: string };
   // Agent permissions for this project (allowed/denied patterns, trust status)
   agentPermissions?: AgentPermissions;
   // Worktree session mode preferences (per agentic session)
@@ -1364,6 +1367,25 @@ export function getWorkspaceStateField<K extends 'localOrgBinding'>(
   const raw = readWorkspaceStore()[workspaceKey(workspacePath)];
   const value = raw?.[field] !== undefined ? raw[field] : createDefaultWorkspaceState(workspacePath)[field];
   return value === undefined ? value : structuredClone(value);
+}
+
+/**
+ * The default agent harness file for this workspace, or undefined when none is
+ * set. A cleared default is stored as an empty string, so that also gives
+ * undefined.
+ */
+export function getWorkspaceHarnessDefaultPath(workspacePath: string): string | undefined {
+  const defaultPath = getWorkspaceState(workspacePath).agentHarness?.defaultPath;
+  return defaultPath ? defaultPath : undefined;
+}
+
+/**
+ * The file paths of the two settings stores: the app settings file first, then
+ * the workspace settings file. Other code uses this list to keep agents from
+ * writing to these files.
+ */
+export function getSettingsStorePaths(): string[] {
+  return [getAppStore().path, getWorkspaceStore().path];
 }
 
 export function setWorkspaceState(workspacePath: string, state: WorkspaceState): WorkspaceState {
