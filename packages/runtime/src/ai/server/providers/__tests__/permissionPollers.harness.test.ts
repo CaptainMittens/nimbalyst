@@ -10,10 +10,8 @@ const list = vi.hoisted(() => vi.fn());
 vi.mock('electron', async () => ({
   app: { ...(await import('../../../../../../electron/test-stubs/privateUserData')).testApp, isPackaged: false },
 }));
-vi.mock('../../../../storage/repositories/AgentMessagesRepository', () => ({
-  AgentMessagesRepository: { list },
-}));
 
+import { AgentMessagesRepository } from '../../../../storage/repositories/AgentMessagesRepository';
 import { ClaudeCodeProvider } from '../ClaudeCodeProvider';
 import { BaseAgentProvider } from '../BaseAgentProvider';
 import { ProviderPermissionMixin, type PermissionDecision } from '../ProviderPermissionMixin';
@@ -71,6 +69,10 @@ beforeEach(() => {
   rows.length = 0;
   list.mockReset();
   list.mockImplementation(async () => rows);
+  // The shared test setup loads BaseAgentProvider before this file runs, so a vi.mock of the
+  // repository would reach only providers that load later. Swap the repository's store instead:
+  // every provider reads the same repository object, so this works in any load order.
+  AgentMessagesRepository.setStore({ create: async () => {}, list });
 });
 
 describe('provider pollers and a harness-ask', () => {
