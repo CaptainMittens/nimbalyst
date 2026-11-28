@@ -47,6 +47,13 @@ describe('findUnreadableShell', () => {
     [31, "fish -c 'id'"],
     [32, "trap 'id' EXIT"],
     [33, "su -c 'id' root"],
+    [34, 'sudo \\eval x'], // a hidden program name after a wrapper
+    [35, 'time \\eval x'],
+    [36, 'sudo \\bash'],
+    [37, 'env $E id'], // a program name decided at run time after a wrapper
+    [38, 'sudo $X id'],
+    [39, 'sudo "$X"'],
+    [40, "env -S 'bash -c id'"], // env splits one string into a command
   ])('case %i is unreadable', (_n, cmd) => {
     expect(typeof findUnreadableShell(cmd)).toBe('string');
   });
@@ -54,6 +61,10 @@ describe('findUnreadableShell', () => {
   it('a command with 200,000 words returns the too-large reason, not a throw', () => {
     const reason = findUnreadableShell(`echo ${'a '.repeat(200_000)}`);
     expect(reason).toContain('too large');
+  });
+
+  it('a wrapper with a fixed program and a variable argument is readable', () => {
+    expect(findUnreadableShell('sudo ls "$d"')).toBeNull();
   });
 
   it('a quoted fixed program name is readable', () => {

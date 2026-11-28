@@ -91,7 +91,11 @@ function baseName(program: string): string {
 }
 
 /** One word of a command: its text when the text is fixed, or null when the shell decides it at run time. */
-type Word = { text: string | null };
+type Word = {
+  text: string | null;
+  /** The source text of the word, as written (quotes and escapes included). */
+  raw: string;
+};
 
 /**
  * Reads the fixed text of a command word. A plain word, a number and a single-quoted text are
@@ -124,7 +128,7 @@ const REDIRECT_TYPES = new Set(['file_redirect', 'heredoc_redirect', 'herestring
 function commandWords(command: Node): Word[] {
   return command.namedChildren
     .filter((child) => child.type !== 'variable_assignment' && child.type !== 'comment' && !REDIRECT_TYPES.has(child.type))
-    .map((child) => ({ text: fixedText(child) }));
+    .map((child) => ({ text: fixedText(child), raw: child.text }));
 }
 
 /** True when the word is a shell program, by name or by a path that ends in the name. */
@@ -156,6 +160,52 @@ function shellPosition(words: Word[]): number {
 function startsCommandBuilder(words: Word[]): boolean {
   const isBuilder = (word: Word) => word.text !== null && COMMAND_BUILDERS.has(baseName(word.text));
   return isBuilder(words[0]) || (isWrapped(words) && words.slice(1).some(isBuilder));
+}
+
+/** Options of a wrapper that take a value in the next word, so the value is not the program. */
+const WRAPPER_OPTION_VALUES = new Map<string, Set<string>>([
+  ['sudo', new Set(['-u', '-g', '-h', '-p', '-C', '-D', '-R', '-T', '-U', '-r', '-t'])],
+  ['doas', new Set(['-u', '-C'])],
+  ['nice', new Set(['-n'])],
+  ['env', new Set(['-u', '-C'])],
+  ['time', new Set(['-f', '-o'])],
+  ['timeout', new Set(['-s', '-k'])],
+]);
+
+/** The `env` option that splits one string into a command (`-S`, `-iS`, `--split-string`). */
+const SPLIT_STRING_OPTION = /^(--split-string(=.*)?|-[A-Za-z]*S.*)$/;
+
+/**
+ * Finds the program that a command really runs. A plain command runs its first word. After a
+ * wrapper (`sudo`, `env`, `nice`, ...) the program is the first word that is not an option of the
+ * wrapper, its option value, an `env` assignment or the `timeout` duration. Wrappers may nest.
+ * `index` is -1 when no program follows. `runsString` is true for `env -S` (or `--split-string`),
+ * which splits one string into a command.
+ */
+function findProgram(words: Word[]): { index: number; runsString: boolean } {
+  let runsString = false;
+  let index = 0;
+  while (index < words.length) {
+    const text = words[index].text;
+    if (text === null) return { index, runsString };
+    const wrapper = baseName(text);
+    if (!WRAPPERS.has(wrapper)) return { index, runsString };
+    const withValue = WRAPPER_OPTION_VALUES.get(wrapper);
+    let next = index + 1;
+    for (; next < words.length; next += 1) {
+      const { text: optionText, raw } = words[next];
+      if (!raw.startsWith('-')) {
+        if (wrapper === 'env' && raw.includes('=')) continue; // `env FOO=1 ls`
+        break;
+      }
+      // A hidden option word (`-"S"`) may be `-S`, so it counts for `env`.
+      if (wrapper === 'env' && (optionText === null || SPLIT_STRING_OPTION.test(optionText))) runsString = true;
+      if (optionText !== null && withValue?.has(optionText)) next += 1;
+    }
+    if (wrapper === 'timeout') next += 1; // the duration, as in `timeout 5 ls`
+    index = next;
+  }
+  return { index: -1, runsString };
 }
 
 /**
@@ -194,15 +244,14 @@ function checkCommand(command: Node): string | null {
   if (words.length === 0) return null;
   if (words[0].text === null) return REASONS.dynamicName;
   if (startsCommandBuilder(words)) return REASONS.builder;
+  // After a wrapper, a program name that has no fixed text (`sudo $X id`, `sudo \eval x`) hides the real action.
+  const program = findProgram(words);
+  if (program.index >= 0 && words[program.index].text === null) return REASONS.dynamicName;
+  if (program.runsString) return REASONS.shellString;
 
   // A shell (or `su`) with `-c` can sit anywhere in the words (after `env`, `sudo`, `nice -n 5`, `docker exec c`).
   const runner = words.findIndex(isStringRunner);
   if (runner >= 0 && hasRunStringFlag(words, runner)) return REASONS.shellString;
-  // After a wrapper, a word decided at run time may be the shell itself (`env $SH -c x`).
-  if (isWrapped(words)) {
-    const dynamic = words.findIndex((word, index) => index > 0 && word.text === null);
-    if (dynamic >= 0 && hasRunStringFlag(words, dynamic)) return REASONS.shellString;
-  }
   const position = shellPosition(words);
   if (position >= 0 && readsStandardInput(words, position)) return REASONS.shellInput;
   // A here-doc or here-string that feeds a shell hands it text to run.
@@ -217,7 +266,8 @@ function startsShell(command: Node): boolean {
   const words = commandWords(command);
   if (words.length === 0) return false;
   // After a wrapper, a word decided at run time may be the shell (`curl x | env "$SH"`).
-  return shellPosition(words) >= 0 || (isWrapped(words) && words.slice(1).some((word) => word.text === null));
+  const program = findProgram(words);
+  return shellPosition(words) >= 0 || (program.index >= 0 && words[program.index].text === null);
 }
 
 /** The `command` node of a pipeline stage. A stage with redirects wraps its command in a `redirected_statement`. */
