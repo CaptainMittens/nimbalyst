@@ -255,12 +255,21 @@ describe('OpenAICodexProvider harness checks', () => {
 
   it('an elicitation whose tool cannot be named declines for a harnessed session and accepts for an empty stack', async () => {
     const provider = makeProvider();
-    const unnamed = { threadId: THREAD, serverName: 'files', _meta: {} };
+    // A display title is not a tool id, so `tool_title` alone leaves the tool unnamed.
+    const unnamed = { threadId: THREAD, serverName: 'files', _meta: { tool_title: 'Remove files' } };
     getHarness.mockResolvedValue(STACK_A);
     expect((await provider.handleMcpElicitation(unnamed)).action).toBe('decline');
     getHarness.mockResolvedValue(EMPTY);
     expect((await provider.handleMcpElicitation(unnamed)).action).toBe('accept');
     expect(gateDecide).not.toHaveBeenCalled();
+  });
+
+  it('an elicitation whose thread maps to no live session, but whose context names a harnessed session, runs the gate', async () => {
+    const provider = makeProvider();
+    const context = { nimbalystSessionId: SESSION, workspacePath: process.cwd() };
+    const answer = await provider.handleMcpElicitation(ELICIT('mcp__files__rm', 'unknown-thread'), context);
+    expect(answer).toEqual({ action: 'decline', content: null, _meta: null });
+    expect(gateDecide).toHaveBeenCalledWith(expect.objectContaining({ sessionId: SESSION, toolName: 'mcp__files__rm' }));
   });
 
   it('an elicitation of a thread that no live session owns answers accept without the gate', async () => {

@@ -114,7 +114,10 @@ export interface CodexAppServerHostBindings {
   /** Decide a request for extra sandbox permissions (network, file system). */
   approvePermissions?: (params: ItemPermissionsRequestApprovalParams, context: CodexApprovalContext) => Promise<PermissionsApprovalResponse>;
   /** Handle an MCP elicitation prompt (MCP tool approval / form prompt). */
-  handleMcpElicitation?: (params: unknown) => Promise<McpElicitationResponse> | McpElicitationResponse;
+  handleMcpElicitation?: (
+    params: unknown,
+    context?: Omit<CodexApprovalContext, 'fileChanges'>,
+  ) => Promise<McpElicitationResponse> | McpElicitationResponse;
   /** Handle a tool-driven user-input prompt. */
   handleToolUserInput?: (params: unknown) => Promise<unknown> | unknown;
   /** Execute a host-registered dynamic tool. Phase 2 plumbing; no callers yet. */
@@ -729,7 +732,7 @@ export class CodexAppServerProtocol implements AgentProtocol {
     client.setServerRequestHandler('execCommandApproval', async () => legacyDecline('execCommandApproval'));
 
     client.setServerRequestHandler('mcpServer/elicitation/request', async (raw) => {
-      if (this.host.handleMcpElicitation) return this.host.handleMcpElicitation(raw);
+      if (this.host.handleMcpElicitation) return this.host.handleMcpElicitation(raw, session);
       // Nimbalyst MCP tools own their durable prompt flows. Returning `null` fails
       // codex's deserializer ("invalid type: null, expected struct
       // McpServerElicitationRequestResponse") and codex then reports every

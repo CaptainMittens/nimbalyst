@@ -783,6 +783,25 @@ describe('CodexAppServerProtocol', () => {
     protocol.cleanupSession(session);
   });
 
+  it('passes the session context to the host elicitation binding', async () => {
+    const handleMcpElicitation = vi.fn(async () => ({ action: 'decline' as const, content: null, _meta: null }));
+    const protocol = new CodexAppServerProtocol({ host: { handleMcpElicitation } });
+    const sessionPromise = protocol.createSession({ workspacePath: '/tmp/ws', raw: { nimbalystSessionId: 'nim-session' } });
+    const initReq = await nextWrittenMatching(child, 'initialize');
+    child.emitLine({ id: initReq.id, result: { codexHome: '/fake', platformFamily: 'unix', platformOs: 'macos', userAgent: 'fake/0' } });
+    const startReq = await nextWrittenMatching(child, 'thread/start');
+    child.emitLine({ id: startReq.id, result: { thread: { id: 'thread-ctx' } } });
+    const session = await sessionPromise;
+
+    const params = { serverName: 'files', message: 'approve rm?' };
+    child.emitLine({ id: 'elicit-ctx', method: 'mcpServer/elicitation/request', params });
+    const response = await nextResponseFor(child, 'elicit-ctx');
+
+    expect(response.result).toMatchObject({ action: 'decline' });
+    expect(handleMcpElicitation).toHaveBeenCalledWith(params, expect.objectContaining({ nimbalystSessionId: 'nim-session' }));
+    protocol.cleanupSession(session);
+  });
+
   it('resumes an existing thread via thread/resume', async () => {
     const protocol = new CodexAppServerProtocol();
     const sessionPromise = protocol.resumeSession('existing-thread-id', { workspacePath: '/tmp/ws' });

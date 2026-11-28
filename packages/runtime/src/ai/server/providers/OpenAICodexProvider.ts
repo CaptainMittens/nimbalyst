@@ -417,7 +417,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
         host: {
           ...this.codexApprovals.bindings,
           ...OpenAICodexProvider.appServerHostBindings,
-          handleMcpElicitation: (params) => this.handleMcpElicitation(params),
+          handleMcpElicitation: (params, context) => this.handleMcpElicitation(params, context),
         },
         clientInfo: { name: 'nimbalyst', version: process.env.NIMBALYST_VERSION ?? '0.0.0' },
       });
@@ -1738,14 +1738,15 @@ export class OpenAICodexProvider extends BaseAgentProvider {
    *
    * @param params - The request params from Codex. The shape is not checked by the protocol.
    * @returns The thread id, the tool name in the form `mcp__<server>__<tool>` (the server from
-   *   `serverName`, the tool from `_meta.tool_name`, else `_meta.tool_title`), and the tool input
-   *   (`_meta.tool_params`). A part that is missing stays undefined.
+   *   `serverName`, the tool from `_meta.tool_name` only), and the tool input (`_meta.tool_params`).
+   *   `_meta.tool_title` is a display title, not a tool id, so it is never used as a name.
+   *   A part that is missing stays undefined.
    */
   private readElicitation(params: unknown): { threadId?: string; toolName?: string; toolInput?: unknown } {
     const request = isRecord(params) ? params : {};
     const meta = isRecord(request._meta) ? request._meta : {};
     const server = typeof request.serverName === 'string' ? request.serverName : undefined;
-    const tool = [meta.tool_name, meta.tool_title].find((name): name is string => typeof name === 'string');
+    const tool = typeof meta.tool_name === 'string' ? meta.tool_name : undefined;
     return {
       threadId: typeof request.threadId === 'string' ? request.threadId : undefined,
       toolName: server && tool ? `mcp__${server}__${tool}` : undefined,
@@ -1758,15 +1759,22 @@ export class OpenAICodexProvider extends BaseAgentProvider {
    * decides: deny answers decline, ask opens a prompt that only a person can answer, and no
    * decision answers accept, as the protocol did before the harness.
    *
-   * A thread that no live session owns has no harness that this provider can read, so it
-   * answers accept. A harnessed session whose tool name cannot be read answers decline.
+   * The session comes from the context that the protocol passes (the session that started the
+   * Codex child). Only when the context names no session does the provider look the thread up
+   * among its live sessions. A request that maps to no session has no harness this provider can
+   * read, so it answers accept. A harnessed session whose tool name cannot be read answers decline.
    *
    * @param params - The request params from Codex.
+   * @param context - The session context from the protocol. Its `nimbalystSessionId` is used first.
    * @returns The elicitation answer. It never throws.
    */
-  private async handleMcpElicitation(params: unknown): Promise<McpElicitationResponse> {
+  private async handleMcpElicitation(
+    params: unknown,
+    context?: { nimbalystSessionId?: string },
+  ): Promise<McpElicitationResponse> {
     const elicited = this.readElicitation(params);
-    const sessionId = elicited.threadId ? this.sessionIdForThread(elicited.threadId) : undefined;
+    const sessionId = context?.nimbalystSessionId
+      ?? (elicited.threadId ? this.sessionIdForThread(elicited.threadId) : undefined);
     if (!sessionId) return ELICITATION_ACCEPT;
     if (!elicited.toolName) return this.answerUnnamedElicitation(sessionId);
 
