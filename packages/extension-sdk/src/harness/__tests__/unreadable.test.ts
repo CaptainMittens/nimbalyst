@@ -54,6 +54,20 @@ describe('findUnreadableShell', () => {
     [38, 'sudo $X id'],
     [39, 'sudo "$X"'],
     [40, "env -S 'bash -c id'"], // env splits one string into a command
+    [41, 'sudo --user x $X id'], // a long option with a value, then a program decided at run time
+    [42, 'sudo --group g $X'],
+    [43, 'env --unset VAR $X'],
+    [44, 'env --chdir /tmp $X'],
+    [45, 'nice --adjustment 5 $X'],
+    [46, 'timeout --signal KILL 5 $X'],
+    [47, 'sudo --user x \\eval id'], // a long option with a value, then a hidden program name
+    [48, 'sudo --user x \\bash'],
+    [49, 'nice --adjustment 5 \\eval x'],
+    [50, 'env --unset VAR \\eval x'],
+    [51, 'time --format x $X'],
+    [52, 'sudo --prompt x $X'],
+    [53, 'sudo --chdir /tmp $X'],
+    [54, 'sudo --some-new-flag ls'], // an option the checker does not know: the program position is unknown
   ])('case %i is unreadable', (_n, cmd) => {
     expect(typeof findUnreadableShell(cmd)).toBe('string');
   });
@@ -62,6 +76,13 @@ describe('findUnreadableShell', () => {
     const reason = findUnreadableShell(`echo ${'a '.repeat(200_000)}`);
     expect(reason).toContain('too large');
   });
+
+  it.each(['sudo -E ls', 'sudo -n ls', 'sudo --preserve-env ls', 'env -i ls', 'nice ls', 'timeout --preserve-status 5 ls', 'time -p ls'])(
+    'a wrapper with a known no-value option is readable: %s',
+    (cmd) => {
+      expect(findUnreadableShell(cmd)).toBeNull();
+    },
+  );
 
   it('a wrapper with a fixed program and a variable argument is readable', () => {
     expect(findUnreadableShell('sudo ls "$d"')).toBeNull();

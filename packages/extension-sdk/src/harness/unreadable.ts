@@ -162,50 +162,113 @@ function startsCommandBuilder(words: Word[]): boolean {
   return isBuilder(words[0]) || (isWrapped(words) && words.slice(1).some(isBuilder));
 }
 
-/** Options of a wrapper that take a value in the next word, so the value is not the program. */
-const WRAPPER_OPTION_VALUES = new Map<string, Set<string>>([
-  ['sudo', new Set(['-u', '-g', '-h', '-p', '-C', '-D', '-R', '-T', '-U', '-r', '-t'])],
-  ['doas', new Set(['-u', '-C'])],
-  ['nice', new Set(['-n'])],
-  ['env', new Set(['-u', '-C'])],
-  ['time', new Set(['-f', '-o'])],
-  ['timeout', new Set(['-s', '-k'])],
+/**
+ * The options of each wrapper that this file knows. `withValue` options take the next word as
+ * their value (`sudo -u root`), so that word is not the program. `noValue` options take none.
+ * An option that is in neither set makes the program position unknown, and the command is
+ * unreadable. Options that start a shell (`sudo -s`, `sudo -i`) are left out on purpose.
+ */
+const WRAPPER_OPTIONS = new Map<string, { withValue: Set<string>; noValue: Set<string> }>([
+  [
+    'sudo',
+    {
+      withValue: new Set(['-u', '--user', '-g', '--group', '-h', '--host', '-p', '--prompt', '-C', '--close-from', '-D', '--chdir', '-R', '--chroot', '-r', '--role', '-t', '--type', '-T', '--command-timeout', '-U', '--other-user']),
+      noValue: new Set(['-E', '--preserve-env', '-n', '--non-interactive', '-H', '--set-home', '-S', '--stdin', '-b', '--background', '-k', '--reset-timestamp', '-A', '--askpass', '-P', '--preserve-groups']),
+    },
+  ],
+  ['doas', { withValue: new Set(['-u', '-C']), noValue: new Set(['-n', '-L']) }],
+  ['nice', { withValue: new Set(['-n', '--adjustment']), noValue: new Set() }],
+  [
+    'env',
+    {
+      withValue: new Set(['-u', '--unset', '-C', '--chdir']),
+      noValue: new Set(['-', '-i', '--ignore-environment', '-0', '--null', '-v', '--debug']),
+    },
+  ],
+  [
+    'time',
+    {
+      withValue: new Set(['-f', '--format', '-o', '--output']),
+      noValue: new Set(['-p', '--portability', '-a', '--append', '-v', '--verbose', '-q', '--quiet']),
+    },
+  ],
+  [
+    'timeout',
+    {
+      withValue: new Set(['-s', '--signal', '-k', '--kill-after']),
+      noValue: new Set(['--preserve-status', '--foreground', '-v', '--verbose']),
+    },
+  ],
+  ['command', { withValue: new Set(), noValue: new Set(['-p', '-v', '-V']) }],
+  ['builtin', { withValue: new Set(), noValue: new Set() }],
+  ['exec', { withValue: new Set(['-a']), noValue: new Set(['-c', '-l']) }],
+  ['nohup', { withValue: new Set(), noValue: new Set() }],
 ]);
+
+/** Wrappers whose command line may start with `NAME=value` words before the program. */
+const WRAPPERS_WITH_ASSIGNMENTS = new Set(['env', 'sudo', 'doas']);
 
 /** The `env` option that splits one string into a command (`-S`, `-iS`, `--split-string`). */
 const SPLIT_STRING_OPTION = /^(--split-string(=.*)?|-[A-Za-z]*S.*)$/;
 
+/** How a wrapper treats an option word: it takes the next word as its value, takes none, or is not known. */
+function optionKind(wrapper: string, text: string): 'value' | 'none' | 'unknown' {
+  const options = WRAPPER_OPTIONS.get(wrapper);
+  if (!options) return 'unknown';
+  const hasEquals = text.startsWith('--') && text.includes('=');
+  const name = hasEquals ? text.slice(0, text.indexOf('=')) : text;
+  // `--user=root` is one word, so it needs no value skip.
+  if (options.withValue.has(name)) return hasEquals ? 'none' : 'value';
+  if (options.noValue.has(name)) return 'none';
+  if (wrapper === 'nice' && /^-\d+$/.test(text)) return 'none'; // `nice -5 ls`
+  // A group of short flags such as `sudo -nE ls`: every letter must take no value.
+  if (/^-[A-Za-z]{2,}$/.test(text) && [...text.slice(1)].every((letter) => options.noValue.has(`-${letter}`))) return 'none';
+  return 'unknown';
+}
+
 /**
  * Finds the program that a command really runs. A plain command runs its first word. After a
  * wrapper (`sudo`, `env`, `nice`, ...) the program is the first word that is not an option of the
- * wrapper, its option value, an `env` assignment or the `timeout` duration. Wrappers may nest.
- * `index` is -1 when no program follows. `runsString` is true for `env -S` (or `--split-string`),
- * which splits one string into a command.
+ * wrapper, its option value, an assignment (`env FOO=1 ls`) or the `timeout` duration. Wrappers
+ * may nest.
+ *
+ * - `index` is the program word, or -1 when no program follows.
+ * - `hidden` is true when the program position cannot be known: an option the wrapper does not
+ *   list, or an option word with no fixed text. The command is then unreadable.
+ * - `runsString` is true for `env -S` (or `--split-string`), which splits one string into a command.
  */
-function findProgram(words: Word[]): { index: number; runsString: boolean } {
+function findProgram(words: Word[]): { index: number; hidden: boolean; runsString: boolean } {
   let runsString = false;
   let index = 0;
   while (index < words.length) {
     const text = words[index].text;
-    if (text === null) return { index, runsString };
+    if (text === null) return { index, hidden: false, runsString };
     const wrapper = baseName(text);
-    if (!WRAPPERS.has(wrapper)) return { index, runsString };
-    const withValue = WRAPPER_OPTION_VALUES.get(wrapper);
+    if (!WRAPPERS.has(wrapper)) return { index, hidden: false, runsString };
     let next = index + 1;
     for (; next < words.length; next += 1) {
       const { text: optionText, raw } = words[next];
-      if (!raw.startsWith('-')) {
-        if (wrapper === 'env' && raw.includes('=')) continue; // `env FOO=1 ls`
+      if (optionText === '--') {
+        next += 1; // the program follows the end of options
         break;
       }
-      // A hidden option word (`-"S"`) may be `-S`, so it counts for `env`.
-      if (wrapper === 'env' && (optionText === null || SPLIT_STRING_OPTION.test(optionText))) runsString = true;
-      if (optionText !== null && withValue?.has(optionText)) next += 1;
+      if (!raw.startsWith('-')) {
+        if (WRAPPERS_WITH_ASSIGNMENTS.has(wrapper) && raw.includes('=')) continue; // `env FOO=1 ls`
+        break;
+      }
+      if (optionText === null) return { index: next, hidden: true, runsString };
+      if (wrapper === 'env' && SPLIT_STRING_OPTION.test(optionText)) {
+        runsString = true;
+        continue;
+      }
+      const kind = optionKind(wrapper, optionText);
+      if (kind === 'unknown') return { index: next, hidden: true, runsString };
+      if (kind === 'value') next += 1;
     }
     if (wrapper === 'timeout') next += 1; // the duration, as in `timeout 5 ls`
     index = next;
   }
-  return { index: -1, runsString };
+  return { index: -1, hidden: false, runsString };
 }
 
 /**
@@ -246,7 +309,7 @@ function checkCommand(command: Node): string | null {
   if (startsCommandBuilder(words)) return REASONS.builder;
   // After a wrapper, a program name that has no fixed text (`sudo $X id`, `sudo \eval x`) hides the real action.
   const program = findProgram(words);
-  if (program.index >= 0 && words[program.index].text === null) return REASONS.dynamicName;
+  if (program.hidden || (program.index >= 0 && words[program.index].text === null)) return REASONS.dynamicName;
   if (program.runsString) return REASONS.shellString;
 
   // A shell (or `su`) with `-c` can sit anywhere in the words (after `env`, `sudo`, `nice -n 5`, `docker exec c`).
@@ -267,7 +330,7 @@ function startsShell(command: Node): boolean {
   if (words.length === 0) return false;
   // After a wrapper, a word decided at run time may be the shell (`curl x | env "$SH"`).
   const program = findProgram(words);
-  return shellPosition(words) >= 0 || (program.index >= 0 && words[program.index].text === null);
+  return shellPosition(words) >= 0 || program.hidden || (program.index >= 0 && words[program.index].text === null);
 }
 
 /** The `command` node of a pipeline stage. A stage with redirects wraps its command in a `redirected_statement`. */
