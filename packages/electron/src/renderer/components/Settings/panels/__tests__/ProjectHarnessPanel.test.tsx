@@ -81,6 +81,22 @@ describe('ProjectHarnessPanel', () => {
     expect(select.value).toBe('/elsewhere/c.harness');
   });
 
+  it('asks the search for .harness files only, so the 50-hit cap cannot cut them', async () => {
+    const invoke = setup({ files: ['/w/a.harness'] });
+    render(<ProjectHarnessPanel workspacePath="/w" workspaceName="w" />);
+    await loadedSelect();
+    expect(invoke).toHaveBeenCalledWith('search-workspace-file-names', '/w', '.harness', { fileMask: '*.harness' });
+  });
+
+  it('shortens a path only when it sits inside the project folder', async () => {
+    setup({ files: ['/w/sub/a.harness', '/w2/a.harness'] });
+    render(<ProjectHarnessPanel workspacePath="/w" workspaceName="w" />);
+    const select = await loadedSelect();
+    const labels = Object.fromEntries(Array.from(select.options).map((option) => [option.value, option.textContent]));
+    expect(labels['/w/sub/a.harness']).toBe('sub/a.harness');
+    expect(labels['/w2/a.harness']).toBe('/w2/a.harness');
+  });
+
   it('keeps the old choice and reports the error when the save fails', async () => {
     setup({ files: ['/w/a.harness'], saveFails: true });
     render(<ProjectHarnessPanel workspacePath="/w" workspaceName="w" />);

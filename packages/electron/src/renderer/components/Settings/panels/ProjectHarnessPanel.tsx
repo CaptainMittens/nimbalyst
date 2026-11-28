@@ -29,16 +29,19 @@ interface ProjectHarnessPanelProps {
 
 /**
  * Turns a full file path into a shorter label by removing the project folder
- * from the front. A path outside the project stays as it is.
+ * from the front. The folder is removed only when the next character is a
+ * path separator, so `/w2/a.harness` stays whole under the project `/w`.
  *
  * @param path - The full path of a file.
  * @param workspacePath - The full path of the project folder.
  * @returns The path without the project folder at the start.
  */
 function toLabel(path: string, workspacePath: string): string {
-  if (!path.startsWith(workspacePath)) return path;
-  const rest = path.slice(workspacePath.length).replace(/^[\\/]+/, '');
-  return rest || path;
+  const root = workspacePath.replace(/[\\/]+$/, '');
+  if (!root || !path.startsWith(root)) return path;
+  const next = path.charAt(root.length);
+  if (next !== '/' && next !== '\\') return path;
+  return path.slice(root.length + 1) || path;
 }
 
 /**
@@ -63,7 +66,11 @@ export function ProjectHarnessPanel({ workspacePath, workspaceName }: ProjectHar
     let cancelled = false;
     Promise.all([
       window.electronAPI.invoke('workspace:get-state', workspacePath),
-      window.electronAPI.invoke('search-workspace-file-names', workspacePath, HARNESS_EXTENSION),
+      // The file mask filters before the search keeps its 50 best hits, so a
+      // real harness file cannot be pushed out by other fuzzy matches.
+      window.electronAPI.invoke('search-workspace-file-names', workspacePath, HARNESS_EXTENSION, {
+        fileMask: `*${HARNESS_EXTENSION}`,
+      }),
     ])
       .then(([state, hits]) => {
         if (cancelled) return;
