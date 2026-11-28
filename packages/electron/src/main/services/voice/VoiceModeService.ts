@@ -38,7 +38,8 @@ import { searchSessionsForVoice } from './sessionSearch';
 import { getSessionSummaryForVoice } from './sessionSummary';
 import { getDatabase } from '../../database/initialize';
 import { getDefaultAIModel, getPreferredAgentLanguage, getWorkspaceHarnessDefaultPath } from '../../utils/store';
-import { stampHarnessMetadata } from '@nimbalyst/runtime/ai/server/harness';
+import { assertHarnessSupported, HarnessUnsupportedError, stampHarnessMetadata } from '@nimbalyst/runtime/ai/server/harness';
+import { getSessionHarness } from '@nimbalyst/runtime/ai/adapters/sessionStore';
 import { randomUUID } from 'crypto';
 import { resolveSessionModelSelection } from '../ai/sessionModelSelection';
 import { buildVoiceTaskCompletion } from './voiceTaskCompletion';
@@ -674,6 +675,16 @@ export function initVoiceModeService() {
     try {
       if (!sessionId) {
         throw new Error('Session ID is required for voice mode');
+      }
+
+      // Voice mode has no harness adapter. The outer catch returns this message to the renderer.
+      try {
+        assertHarnessSupported('openai-realtime', await getSessionHarness(sessionId));
+      } catch (harnessError) {
+        if (harnessError instanceof HarnessUnsupportedError) {
+          throw new Error('Voice mode does not support a harness yet');
+        }
+        throw harnessError;
       }
 
       await ensureVoiceMicrophoneAccess(process.platform, systemPreferences);

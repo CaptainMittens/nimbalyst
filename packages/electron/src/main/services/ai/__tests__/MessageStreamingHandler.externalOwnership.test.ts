@@ -154,6 +154,11 @@ vi.mock("../mobilePushRequest", () => ({
   requestMobilePush: vi.fn(),
 }));
 
+// The harness turn gate reads the session store and the queue; a turn here has no harness.
+vi.mock("../harnessStop", () => ({
+  checkHarnessTurnGate: vi.fn(async () => 'ok'),
+  interruptIfHarnessStopped: vi.fn(async () => false),
+}));
 vi.mock("../supersedeOpenQuestions", () => ({
   supersedeOpenQuestions: vi.fn(async () => ({ superseded: [], skipped: [] })),
 }));

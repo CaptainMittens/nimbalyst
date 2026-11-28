@@ -81,6 +81,7 @@ import { registerModelHandlers } from './ipc/registerModelHandlers';
 import { registerProjectSettingsHandlers } from './ipc/registerProjectSettingsHandlers';
 import { registerExtensionChatHandlers } from './ipc/registerExtensionChatHandlers';
 import { SessionProcessingGuard, tryClaimAndDispatchNextQueuedPrompt } from './queuedPromptDispatcher';
+import { hydrateStoppedFlag, isHarnessStopped } from './harnessStop';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import {
   QueueDriveService,
@@ -950,6 +951,13 @@ export class AIService {
     targetWindow: Electron.BrowserWindow | null,
     source: string,
   ): Promise<boolean> {
+    // A stopped harness session starts no turn, so a queued prompt waits (or was failed by the stop).
+    await hydrateStoppedFlag(sessionId);
+    if (isHarnessStopped(sessionId)) {
+      logger.main.info(`[AIService] ${source}: session ${sessionId} is stopped by its harness, no queued prompt dispatched`);
+      return false;
+    }
+
     // NIM-834: claude-code-cli sessions have no in-process turn driver — the SDK
     // dispatch below would call the provider's Phase 1 sendMessage stub and mark
     // the prompt failed (broke meta-agent spawns, restart continuations, and

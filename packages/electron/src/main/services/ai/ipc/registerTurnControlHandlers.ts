@@ -14,16 +14,26 @@ import {
 import { agentCapabilitiesForProviderType } from '@nimbalyst/runtime/ai/server/agentCapabilities';
 import { safeSend } from '../aiServiceUtils';
 import { cancelTurnSetup } from '../turnSetupStages';
+import {
+  getHarnessStatus,
+  resumeSessionByHarness,
+  setHarnessInterrupter,
+  stopSessionByHarness,
+} from '../harnessStop';
 import type { AIServiceContext } from './AIServiceContext';
 
 /**
  * Stopping and compacting an in-flight turn.
  *
- * All three handlers act on a turn that is already running (or was), which is
+ * The first three handlers act on a turn that is already running (or was), which is
  * why compaction lives here rather than with the model handlers: it is a
- * mid-conversation control operation, not a configuration read.
+ * mid-conversation control operation, not a configuration read. The last three
+ * stop, resume and report a harnessed session (harnessStop.ts).
  */
 export function registerTurnControlHandlers(ctx: AIServiceContext): void {
+  // The harness stop path interrupts the running turn through the same AIService method.
+  setHarnessInterrupter((sessionId) => ctx.interruptCurrentTurn(sessionId));
+
   // Cancel current request
   safeHandle('ai:cancelRequest', async (_event, sessionId: string, chunksReceived?: number) => {
     // console.log(`[AIService] ai:cancelRequest received for sessionId: ${sessionId}`);
@@ -205,5 +215,24 @@ export function registerTurnControlHandlers(ctx: AIServiceContext): void {
       console.error('[AIService] compactSession failed:', error);
       return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
     }
+  });
+
+  // Harness stop and resume. A stopped session starts no new turn (harnessStop.ts).
+  safeHandle('ai:harness-stop', async (_event, sessionId: string, reason: string) => {
+    if (!sessionId) throw new Error('ai:harness-stop requires a sessionId');
+    if (!reason) throw new Error('ai:harness-stop requires a reason');
+    await stopSessionByHarness(sessionId, reason);
+    return { success: true };
+  });
+
+  safeHandle('ai:harness-resume', async (_event, sessionId: string) => {
+    if (!sessionId) throw new Error('ai:harness-resume requires a sessionId');
+    await resumeSessionByHarness(sessionId);
+    return { success: true };
+  });
+
+  safeHandle('ai:harness-status', (_event, sessionId: string) => {
+    if (!sessionId) throw new Error('ai:harness-status requires a sessionId');
+    return getHarnessStatus(sessionId);
   });
 }
