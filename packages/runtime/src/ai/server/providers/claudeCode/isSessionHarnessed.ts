@@ -1,4 +1,4 @@
-import { getSessionHarness } from '../../../adapters/sessionStore';
+import { getSessionHarness } from '../../harness/getSessionHarness';
 
 /**
  * Tells if a session runs a harness. A provider asks this before it opens its own fallback

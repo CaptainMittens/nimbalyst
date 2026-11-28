@@ -10,10 +10,10 @@ import { AgentToolHooks } from '../AgentToolHooks';
 import { agentToolActivity } from '../../agentToolActivity';
 import { HarnessGate, setHarnessGate, type HarnessInput } from '../../harness/HarnessGate';
 import type { HarnessStack } from '../../harness/harnessStack';
-import { getSessionHarness } from '../../../adapters/sessionStore';
+import { getSessionHarness } from '../../harness/getSessionHarness';
 import { claudeShellPre } from '../../claudeShellTracking';
 
-vi.mock('../../../adapters/sessionStore', () => ({ getSessionHarness: vi.fn() }));
+vi.mock('../../harness/getSessionHarness', () => ({ getSessionHarness: vi.fn() }));
 vi.mock('../../claudeShellTracking', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../claudeShellTracking')>()),
   claudeShellPre: vi.fn(async () => undefined),

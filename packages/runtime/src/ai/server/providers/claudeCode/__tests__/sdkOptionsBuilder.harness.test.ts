@@ -12,9 +12,9 @@ vi.mock('../../../../../electron/claudeCodeEnvironment', () => ({
   setupClaudeCodeEnvironment: () => ({}),
   resolveNativeBinaryPath: () => undefined,
 }));
-vi.mock('../../../../adapters/sessionStore', () => ({ getSessionHarness: vi.fn() }));
+vi.mock('../../../harness/getSessionHarness', () => ({ getSessionHarness: vi.fn() }));
 
-import { getSessionHarness } from '../../../../adapters/sessionStore';
+import { getSessionHarness } from '../../../harness/getSessionHarness';
 import type { HarnessStack } from '../../../harness/harnessStack';
 import { buildSdkOptions } from '../sdkOptionsBuilder';
 

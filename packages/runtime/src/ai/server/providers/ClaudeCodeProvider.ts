@@ -106,7 +106,7 @@ import {
 } from './claudeCode/toolAuthorization';
 import { isSessionHarnessed } from './claudeCode/isSessionHarnessed';
 import { decideWithGate, type HarnessDecision } from '../harness/HarnessGate';
-import { getSessionHarness } from '../../adapters/sessionStore';
+import { getSessionHarness } from '../harness/getSessionHarness';
 import { ClaudeCodeDeps, type HistoryManagerPort } from './claudeCode/dependencyInjection';
 import { resolvePermissionMode, type PromptStreamController } from './claudeCode/sdkOptionsBuilder';
 import { resolveEffectiveSessionMode } from './claudeCode/resolveEffectiveSessionMode';

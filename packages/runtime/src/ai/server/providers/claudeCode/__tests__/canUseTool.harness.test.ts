@@ -10,9 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('electron', async () => ({
   app: { ...(await import('../../../../../../../electron/test-stubs/privateUserData')).testApp, isPackaged: false },
 }));
-vi.mock('../../../../adapters/sessionStore', () => ({ getSessionHarness: vi.fn() }));
+vi.mock('../../../harness/getSessionHarness', () => ({ getSessionHarness: vi.fn() }));
 
-import { getSessionHarness } from '../../../../adapters/sessionStore';
+import { getSessionHarness } from '../../../harness/getSessionHarness';
 import { setHarnessGate, type HarnessDecision, type HarnessGate } from '../../../harness/HarnessGate';
 import type { HarnessStack } from '../../../harness/harnessStack';
 import { BaseAgentProvider } from '../../BaseAgentProvider';

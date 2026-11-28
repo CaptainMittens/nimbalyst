@@ -6,7 +6,7 @@ import { __resetClaudeShellTrackingForTests, claudeShellEndTurn, setClaudeShellT
 import { parseExitPlanModeDeferral, type ExitPlanModeResponse } from '../../../exitPlanModeDeferral';
 
 // The PreToolUse hook reads the session's harness stack first. These sessions have none.
-vi.mock('../../../adapters/sessionStore', () => ({
+vi.mock('../../harness/getSessionHarness', () => ({
   getSessionHarness: vi.fn(async () => ({ layers: [] })),
 }));
 

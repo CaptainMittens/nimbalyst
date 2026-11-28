@@ -21,7 +21,7 @@ import { agentToolActivity } from '../agentToolActivity';
 import { claudeShellPost, claudeShellPre, isClaudeShellTrackingActive } from '../claudeShellTracking';
 import { exitPlanModeDenialReason, type ExitPlanModeResponse } from '../../exitPlanModeDeferral';
 import { decideWithGate } from '../harness/HarnessGate';
-import { getSessionHarness } from '../../adapters/sessionStore';
+import { getSessionHarness } from '../harness/getSessionHarness';
 
 /** Identifies one exact tool call so the model's retry can be matched to the approval. */
 function blockedCallKey(toolName: string, toolInput: unknown): string {

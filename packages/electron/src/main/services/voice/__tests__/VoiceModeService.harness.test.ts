@@ -29,7 +29,10 @@ vi.mock('../../../utils/privateSettingsStore', () => ({ default: class {
   onDidChange() { return () => {}; }
   onDidAnyChange() { return () => {}; }
 } }));
-vi.mock('@nimbalyst/runtime/ai/adapters/sessionStore', () => ({ getSessionHarness }));
+vi.mock('@nimbalyst/runtime/ai/server/harness', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nimbalyst/runtime/ai/server/harness')>()),
+  getSessionHarness,
+}));
 vi.mock('../microphoneAccess', () => ({
   ensureVoiceMicrophoneAccess: vi.fn(async () => { throw new Error('microphone check reached'); }),
 }));

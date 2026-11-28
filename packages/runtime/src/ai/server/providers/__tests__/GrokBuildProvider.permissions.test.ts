@@ -11,7 +11,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // The fallback prompt checks the session's harness stack first. These sessions have none.
-vi.mock('../../../adapters/sessionStore', () => ({
+vi.mock('../../harness/getSessionHarness', () => ({
   getSessionHarness: vi.fn(async () => ({ layers: [] })),
 }));
 import type { PermissionOption, ToolCallUpdate } from '@agentclientprotocol/sdk';

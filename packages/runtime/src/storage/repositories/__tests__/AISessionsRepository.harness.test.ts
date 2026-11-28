@@ -4,12 +4,12 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  getSessionHarness,
   getWorkspaceDefaultPath,
   setSessionStore,
   setWorkspaceDefaultPathReader,
 } from '../../../ai/adapters/sessionStore';
 import type { CreateSessionPayload, SessionStore } from '../../../ai/adapters/sessionStore';
+import { getSessionHarness } from '../../../ai/server/harness/getSessionHarness';
 import type { SessionData } from '../../../ai/server/types';
 import type { HarnessStack } from '../../../ai/server/harness/harnessStack';
 import { AISessionsRepository } from '../AISessionsRepository';
@@ -80,11 +80,12 @@ describe('session harness read', () => {
   it('works when sessionStore is the first module loaded in a fresh module graph, with no reader set at first', async () => {
     vi.resetModules();
     const fresh = await import('../../../ai/adapters/sessionStore');
+    const freshHarness = await import('../../../ai/server/harness/getSessionHarness');
     expect(fresh.getWorkspaceDefaultPath('/w')).toBeUndefined();
     fresh.setSessionStore({
       get: async (id: string) => ({ id, workspacePath: '/w' }) as SessionData,
     } as unknown as SessionStore);
     fresh.setWorkspaceDefaultPathReader(() => OK);
-    expect((await fresh.getSessionHarness('s5')).layers).toHaveLength(1);
+    expect((await freshHarness.getSessionHarness('s5')).layers).toHaveLength(1);
   });
 });

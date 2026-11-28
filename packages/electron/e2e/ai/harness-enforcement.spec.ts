@@ -24,6 +24,7 @@ import {
   launchElectronApp,
   createTempWorkspace,
   buildTestEnv,
+  waitForAppReady,
 } from '../helpers';
 
 test.describe.configure({ mode: 'serial' });
@@ -113,30 +114,24 @@ test.beforeAll(async () => {
 
   electronApp = await startApp(workspacePath, userDataDir);
   page = await electronApp.firstWindow();
-  // The test only needs the preload bridge (`window.electronAPI`) and the main process.
-  // It does not wait for the sidebar, because no screen is under test.
-  await page.waitForLoadState('domcontentloaded');
+  await waitForAppReady(page);
 
   sessionId = randomUUID();
-  // The window can reload once while it starts, which ends a call in flight. Playwright's
-  // `toPass` runs the whole set-up again until it works. Both calls are safe to repeat.
-  await expect(async () => {
-    // The workspace default harness is stamped onto each new session.
-    await page.evaluate(
-      ({ workspace, defaultPath }) =>
-        (window as any).electronAPI.invoke('workspace:update-state', workspace, { agentHarness: { defaultPath } }),
-      { workspace: workspacePath, defaultPath: harnessPath },
-    );
-    const created = await page.evaluate(
-      ({ id, workspace }) =>
-        (window as any).electronAPI.invoke('sessions:create', {
-          session: { id, provider: 'claude-code', title: 'Harness enforcement' },
-          workspaceId: workspace,
-        }),
-      { id: sessionId, workspace: workspacePath },
-    );
-    expect(created).toMatchObject({ success: true, id: sessionId });
-  }).toPass({ timeout: 40_000 });
+  // The workspace default harness is stamped onto each new session.
+  await page.evaluate(
+    ({ workspace, defaultPath }) =>
+      (window as any).electronAPI.invoke('workspace:update-state', workspace, { agentHarness: { defaultPath } }),
+    { workspace: workspacePath, defaultPath: harnessPath },
+  );
+  const created = await page.evaluate(
+    ({ id, workspace }) =>
+      (window as any).electronAPI.invoke('sessions:create', {
+        session: { id, provider: 'claude-code', title: 'Harness enforcement' },
+        workspaceId: workspace,
+      }),
+    { id: sessionId, workspace: workspacePath },
+  );
+  expect(created).toMatchObject({ success: true, id: sessionId });
 });
 
 test.afterAll(async () => {

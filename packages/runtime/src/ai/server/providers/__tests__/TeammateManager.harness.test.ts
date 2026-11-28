@@ -7,9 +7,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const sdkQuery = vi.hoisted(() => vi.fn());
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: sdkQuery }));
-vi.mock('../../../adapters/sessionStore', () => ({ getSessionHarness: vi.fn() }));
+vi.mock('../../harness/getSessionHarness', () => ({ getSessionHarness: vi.fn() }));
 
-import { getSessionHarness } from '../../../adapters/sessionStore';
+import { getSessionHarness } from '../../harness/getSessionHarness';
 import type { HarnessStack } from '../../harness/harnessStack';
 import { TeammateManager, type TeammateManagerDeps } from '../TeammateManager';
 

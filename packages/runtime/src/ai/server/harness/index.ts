@@ -8,4 +8,5 @@ export { assertHarnessSupported, HarnessUnsupportedError } from './harnessProvid
 export { writeTargets, isProtectedTarget, bashTouchesProtected, mcpTouchesProtected } from './protectedTargets';
 export { normalizeToolCall } from './normalizeToolCall';
 export { stampHarnessMetadata, resumeHarnessMetadata, type StampContext } from './stampHarness';
+export { getSessionHarness } from './getSessionHarness';
 export { HarnessGate, setHarnessGate, getHarnessGate, decideWithGate, type HarnessInput, type HarnessDecision, type HarnessGateDeps } from './HarnessGate';

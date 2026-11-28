@@ -13,8 +13,7 @@
  */
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
-import { assertHarnessSupported } from '@nimbalyst/runtime/ai/server/harness';
-import { getSessionHarness } from '@nimbalyst/runtime/ai/adapters/sessionStore';
+import { assertHarnessSupported, getSessionHarness } from '@nimbalyst/runtime/ai/server/harness';
 import { database } from '../../database/PGLiteDatabaseWorker';
 import { logger } from '../../utils/logger';
 import { STOPPED_BY_KEY } from '../extensionSessions/sessionOwnership';

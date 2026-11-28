@@ -66,7 +66,8 @@ vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
 vi.mock('@nimbalyst/runtime/storage/repositories/AgentMessagesRepository', () => ({
   AgentMessagesRepository: { create: vi.fn(async () => { mocks.callLog.push('row'); }) },
 }));
-vi.mock('@nimbalyst/runtime/ai/adapters/sessionStore', () => ({
+vi.mock('@nimbalyst/runtime/ai/server/harness', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nimbalyst/runtime/ai/server/harness')>()),
   getSessionHarness: vi.fn(async () => { mocks.onGetHarness?.(); return mocks.stack; }),
 }));
 vi.mock('../../../database/PGLiteDatabaseWorker', () => ({

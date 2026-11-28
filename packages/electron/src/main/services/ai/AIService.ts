@@ -85,8 +85,8 @@ import { SessionProcessingGuard, tryClaimAndDispatchNextQueuedPrompt } from './q
 import { hydrateStoppedFlag, isHarnessStopped, stopSessionByHarness } from './harnessStop';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
-import { HarnessGate, setHarnessGate } from '@nimbalyst/runtime/ai/server/harness';
-import { getSessionHarness, setWorkspaceDefaultPathReader } from '@nimbalyst/runtime/ai/adapters/sessionStore';
+import { HarnessGate, getSessionHarness, setHarnessGate } from '@nimbalyst/runtime/ai/server/harness';
+import { setWorkspaceDefaultPathReader } from '@nimbalyst/runtime/ai/adapters/sessionStore';
 import { initShellParser } from '@nimbalyst/extension-sdk/harness';
 import { startHarnessFileWatch } from './harnessFileWatch';
 import { getFixedProtectedPaths, shellParserWasmPaths } from './harnessProtectedPaths';

@@ -17,8 +17,7 @@ vi.mock('electron', async () => ({
 }));
 
 // canUseTool asks the harness gate first; an empty stack means this session has no harness.
-vi.mock('../../../adapters/sessionStore', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../adapters/sessionStore')>()),
+vi.mock('../../harness/getSessionHarness', () => ({
   getSessionHarness: vi.fn(async () => ({ layers: [] })),
 }));
 

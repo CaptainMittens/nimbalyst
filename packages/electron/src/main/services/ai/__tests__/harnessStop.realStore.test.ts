@@ -38,7 +38,10 @@ vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
 vi.mock('@nimbalyst/runtime/storage/repositories/AgentMessagesRepository', () => ({
   AgentMessagesRepository: { create: vi.fn(async () => {}) },
 }));
-vi.mock('@nimbalyst/runtime/ai/adapters/sessionStore', () => ({ getSessionHarness: vi.fn() }));
+vi.mock('@nimbalyst/runtime/ai/server/harness', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nimbalyst/runtime/ai/server/harness')>()),
+  getSessionHarness: vi.fn(),
+}));
 vi.mock('../../RepositoryManager', () => ({
   getQueuedPromptsStore: () => ({ failAllPendingForSession: async () => 0 }),
 }));

@@ -10,12 +10,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('electron', async () => ({
   app: { ...(await import('../../../../../../electron/test-stubs/privateUserData')).testApp, isPackaged: false },
 }));
-vi.mock('../../../adapters/sessionStore', () => ({ getSessionHarness: vi.fn() }));
+vi.mock('../../harness/getSessionHarness', () => ({ getSessionHarness: vi.fn() }));
 
 import { ClaudeCodeProvider } from '../ClaudeCodeProvider';
 import { GrokBuildProvider } from '../GrokBuildProvider';
 import { BaseAgentProvider } from '../BaseAgentProvider';
-import { getSessionHarness } from '../../../adapters/sessionStore';
+import { getSessionHarness } from '../../harness/getSessionHarness';
 import type { HarnessStack } from '../../harness/harnessStack';
 
 const ONE_LAYER: HarnessStack = {
