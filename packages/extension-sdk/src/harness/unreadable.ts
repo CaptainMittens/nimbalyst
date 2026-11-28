@@ -93,6 +93,8 @@ function baseName(program: string): string {
 /** One word of a command: its text when the text is fixed, or null when the shell decides it at run time. */
 type Word = {
   text: string | null;
+  /** True when the word is a `NAME=value` word that stays one word when the shell runs (see `isAssignmentNode`). */
+  assignment: boolean;
 };
 
 /**
@@ -126,7 +128,37 @@ const REDIRECT_TYPES = new Set(['file_redirect', 'heredoc_redirect', 'herestring
 function commandWords(command: Node): Word[] {
   return command.namedChildren
     .filter((child) => child.type !== 'variable_assignment' && child.type !== 'comment' && !REDIRECT_TYPES.has(child.type))
-    .map((child) => ({ text: fixedText(child) }));
+    .map((child) => ({ text: fixedText(child), assignment: isAssignmentNode(child) }));
+}
+
+/** A `NAME=value` word with a fixed name (`FOO=1`). */
+const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+/** Characters that let plain unquoted text turn into more words or other text (a glob or an escape). A `~` never splits. */
+const SPLITTING_CHARS = /[*?[\]\\]/;
+
+/** True when a plain unquoted word starts with a fixed `NAME=` and cannot turn into more words. */
+function isPlainAssignment(node: Node): boolean {
+  return node.type === 'word' && ASSIGNMENT_WORD.test(node.text) && !SPLITTING_CHARS.test(node.text);
+}
+
+/**
+ * True when a word is a `NAME=value` word that stays one word when the shell runs it. That is a
+ * word with fixed text (`FOO=1`, `'FOO=1'`), a plain word with a home folder (`FOO=~/x`), or an
+ * unquoted `NAME=` followed only by quoted text and plain text (`FOO="$X"`, `FOO='a b'`).
+ * An unquoted expansion or glob after `NAME=` (`FOO=$X`, `FOO=*`) may split, so it does not count.
+ */
+function isAssignmentNode(node: Node): boolean {
+  const text = fixedText(node);
+  if (text !== null && ASSIGNMENT_WORD.test(text)) return true;
+  if (isPlainAssignment(node)) return true;
+  if (node.type !== 'concatenation') return false;
+  const [first, ...rest] = node.namedChildren;
+  return (
+    first !== undefined &&
+    isPlainAssignment(first) &&
+    rest.every((part) => part.type === 'string' || part.type === 'raw_string' || (part.type === 'word' && !SPLITTING_CHARS.test(part.text)))
+  );
 }
 
 /** True when the word is a shell program, by name or by a path that ends in the name. */
@@ -206,9 +238,6 @@ const WRAPPER_OPTIONS = new Map<string, { withValue: Set<string>; noValue: Set<s
 /** Wrappers whose command line may start with `NAME=value` words before the program. */
 const WRAPPERS_WITH_ASSIGNMENTS = new Set(['env', 'sudo', 'doas']);
 
-/** A `NAME=value` word with a fixed name (`FOO=1`). The test runs on the word's text after quote removal. */
-const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
-
 /** The `env` option that splits one string into a command (`-S`, `-iS`, `--split-string`). */
 const SPLIT_STRING_OPTION = /^(--split-string(=.*)?|-[A-Za-z]*S.*)$/;
 
@@ -236,10 +265,11 @@ function optionKind(wrapper: string, text: string): 'value' | 'none' | 'unknown'
  *
  * - `index` is the program word, or -1 when no program follows.
  * - `hidden` is true when the program position cannot be known: a word with no fixed text before
- *   the program (`sudo $Y=1 ls`, `sudo -'u' x`), or an option the wrapper does not list. The
- *   command is then unreadable.
- * - An assignment is a word whose fixed text starts with `NAME=`. Only `env`, `sudo` and `doas`
- *   skip assignments, before and after `--`. After `--` the first other word is the program.
+ *   the program that is not an assignment (`sudo $Y=1 ls`, `env FOO=$X ls`, `timeout "$T" ls`),
+ *   or an option the wrapper does not list. The command is then unreadable.
+ * - An assignment is a `NAME=value` word that stays one word when the shell runs it (`FOO=1`,
+ *   `FOO="$X"`, `FOO=~/x`; see `isAssignmentNode`). Only `env`, `sudo` and `doas` skip
+ *   assignments, before and after `--`. After `--` the first other word is the program.
  * - `runsString` is true for `env -S` (or `--split-string`), which splits one string into a command.
  */
 function findProgram(words: Word[]): { index: number; hidden: boolean; runsString: boolean } {
@@ -251,9 +281,10 @@ function findProgram(words: Word[]): { index: number; hidden: boolean; runsStrin
     const wrapper = baseName(text);
     if (!WRAPPERS.has(wrapper)) return { index, hidden: false, runsString };
     const skipsAssignments = WRAPPERS_WITH_ASSIGNMENTS.has(wrapper);
-    const isAssignment = (word: Word) => skipsAssignments && word.text !== null && ASSIGNMENT_WORD.test(word.text);
+    const isAssignment = (word: Word) => skipsAssignments && word.assignment;
     let next = index + 1;
     for (; next < words.length; next += 1) {
+      if (isAssignment(words[next])) continue; // `env FOO=1 ls`, `env FOO="$X" ls`
       const optionText = words[next].text;
       // A word the shell decides at run time may split into options or a program, so the program position is unknown.
       if (optionText === null) return { index: next, hidden: true, runsString };
@@ -263,10 +294,7 @@ function findProgram(words: Word[]): { index: number; hidden: boolean; runsStrin
         while (next < words.length && isAssignment(words[next])) next += 1;
         break;
       }
-      if (!optionText.startsWith('-')) {
-        if (isAssignment(words[next])) continue; // `env FOO=1 ls`
-        break;
-      }
+      if (!optionText.startsWith('-')) break;
       if (wrapper === 'env' && SPLIT_STRING_OPTION.test(optionText)) {
         runsString = true;
         continue;

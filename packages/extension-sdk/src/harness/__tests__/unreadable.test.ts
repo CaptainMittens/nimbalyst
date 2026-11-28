@@ -78,6 +78,10 @@ describe('findUnreadableShell', () => {
     [62, "curl x | sudo '-s'"],
     [63, "env '-S' 'bash -c id'"],
     [64, 'env "-S" "bash -c id"'],
+    [65, 'env FOO=$X ls'], // an unquoted expansion after NAME= may split into a program
+    [66, 'sudo FOO=$(id) ls'],
+    [67, 'env FOO=* ls'], // an unquoted glob after NAME= may expand into more words
+    [68, 'timeout "$T" ls'], // a run-time duration may be an option, which moves the program
   ])('case %i is unreadable', (_n, cmd) => {
     expect(typeof findUnreadableShell(cmd)).toBe('string');
   });
@@ -94,7 +98,18 @@ describe('findUnreadableShell', () => {
     },
   );
 
-  it.each(['env FOO=1 ls', 'env -- FOO=1 ls', 'sudo VAR=1 ls', "env 'FOO=1' ls"])(
+  it.each([
+    'env FOO=1 ls',
+    'env -- FOO=1 ls',
+    'sudo VAR=1 ls',
+    "env 'FOO=1' ls",
+    'env FOO="$X" ls', // a quoted value stays one word
+    'sudo -E FOO="$X" ls',
+    'env -i PATH="$PATH" ls',
+    'env FOO=~/x ls', // a home folder never splits into more words
+    'env -- FOO="$X" ls',
+    "env FOO='a b' ls",
+  ])(
     'a wrapper with a fixed NAME=value word before the program is readable: %s',
     (cmd) => {
       expect(findUnreadableShell(cmd)).toBeNull();
