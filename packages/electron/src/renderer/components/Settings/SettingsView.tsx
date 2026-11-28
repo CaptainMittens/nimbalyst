@@ -80,6 +80,7 @@ import {
 import { ProjectSharingPanel, type ProjectSettingsTarget } from './panels/ProjectSharingPanel';
 import { ProjectAIProvidersPanel } from './panels/ProjectAIProvidersPanel';
 import { ProjectWorktreesPanel } from './panels/ProjectWorktreesPanel';
+import { ProjectHarnessPanel } from './panels/ProjectHarnessPanel';
 import { fetchProviderModels } from './providerModelFetch';
 
 /**
@@ -1060,6 +1061,10 @@ export function SettingsView({
         return workspacePath
           ? <ProjectWorktreesPanel key={workspacePath} workspacePath={workspacePath} workspaceName={workspaceName ?? 'this project'} />
           : <p className="text-sm text-[var(--nim-text-muted)]">Open a local project to configure worktrees.</p>;
+      case 'project-harness':
+        return workspacePath
+          ? <ProjectHarnessPanel key={workspacePath} workspacePath={workspacePath} workspaceName={workspaceName ?? 'this project'} />
+          : <p className="text-sm text-[var(--nim-text-muted)]">Open a local project to configure the harness.</p>;
       case 'project-extensions':
         return <InstalledExtensionsPanel scope="project" workspacePath={workspacePath ?? undefined} />;
       case 'project-github':
