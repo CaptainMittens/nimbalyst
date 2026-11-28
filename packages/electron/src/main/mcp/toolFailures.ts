@@ -316,6 +316,47 @@ function pairCodexCalls(rows: ToolFailureRow[]): PairedCall[] {
   return calls;
 }
 
+/**
+ * Drops the parts of one row's `content` that the counting never reads
+ *
+ * The pairing reads the name and id of a call, whether its result failed, and the
+ * text of a failed result only. A Claude Code `tool_use` block keeps its `type`,
+ * `id` and `name`, and loses its `input`. A `tool_result` block that did not fail
+ * loses its text. A Codex `item/completed` item that did not fail (by
+ * `codexOutcome`) loses its output. Everything else stays as it is. The counts
+ * from a slimmed row are the same as from the full row.
+ *
+ * Args:
+ *     content::string
+ *         The `content` column of one tool row, as JSON text.
+ *
+ * Returns:
+ *     string
+ *         The smaller JSON text. The input as it is when it is not a JSON object.
+ */
+export function slimToolFailureContent(content: string): string {
+  const parsed = safeJsonParse(content) as
+    | { message?: { content?: unknown }; method?: unknown; params?: { item?: unknown } }
+    | undefined;
+  if (!parsed || typeof parsed !== 'object') return content;
+  const message = parsed.message;
+  if (message && Array.isArray(message.content)) {
+    message.content = message.content.map((block: unknown) => {
+      if (!block || typeof block !== 'object') return block;
+      const b = block as Record<string, unknown>;
+      if (b.type === 'tool_use') return { type: b.type, id: b.id, name: b.name };
+      if (b.type === 'tool_result' && b.is_error !== true) return { ...b, content: '' };
+      return b;
+    });
+  }
+  const item = parsed.params?.item as Record<string, unknown> | undefined;
+  if (parsed.method === 'item/completed' && item && typeof item === 'object' && !codexOutcome(item).failed) {
+    delete item.aggregated_output;
+    delete item.aggregatedOutput;
+  }
+  return JSON.stringify(parsed);
+}
+
 /** A bracket tag such as `[plan-gate]` at the very start of a text. */
 const BRACKET_TAG_AT_START = /^\[([a-z][\w-]*)\]/i;
 
