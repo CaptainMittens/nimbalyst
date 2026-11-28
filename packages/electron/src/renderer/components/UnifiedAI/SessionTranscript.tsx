@@ -47,6 +47,7 @@ import { revealOwnedTerminal } from '../../store/listeners/terminalRevealListene
 import { PendingReviewBanner } from '../AIChat/PendingReviewBanner';
 import { WakeupBanner } from '../AIChat/WakeupBanner';
 import { HarnessStopBar } from '../AIChat/HarnessStopBar';
+import { HarnessCodexGapBanner } from '../AIChat/HarnessCodexGapBanner';
 import { McpLockdownBanner } from '../AIChat/McpLockdownBanner';
 import type { AIMode } from './ModeTag';
 // Note: ExitPlanMode, AskUserQuestion, and ToolPermission use inline widgets via InteractiveWidgetHost (in runtime package)
@@ -2615,6 +2616,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
               <>
                 <WakeupBanner sessionId={sessionId} />
                 <HarnessStopBar sessionId={sessionId} />
+                <HarnessCodexGapBanner sessionId={sessionId} provider={typeof provider === 'string' ? provider : ''} />
                 <PendingReviewBanner workspacePath={workspacePath} sessionId={sessionId} />
               </>
             ) : undefined}
@@ -2758,6 +2760,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
           <McpLockdownBanner provider={typeof provider === 'string' ? provider : undefined} />
           <WakeupBanner sessionId={sessionId} />
           <HarnessStopBar sessionId={sessionId} />
+          <HarnessCodexGapBanner sessionId={sessionId} provider={typeof provider === 'string' ? provider : ''} />
           <PendingReviewBanner workspacePath={workspacePath} sessionId={sessionId} />
         </>
       )}
