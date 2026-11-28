@@ -132,7 +132,9 @@ const setupFiles = ['./test-utils/setup.ts', './packages/electron/vitest.setup.t
 // from taking effect (tests fell back to the 5s default and flaked). Set it
 // declaratively here instead -- and in each project, since `test.projects`
 // entries do NOT inherit root-level `test` timeouts.
-const TEST_TIMEOUT_MS = 20000;
+// Same override for the test body: on the slow Forgejo runner, database tests
+// run past 20s. ci.yml sets NIM_VITEST_TEST_TIMEOUT_MS for that run only.
+const TEST_TIMEOUT_MS = Number(process.env.NIM_VITEST_TEST_TIMEOUT_MS) || 20000;
 // The Forgejo CI runner is slow: its SQLite and PGLite `beforeAll`/`beforeEach`
 // hooks run past 20s under load. ci.yml sets NIM_VITEST_HOOK_TIMEOUT_MS for that
 // run only; every other run keeps 20s.
