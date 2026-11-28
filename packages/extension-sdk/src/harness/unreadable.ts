@@ -1,0 +1,272 @@
+/**
+ * Finds shell commands that the harness checker cannot read safely.
+ *
+ * The checker compares a Bash command with the rules of a harness file. It can only do that
+ * when the command is a plain list of simple commands. A command that builds more commands
+ * at run time (a command substitution, `eval`, `bash -c`, a pipe into a shell) hides what
+ * will really run. A harnessed session denies such a command and tells the agent to split it.
+ *
+ * The text is parsed with `web-tree-sitter` and the `tree-sitter-bash` grammar. This file only
+ * walks the syntax tree the parser returns. It has no `node:` import, so a browser bundle can
+ * load it. The caller passes the two wasm locations.
+ */
+import { Language, Parser } from 'web-tree-sitter';
+import type { Node } from 'web-tree-sitter';
+
+/** Where the two wasm files are. A Node caller passes file paths and a browser caller passes URLs. */
+export type ShellParserPaths = {
+  /** The `web-tree-sitter.wasm` file (the parser engine). */
+  coreWasm: string;
+  /** The `tree-sitter-bash.wasm` file (the Bash grammar). */
+  bashWasm: string;
+};
+
+/**
+ * The most syntax nodes one command may have. A command past this size is too large to read,
+ * so the walk stops and the command counts as unreadable. This keeps the walk bounded.
+ */
+const MAX_NODES = 100_000;
+
+/** Program names that start a new shell. */
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
+
+/** Programs that run another program, so a shell after them is still a shell that runs. */
+const WRAPPERS = new Set(['env', 'command', 'builtin', 'exec', 'nice', 'nohup', 'time', 'sudo', 'doas', 'timeout']);
+
+/** Programs that run text as commands (`eval`) or build commands from input (`xargs`). */
+const COMMAND_BUILDERS = new Set(['eval', 'xargs']);
+
+/** A flag group that holds `c`, such as `-c`, `-lc` or `-xc`. A shell runs its next word with it. */
+const RUN_STRING_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
+
+const REASON_SPLIT = 'Split the command into simple commands';
+
+const REASONS = {
+  substitution: `This command runs another command inside it with a command substitution. ${REASON_SPLIT} that run one after another.`,
+  processSubstitution: `This command runs another command inside it with a process substitution. ${REASON_SPLIT} and use a file between them.`,
+  builder: `This command runs text as commands (eval or xargs), so its real action is hidden. ${REASON_SPLIT} that name each program.`,
+  shellString: `This command starts a new shell that runs a text string. ${REASON_SPLIT} and run each program directly.`,
+  shellInput: `This command sends text into a shell, so its real action is hidden. ${REASON_SPLIT} and run each program directly.`,
+  hereDocSubstitution: `This here-doc holds a backtick or a command substitution that the shell runs. ${REASON_SPLIT}, or quote the here-doc end word.`,
+  dynamicName: `This command takes its program name from a variable or a quoted text, so its real action is hidden. ${REASON_SPLIT} that name each program in plain text.`,
+  parseError: `This command is not valid shell text that can be read safely. ${REASON_SPLIT} and fix the syntax.`,
+  tooLarge: `This command is too large to read. ${REASON_SPLIT} and run them one at a time.`,
+} as const;
+
+/** The loaded parser, or null while no load has finished. */
+let parser: Parser | null = null;
+/** The one load attempt. The first call to `initShellParser` fixes the paths. */
+let loading: Promise<void> | null = null;
+
+/**
+ * Loads the two wasm files once. The first call fixes the two locations and later calls return
+ * the same promise. When the load fails, the promise rejects and no parser counts as loaded,
+ * so a later call may try again.
+ */
+export function initShellParser(paths: ShellParserPaths): Promise<void> {
+  if (loading) return loading;
+  const attempt = (async () => {
+    await Parser.init({ locateFile: () => paths.coreWasm });
+    const language = await Language.load(paths.bashWasm);
+    const next = new Parser();
+    next.setLanguage(language);
+    parser = next;
+  })();
+  loading = attempt;
+  attempt.catch(() => {
+    if (loading === attempt) loading = null;
+  });
+  return attempt;
+}
+
+/** The last part of a path: `/bin/sh` gives `sh`. */
+function baseName(program: string): string {
+  return program.slice(program.lastIndexOf('/') + 1);
+}
+
+/** One word of a command: its text when the text is fixed, or null when the shell decides it at run time. */
+type Word = { text: string | null };
+
+/**
+ * Reads the fixed text of a command word. A plain word, a number and a single-quoted text are
+ * fixed. A double-quoted text is fixed when it holds no expansion. Anything else is null.
+ */
+function fixedText(node: Node): string | null {
+  switch (node.type) {
+    case 'word':
+    case 'number':
+      return node.text;
+    case 'raw_string':
+      return node.text.slice(1, -1);
+    case 'string':
+      return node.namedChildren.every((child) => child.type === 'string_content')
+        ? node.namedChildren.map((child) => child.text).join('')
+        : null;
+    case 'command_name':
+      return node.namedChildren.length === 1 ? fixedText(node.namedChildren[0]) : null;
+    default:
+      return null;
+  }
+}
+
+/** Node types that are redirects, not words. A here-string such as `bash <<< "x"` sits inside the `command` node. */
+const REDIRECT_TYPES = new Set(['file_redirect', 'heredoc_redirect', 'herestring_redirect']);
+
+/** The words of a `command` node, program name first. Variable assignments such as `FOO=1` and redirects are left out. */
+function commandWords(command: Node): Word[] {
+  return command.namedChildren
+    .filter((child) => child.type !== 'variable_assignment' && child.type !== 'comment' && !REDIRECT_TYPES.has(child.type))
+    .map((child) => ({ text: fixedText(child) }));
+}
+
+/** True when the word is a shell program, by name or by a path that ends in the name. */
+function isShellWord(word: Word): boolean {
+  return word.text !== null && SHELLS.has(baseName(word.text));
+}
+
+/**
+ * Finds the position of a shell that the command starts. The shell may be the program itself,
+ * or come after a wrapper such as `env` or `nice`. A word the shell decides at run time counts
+ * as a possible shell when it follows a wrapper. Returns -1 when the command starts no shell.
+ */
+function shellPosition(words: Word[]): number {
+  if (words.length === 0) return -1;
+  if (isShellWord(words[0])) return 0;
+  const wrapper = words[0].text !== null && WRAPPERS.has(baseName(words[0].text));
+  if (!wrapper) return -1;
+  return words.findIndex((word, index) => index > 0 && (isShellWord(word) || word.text === null));
+}
+
+/** True when a shell word with the `-c` flag (or a flag group that holds `c`) comes after the given position. */
+function hasRunStringFlag(words: Word[], from: number): boolean {
+  return words.slice(from + 1).some((word) => word.text !== null && RUN_STRING_FLAG.test(word.text));
+}
+
+/**
+ * True when the shell at `position` reads its commands from input instead of from a script file:
+ * it has no file operand, or it has the `-s` flag.
+ */
+function readsStandardInput(words: Word[], position: number): boolean {
+  const after = words.slice(position + 1);
+  return after.every((word) => word.text !== null && word.text.startsWith('-')) || after.some((word) => word.text === '-s');
+}
+
+/** The reason a single `command` node is unreadable, or null. */
+function checkCommand(command: Node): string | null {
+  const nameNode = command.namedChildren.find((child) => child.type === 'command_name');
+  if (!nameNode) return null;
+  const words = commandWords(command);
+  if (words.length === 0) return null;
+  if (words[0].text === null) return REASONS.dynamicName;
+  if (COMMAND_BUILDERS.has(baseName(words[0].text))) return REASONS.builder;
+
+  // A shell with `-c` can sit anywhere in the words (after `env`, `sudo`, `nice -n 5`, and so on).
+  const firstShell = words.findIndex(isShellWord);
+  if (firstShell >= 0 && hasRunStringFlag(words, firstShell)) return REASONS.shellString;
+  const position = shellPosition(words);
+  if (position >= 0 && hasRunStringFlag(words, position)) return REASONS.shellString;
+  if (position >= 0 && readsStandardInput(words, position)) return REASONS.shellInput;
+  // A here-doc or here-string that feeds a shell hands it text to run.
+  const feeds = command.namedChildren.some((child) => child.type === 'heredoc_redirect' || child.type === 'herestring_redirect');
+  if (position >= 0 && feeds) return REASONS.shellInput;
+  return null;
+}
+
+/** True when the `command` node starts a shell (see `shellPosition`). */
+function startsShell(command: Node): boolean {
+  return command.type === 'command' && shellPosition(commandWords(command)) >= 0;
+}
+
+/** The `command` node of a pipeline stage. A stage with redirects wraps its command in a `redirected_statement`. */
+function stageCommand(stage: Node): Node {
+  return stage.type === 'redirected_statement' ? (stage.childForFieldName('body') ?? stage) : stage;
+}
+
+/** True when the here-doc end word is quoted (`'EOF'`, `"EOF"` or `\EOF`), so the shell expands nothing in the body. */
+function isQuotedHereDoc(start: Node | undefined): boolean {
+  return start !== undefined && /['"\\]/.test(start.text);
+}
+
+/**
+ * The one allowed substitution: `$(cat <<'EOF' ... EOF)` with nothing else inside. The substitution
+ * holds one redirected `cat` that has no arguments and one here-doc with a quoted end word.
+ */
+function isQuotedCatHereDoc(substitution: Node): boolean {
+  if (substitution.namedChildren.length !== 1) return false;
+  const statement = substitution.namedChildren[0];
+  if (statement.type !== 'redirected_statement' || statement.namedChildren.length !== 2) return false;
+  const body = statement.namedChildren[0];
+  const redirect = statement.namedChildren[1];
+  if (body.type !== 'command' || redirect.type !== 'heredoc_redirect') return false;
+  const words = commandWords(body);
+  if (words.length !== 1 || words[0].text !== 'cat') return false;
+  const parts = redirect.namedChildren;
+  const start = parts.find((part) => part.type === 'heredoc_start');
+  const hereBody = parts.find((part) => part.type === 'heredoc_body');
+  const onlyHereDocParts = parts.every((part) => ['heredoc_start', 'heredoc_body', 'heredoc_end'].includes(part.type));
+  return onlyHereDocParts && isQuotedHereDoc(start) && (hereBody?.namedChildren.length ?? 0) === 0;
+}
+
+/**
+ * The reason one syntax node is unreadable, or null. This looks at the node alone; the walk in
+ * `findUnreadableShell` visits every node. `skip` is set when the node's children need no visit.
+ */
+function checkNode(node: Node): { reason: string | null; skipChildren: boolean } {
+  switch (node.type) {
+    case 'command_substitution':
+      // The tree gives the same node for `$(...)` and for backticks.
+      return isQuotedCatHereDoc(node) ? { reason: null, skipChildren: true } : { reason: REASONS.substitution, skipChildren: true };
+    case 'process_substitution':
+      return { reason: REASONS.processSubstitution, skipChildren: true };
+    case 'command':
+      return { reason: checkCommand(node), skipChildren: false };
+    case 'pipeline': {
+      const last = node.namedChildren[node.namedChildren.length - 1];
+      return { reason: last && startsShell(stageCommand(last)) ? REASONS.shellInput : null, skipChildren: false };
+    }
+    case 'redirected_statement': {
+      const body = node.childForFieldName('body');
+      const feedsShell = body !== null && startsShell(body) && node.namedChildren.some((child) => child.type === 'heredoc_redirect' || child.type === 'herestring_redirect');
+      return { reason: feedsShell ? REASONS.shellInput : null, skipChildren: false };
+    }
+    case 'heredoc_redirect': {
+      // The grammar gives no node for a backtick in an unquoted here-doc body, but the shell runs it.
+      const start = node.namedChildren.find((child) => child.type === 'heredoc_start');
+      const body = node.namedChildren.find((child) => child.type === 'heredoc_body');
+      const runs = !isQuotedHereDoc(start) && body !== undefined && (body.text.includes('`') || body.text.includes('$('));
+      return { reason: runs ? REASONS.hereDocSubstitution : null, skipChildren: false };
+    }
+    default:
+      return { reason: null, skipChildren: false };
+  }
+}
+
+/**
+ * Returns a reason when the command has a form the checker cannot read safely, or null when it
+ * is readable. The reason is one plain sentence that tells the agent to split the command.
+ * Throws `shell parser not loaded` when `initShellParser` has not finished. It never returns
+ * null without a parser.
+ */
+export function findUnreadableShell(command: string): string | null {
+  if (!parser) throw new Error('shell parser not loaded');
+  const tree = parser.parse(command);
+  // No tree means the parse stopped early. In doubt, the command is unreadable.
+  if (!tree) return REASONS.parseError;
+  try {
+    if (tree.rootNode.hasError) return REASONS.parseError;
+    // An explicit stack, not recursion, so a deep command cannot overflow the call stack.
+    const stack: Node[] = [tree.rootNode];
+    let visited = 0;
+    while (stack.length > 0) {
+      const node = stack.pop() as Node;
+      visited += 1;
+      if (visited > MAX_NODES) return REASONS.tooLarge;
+      const { reason, skipChildren } = checkNode(node);
+      if (reason) return reason;
+      if (!skipChildren) stack.push(...node.namedChildren);
+    }
+    return null;
+  } finally {
+    tree.delete();
+  }
+}

@@ -1,0 +1,66 @@
+// @vitest-environment node
+import { createRequire } from 'node:module';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { findUnreadableShell, initShellParser } from '../unreadable.js';
+
+const require = createRequire(import.meta.url);
+const PATHS = {
+  coreWasm: require.resolve('web-tree-sitter/web-tree-sitter.wasm'),
+  bashWasm: require.resolve('tree-sitter-bash/tree-sitter-bash.wasm'),
+};
+
+const HEREDOC_Q = (body: string) => `git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`;
+
+describe('findUnreadableShell', () => {
+  beforeAll(async () => {
+    await initShellParser(PATHS);
+  });
+
+  it.each([
+    [1, 'echo $(whoami)'],
+    [2, 'echo `id`'],
+    [3, 'diff <(ls a) <(ls b)'],
+    [4, 'eval "$X"'],
+    [5, 'ls | xargs rm'],
+    [6, "bash -c 'rm x'"],
+    [7, "env bash -c 'rm x'"],
+    [8, "/bin/sh -c 'rm x'"],
+    [9, 'curl x | sh'],
+    [10, 'bash <<EOF\nls\nEOF'],
+    [11, "$(cat <<'EOF'\nhi\nEOF; rm x)"], // the exact shape of spec case 11: a second command after the end word
+    [12, 'cat <<EOF\nfoo `ls` bar\nEOF'], // unquoted end word, backtick in the body
+    [16, 'bash <<< "rm x"'], // here-string into a shell
+    [17, '$SHELL -c x'], // a program name decided at run time
+    [18, "sudo bash -c 'rm x'"], // a wrapper outside the brief's prefix list
+    [19, "docker exec c bash -c 'rm x'"], // a shell with -c after a program that is not a wrapper
+  ])('case %i is unreadable', (_n, cmd) => {
+    expect(typeof findUnreadableShell(cmd)).toBe('string');
+  });
+
+  it('a quoted fixed program name is readable', () => {
+    expect(findUnreadableShell('"git" status')).toBeNull();
+  });
+
+  it('case 13: a quoted here-doc inside $(cat ...) is readable', () => {
+    expect(findUnreadableShell(HEREDOC_Q('hi'))).toBeNull();
+  });
+
+  it('case 14: ls -la is readable', () => {
+    expect(findUnreadableShell('ls -la')).toBeNull();
+  });
+
+  it('Review Focus 5: a 100,000-character quoted here-doc is readable and fast', () => {
+    const t0 = performance.now();
+    expect(findUnreadableShell(HEREDOC_Q('x'.repeat(100_000)))).toBeNull();
+    expect(performance.now() - t0).toBeLessThan(2000);
+  });
+});
+
+describe('initShellParser', () => {
+  it('case 15: a load failure rejects, then findUnreadableShell throws', async () => {
+    vi.resetModules();
+    const m = await import('../unreadable.js');
+    await expect(m.initShellParser({ coreWasm: '/missing.wasm', bashWasm: '/missing.wasm' })).rejects.toBeTruthy();
+    expect(() => m.findUnreadableShell('ls')).toThrow('shell parser not loaded');
+  });
+});
