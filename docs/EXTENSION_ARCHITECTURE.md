@@ -766,6 +766,43 @@ Rules the host enforces (`main/extensions/backendTerminals.ts`):
 
 Stopping always targets the process group, not the direct child: `pnpm run dev` forks `pnpm -> vite -> esbuild`, and a signal to the shell alone leaves the rest holding the port. The escalation lives in `main/services/processGroupStop.ts`.
 
+## Backend Modules: Database Reads (`ctx.services.database`)
+
+A backend module can read a small, fixed set of Nimbalyst data: chat messages, sessions, tool usage counts, and file edits. The module sends no SQL. It picks one of four named queries and gives the arguments, and the host runs the query. Requires the `nimbalyst-database-read` permission. Types: `packages/extension-sdk/src/types/backendDatabase.ts`.
+
+```typescript
+if (typeof ctx.services.database?.query === 'function') {
+  const page = await ctx.services.database.query('messages', {
+    since: '2026-11-15T00:00:00Z',
+    kinds: ['user', 'assistant'],
+    limit: 200,
+  });
+  // page.rows, page.more, page.nextAfterId
+  if (page.more) {
+    const next = await ctx.services.database.query('messages', {
+      since: '2026-11-15T00:00:00Z',
+      afterId: page.nextAfterId as number,
+    });
+  }
+}
+```
+
+| Query | Returns |
+| --- | --- |
+| `messages` | Chat messages since a time: id, session id, time, kind, hidden flag, text and the full text length. Can filter by `kinds`. |
+| `sessions` | Sessions updated since a time: provider, model, title, type, role, parent and worktree ids, status, mode, archived flag, `metadata` and times. |
+| `toolUsage` | Tool call counts for one `day`, with the error count, the MCP server and tool, and the provider. |
+| `fileEdits` | Files the sessions edited, referenced, or read since a time, with the session and message ids. |
+
+Rules the host enforces (`main/extensions/backendDatabaseQueries.ts`, `main/extensions/extensionBrokerDispatch.ts`):
+
+- **The host binds the workspace.** The workspace comes from the module's runtime context, never from the call. The module sends no SQL and no workspace path, so it only sees rows of its own project. A call with an empty workspace is refused, and the host always binds a real workspace path.
+- **Limits.** A call returns at most 500 rows. Message text is cut to 16384 characters, and `contentLength` holds the full length. A session `title` is cut to 500 characters. A session `metadata` whose JSON text is longer than 4096 characters becomes `{}`.
+- **5 second limit.** The host gives each query 5 seconds. SQLite does not cancel a query that is already running (better-sqlite3 has no `interrupt()`), so on SQLite a slow query can run longer than 5 seconds.
+- **One query at a time per module.** A second call while the first one runs fails at once with `databaseQuery: busy, try again`. The module waits and calls again. Different modules do not block each other.
+- **Paging.** All four queries page with `afterId` and `nextAfterId`. Call again with `afterId` set to the `nextAfterId` of the last page. `messages` and `fileEdits` use a number, `sessions` uses a string of at most 64 characters, and `toolUsage` uses an opaque string: pass back what you got. `more` is true when the page is full, so it can be true when exactly `limit` rows remain, and the next page can then be empty.
+- **Older hosts.** A host without this change has no `ctx.services.database`. A module checks `typeof ctx.services.database?.query === 'function'` before it calls.
+
 ## Developer-Mode Extensions (`requiresDeveloperMode`)
 
 A manifest can set `"requiresDeveloperMode": true`. While Developer Mode (Settings > Advanced) is off:

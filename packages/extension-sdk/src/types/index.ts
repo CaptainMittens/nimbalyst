@@ -10,6 +10,7 @@ export * from './permissions.js';
 export * from './backendSessions.js';
 export * from './backendPanels.js';
 export * from './backendTerminals.js';
+export * from './backendDatabase.js';
 export * from './theme.js';
 export * from './collab.js';
 export * from './comments.js';

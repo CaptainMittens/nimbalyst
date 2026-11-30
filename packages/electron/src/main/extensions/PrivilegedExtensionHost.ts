@@ -120,6 +120,8 @@ const BROKER_METHOD_PERMISSIONS: {
   // the user; every op is scoped to terminals the caller's own extension
   // created in its bound workspace (see backendTerminals.ts).
   terminals: 'terminals',
+  // ctx.services.database. Fixed named read-only queries; the host binds the workspace.
+  databaseQuery: 'nimbalyst-database-read',
 } as const;
 
 /** Public state of a single module the host is tracking. */

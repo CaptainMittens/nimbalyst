@@ -15,6 +15,8 @@
  *       * the extension SDK type for ExtensionPermissionId (type-only)
  *       * `./backendTerminalsClient`, which has no imports of its own and is
  *         bundled into this entry
+ *       * `./backendDatabaseClient`, which also has no imports of its own
+ *         (types only) and is bundled into this entry
  *
  * The bootstrap:
  *   1. Establishes the right messaging primitive (parentPort vs process.parentPort)
@@ -45,7 +47,9 @@ import type {
   TerminalsOutputEventName,
 } from './extensionBackendRpc';
 import { createBackendTerminalsClient } from './backendTerminalsClient';
+import { createBackendDatabaseClient } from './backendDatabaseClient';
 import type {
+  BackendDatabaseService,
   BackendPanelsService,
   BackendSessionsService,
   BackendTerminalsService,
@@ -250,6 +254,13 @@ export interface BackendServices {
    * Requires: `terminals`.
    */
   terminals: BackendTerminalsService;
+
+  /**
+   * Read the app database through a short list of fixed, named queries.
+   * Requires: `nimbalyst-database-read`. Fixed named queries only; the host
+   * binds the workspace.
+   */
+  database: BackendDatabaseService;
 }
 
 class PermissionDeniedInRuntime extends Error {
@@ -436,6 +447,11 @@ function buildServices(ctx: BackendRuntimeContext, send: SendToHost): BackendSer
     },
 
     terminals: buildTerminalsService(assert, send),
+
+    database: createBackendDatabaseClient(
+      () => assert('nimbalyst-database-read' as ExtensionPermissionId),
+      (name, args) => makeBrokerCall(send, 'databaseQuery', { name, args }).then((r) => r.result),
+    ),
 
     // Per Q7: emitEvent / requestPermission / askUserQuestion are NOT injected
     // here. Providers that need them layer their own bridge atop this object.
