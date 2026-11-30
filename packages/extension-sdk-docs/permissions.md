@@ -51,6 +51,7 @@ that consults the grant before serving the call.
 | `workspace-files` | low | Read and write files inside the current workspace via the host file API |
 | `mcp-server-register` | elevated | Expose extension-defined MCP tools to the AI agent |
 | `nimbalyst-database-read` | high | Read Nimbalyst's local PGLite store (sessions, documents, trackers) |
+| `nimbalyst-workspace-history-read` | elevated | Read this workspace's chat messages, sessions, tool usage and file edits through four fixed read-only queries (`ctx.services.database.query` in a backend module). It cannot read other workspaces and cannot run its own SQL |
 | `nimbalyst-database-write` | high | Modify Nimbalyst's local PGLite store |
 | `secrets-read` | high | Read stored credentials, API keys, and other secrets |
 
@@ -242,6 +243,7 @@ type PermissionRiskTier = 'low' | 'elevated' | 'high';
 type ExtensionPermissionId =
   | 'workspace-files'
   | 'nimbalyst-database-read'
+  | 'nimbalyst-workspace-history-read'
   | 'nimbalyst-database-write'
   | 'secrets-read'
   | 'mcp-server-register';

@@ -257,7 +257,7 @@ export interface BackendServices {
 
   /**
    * Read the app database through a short list of fixed, named queries.
-   * Requires: `nimbalyst-database-read`. Fixed named queries only; the host
+   * Requires: `nimbalyst-workspace-history-read`. Fixed named queries only; the host
    * binds the workspace.
    */
   database: BackendDatabaseService;
@@ -449,7 +449,7 @@ function buildServices(ctx: BackendRuntimeContext, send: SendToHost): BackendSer
     terminals: buildTerminalsService(assert, send),
 
     database: createBackendDatabaseClient(
-      () => assert('nimbalyst-database-read' as ExtensionPermissionId),
+      () => assert('nimbalyst-workspace-history-read' as ExtensionPermissionId),
       (name, args) => makeBrokerCall(send, 'databaseQuery', { name, args }).then((r) => r.result),
     ),
 

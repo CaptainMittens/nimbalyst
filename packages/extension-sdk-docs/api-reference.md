@@ -570,6 +570,7 @@ type PermissionRiskTier = 'low' | 'elevated' | 'high';
 type ExtensionPermissionId =
   | 'workspace-files'
   | 'nimbalyst-database-read'
+  | 'nimbalyst-workspace-history-read'
   | 'nimbalyst-database-write'
   | 'secrets-read'
   | 'mcp-server-register';

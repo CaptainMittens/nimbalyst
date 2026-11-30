@@ -20,7 +20,7 @@
  * The host always binds a real workspace path. A call with an empty workspace
  * is refused.
  *
- * Requires the `nimbalyst-database-read` permission in the module's
+ * Requires the `nimbalyst-workspace-history-read` permission in the module's
  * `permissions`.
  */
 
@@ -118,7 +118,7 @@ export interface BackendDatabaseResult<Q extends BackendDatabaseQueryName> {
 }
 
 /**
- * `ctx.services.database`. Requires `nimbalyst-database-read`.
+ * `ctx.services.database`. Requires `nimbalyst-workspace-history-read`.
  * Absent on a host without this change, so a module checks
  * `typeof services.database?.query === 'function'`.
  */
