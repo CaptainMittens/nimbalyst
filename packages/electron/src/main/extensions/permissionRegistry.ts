@@ -53,6 +53,13 @@ const CATALOG: readonly PermissionDescriptor[] = [
     risk: 'high',
   },
   {
+    id: 'nimbalyst-workspace-history-read',
+    label: "Read this workspace's history",
+    description:
+      "Read this workspace's chat messages, sessions, tool usage and file edits through four fixed read-only queries. It cannot read other workspaces and cannot run its own SQL.",
+    risk: 'elevated',
+  },
+  {
     id: 'nimbalyst-database-write',
     label: 'Write Nimbalyst database',
     description: "Modify Nimbalyst's local PGLite store. Can change sessions, documents, trackers.",

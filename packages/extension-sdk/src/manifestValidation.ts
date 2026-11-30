@@ -36,6 +36,7 @@ const AGENT_PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const KNOWN_PERMISSION_IDS: readonly ExtensionPermissionId[] = [
   'workspace-files',
   'nimbalyst-database-read',
+  'nimbalyst-workspace-history-read',
   'nimbalyst-database-write',
   'secrets-read',
   'mcp-server-register',

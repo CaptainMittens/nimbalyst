@@ -6,10 +6,10 @@ describe('backend database client', () => {
   it('rejects without the grant and sends nothing', async () => {
     const call = vi.fn();
     const client = createBackendDatabaseClient(() => {
-      throw new Error('Permission not granted: nimbalyst-database-read');
+      throw new Error('Permission not granted: nimbalyst-workspace-history-read');
     }, call);
     await expect(client.query('sessions', { updatedSince: '2026-11-15T00:00:00Z' })).rejects.toThrow(
-      'Permission not granted: nimbalyst-database-read',
+      'Permission not granted: nimbalyst-workspace-history-read',
     );
     expect(call).not.toHaveBeenCalled();
   });

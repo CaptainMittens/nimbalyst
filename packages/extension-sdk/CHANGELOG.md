@@ -26,7 +26,7 @@ The SDK is versioned independently of the Nimbalyst app. Each release declares i
 
 ### Added
 
-- `ctx.services.database.query()` lets a backend module read chat messages, sessions, tool usage counts, and file edits through four named queries, with paging by `afterId` and `nextAfterId`. The module sends no SQL, and the host returns only rows of the module's own project. Requires the new `nimbalyst-database-read` permission. A call returns at most 500 rows, long text is cut, and a module runs one query at a time. A second call while one runs gets a busy error. New types: `BackendDatabaseService`, `BackendDatabaseQueryName`, `BackendDatabaseQueryArgs`, `BackendDatabaseResult`, and the row types `BackendMessageRow`, `BackendSessionRow`, `BackendToolUsageRow`, `BackendFileEditRow`.
+- `ctx.services.database.query()` lets a backend module read chat messages, sessions, tool usage counts, and file edits through four named queries, with paging by `afterId` and `nextAfterId`. The module sends no SQL, and the host returns only rows of the module's own project. Requires the new `nimbalyst-workspace-history-read` permission, which does not unlock `host.data.query()` free SQL (that still needs `nimbalyst-database-read`). A call returns at most 500 rows, long text is cut, and a module runs one query at a time. A second call while one runs gets a busy error. New types: `BackendDatabaseService`, `BackendDatabaseQueryName`, `BackendDatabaseQueryArgs`, `BackendDatabaseResult`, and the row types `BackendMessageRow`, `BackendSessionRow`, `BackendToolUsageRow`, `BackendFileEditRow`.
 
 ## [0.8.0] - 2026-11-23
 

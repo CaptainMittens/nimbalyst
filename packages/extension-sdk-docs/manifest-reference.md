@@ -150,6 +150,7 @@ by both renderer-side code (e.g., `host.data.query()`) and backend modules
 
 - `workspace-files`
 - `nimbalyst-database-read`
+- `nimbalyst-workspace-history-read`
 - `nimbalyst-database-write`
 - `secrets-read`
 - `mcp-server-register`

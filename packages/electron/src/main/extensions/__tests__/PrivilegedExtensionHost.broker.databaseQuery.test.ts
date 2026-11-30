@@ -5,7 +5,8 @@
  * It drives the real `handleBrokerRequest`, the real permission gate and the
  * real dispatch. Only two things are fake: the grant lookup and the database.
  * The tests check these rules:
- *   - no `nimbalyst-database-read` grant means no database call;
+ *   - no `nimbalyst-workspace-history-read` grant means no database call;
+ *   - the wider `nimbalyst-database-read` grant alone does not unlock this path;
  *   - the workspace in the SQL comes from the host, never from the payload;
  *   - a grant that is taken back stops the next call;
  *   - bad arguments come back as a broker error;
@@ -84,7 +85,7 @@ describe('PrivilegedExtensionHost broker databaseQuery', () => {
     extensionId: 'evolution',
     moduleId: 'collector',
     workspacePath: BOUND_WORKSPACE,
-    grantedPermissions: ['nimbalyst-database-read'],
+    grantedPermissions: ['nimbalyst-workspace-history-read'],
     entryFilePath: '/x/entry.js',
     extensionPath: '/x',
   } as const;
@@ -100,7 +101,7 @@ describe('PrivilegedExtensionHost broker databaseQuery', () => {
         workspacePath: BOUND_WORKSPACE,
       },
       state: { status: 'running', startedAt: 0, methods: [] },
-      grantedPermissions: ['nimbalyst-database-read'],
+      grantedPermissions: ['nimbalyst-workspace-history-read'],
       runtime: { send, kill: async () => {}, isAlive: () => true },
       pending: new Map(),
       nextRpcId: 1,
@@ -127,11 +128,26 @@ describe('PrivilegedExtensionHost broker databaseQuery', () => {
     host = new PrivilegedExtensionHost();
   });
 
-  it('denies databaseQuery without nimbalyst-database-read and never touches the database', async () => {
+  it('denies databaseQuery without nimbalyst-workspace-history-read and never touches the database', async () => {
     grant.mockReturnValue(false);
     const reply = await sendBroker('databaseQuery', SESSIONS);
     expect(reply.kind).toBe('broker-error');
     expect(queryReadOnly).not.toHaveBeenCalled();
+  });
+
+  it('denies a module that holds only nimbalyst-database-read and never touches the database', async () => {
+    // The grant lookup answers per permission id, like the real store.
+    grant.mockImplementation((_ext: string, _mod: string, id: string) => id === 'nimbalyst-database-read');
+    const reply = await sendBroker('databaseQuery', SESSIONS);
+    expect(reply.kind).toBe('broker-error');
+    expect(queryReadOnly).not.toHaveBeenCalled();
+  });
+
+  it('allows a module that holds only nimbalyst-workspace-history-read', async () => {
+    grant.mockImplementation((_ext: string, _mod: string, id: string) => id === 'nimbalyst-workspace-history-read');
+    const reply = await sendBroker('databaseQuery', SESSIONS);
+    expect(reply.kind).toBe('broker-response');
+    expect(queryReadOnly).toHaveBeenCalledTimes(1);
   });
 
   it('runs with the grant and binds the runtime workspace, not a payload value', async () => {

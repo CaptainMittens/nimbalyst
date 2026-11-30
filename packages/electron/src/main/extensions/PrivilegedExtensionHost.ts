@@ -121,7 +121,9 @@ const BROKER_METHOD_PERMISSIONS: {
   // created in its bound workspace (see backendTerminals.ts).
   terminals: 'terminals',
   // ctx.services.database. Fixed named read-only queries; the host binds the workspace.
-  databaseQuery: 'nimbalyst-database-read',
+  // It needs the narrow `nimbalyst-workspace-history-read`, not `nimbalyst-database-read`,
+  // because that wider grant also lets a panel run free SQL on every workspace.
+  databaseQuery: 'nimbalyst-workspace-history-read',
 } as const;
 
 /** Public state of a single module the host is tracking. */

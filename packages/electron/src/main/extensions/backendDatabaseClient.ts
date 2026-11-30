@@ -18,7 +18,7 @@ import type {
 
 /**
  * Builds the `database` service for one module. `assertGranted` throws when the
- * module lacks `nimbalyst-database-read`. `call` makes one `databaseQuery`
+ * module lacks `nimbalyst-workspace-history-read`. `call` makes one `databaseQuery`
  * broker call and resolves with the result page.
  */
 export function createBackendDatabaseClient(
