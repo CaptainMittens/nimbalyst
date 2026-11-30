@@ -18,6 +18,8 @@
  */
 
 import type {
+  BackendDatabaseQueryName,
+  BackendDatabaseResult,
   BackendToolCallContext,
   ExtensionPermissionId,
   PanelGutterBadgeTone,
@@ -185,7 +187,8 @@ export type BrokerMethodName =
   | 'devToolExecutor'
   | 'sessions'
   | 'panels'
-  | 'terminals';
+  | 'terminals'
+  | 'databaseQuery';
 
 /** Payload shapes for each broker method. Kept here so both sides share one truth. */
 export interface BrokerPayloads {
@@ -257,6 +260,13 @@ export interface BrokerPayloads {
     // NOTE: no extensionId or workspacePath. The host scopes every op to
     // terminals the calling module's own extension created in its workspace.
   };
+  databaseQuery: {
+    /** One of the fixed query names (see extension-sdk backendDatabase.ts). */
+    name: string;
+    /** Arguments for that query. The host checks them against a strict schema. */
+    args: unknown;
+    // NOTE: no workspacePath: the host binds the workspace.
+  };
 }
 
 /** Result shapes returned over broker-response for each method. */
@@ -273,6 +283,7 @@ export interface BrokerResults {
   sessions: { result: unknown };
   panels: Record<string, never>;
   terminals: { result: unknown };
+  databaseQuery: { result: BackendDatabaseResult<BackendDatabaseQueryName> };
 }
 
 /**

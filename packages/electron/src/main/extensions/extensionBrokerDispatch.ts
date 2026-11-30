@@ -24,12 +24,26 @@ import { dispatchExtensionSessionsOp } from '../services/extensionSessions/exten
 import { CapabilityDeniedError } from './extensionCapabilityPolicy';
 import { setBackendPanelGutterBadge } from './backendPanelBadges';
 import { dispatchBackendTerminalsOp } from './backendTerminals';
+import { BackendDatabaseQueryError, runBackendDatabaseQuery } from './backendDatabaseQueries';
+import { database } from '../database/PGLiteDatabaseWorker';
 import type {
   BackendRuntimeContext,
   BrokerMethodName,
   BrokerPayloads,
   BrokerResults,
 } from './extensionBackendRpc';
+
+/**
+ * The modules that have a `databaseQuery` running now. A plain Set is enough
+ * for this, so no library is used. The key is the extension id, the module id
+ * and the bound workspace path, the three values that name one running module.
+ */
+const databaseQueriesInFlight = new Set<string>();
+
+function databaseQueryLockKey(ctx: BackendRuntimeContext): string {
+  // The NUL character cannot appear in an id or a path, so two keys never collide.
+  return [ctx.extensionId, ctx.moduleId, ctx.workspacePath].join('\u0000');
+}
 
 export async function dispatchBrokerMethod(
   method: BrokerMethodName,
@@ -161,6 +175,27 @@ export async function dispatchBrokerMethod(
         result: await dispatchBackendTerminalsOp(ctx, payload.op, payload.args),
       };
       return result;
+    }
+    case 'databaseQuery': {
+      const payload = rawPayload as BrokerPayloads['databaseQuery'];
+      // One query at a time per module. The SQLite driver has no way to stop
+      // a running statement, so the 5 second limit cannot cut a long query
+      // short. Without this lock, one module could keep the app database busy.
+      const lockKey = databaseQueryLockKey(ctx);
+      if (databaseQueriesInFlight.has(lockKey)) {
+        throw new BackendDatabaseQueryError('busy, try again');
+      }
+      databaseQueriesInFlight.add(lockKey);
+      try {
+        // The workspace comes from the runtime context, never from the payload.
+        const result: BrokerResults['databaseQuery'] = {
+          result: await runBackendDatabaseQuery(database, payload.name, payload.args, ctx.workspacePath),
+        };
+        return result;
+      } finally {
+        // A failed query frees the module too.
+        databaseQueriesInFlight.delete(lockKey);
+      }
     }
     default: {
       // Exhaustiveness over BrokerMethodName.
