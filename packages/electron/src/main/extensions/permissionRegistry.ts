@@ -48,8 +48,9 @@ const CATALOG: readonly PermissionDescriptor[] = [
   },
   {
     id: 'nimbalyst-database-read',
-    label: 'Read Nimbalyst database',
-    description: "Read Nimbalyst's local PGLite store (sessions, documents, trackers).",
+    label: "Read every workspace's database (any SQL)",
+    description:
+      "Run any read-only SQL against Nimbalyst's local store (sessions, documents, trackers). The read covers all workspaces on this machine, not only the open one. Prefer \"Read this workspace's history\" when it is enough.",
     risk: 'high',
   },
   {
