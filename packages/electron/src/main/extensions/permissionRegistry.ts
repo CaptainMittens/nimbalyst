@@ -57,7 +57,7 @@ const CATALOG: readonly PermissionDescriptor[] = [
     id: 'nimbalyst-workspace-history-read',
     label: "Read this workspace's history",
     description:
-      "Read this workspace's chat messages, sessions, tool usage and file edits through four fixed read-only queries. It cannot read other workspaces and cannot run its own SQL.",
+      "Read chat messages, sessions, tool usage, file edits and tracker items of the projects open in this window, through fixed read-only queries. It cannot run its own SQL and cannot read projects that are not open in this window.",
     risk: 'elevated',
   },
   {

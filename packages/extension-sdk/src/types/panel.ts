@@ -14,6 +14,7 @@
 
 import type { ComponentType } from 'react';
 import type { PanelGutterBadgeTone } from './backendPanels.js';
+import type { PanelDatabaseArgs, PanelDatabaseQueryName, PanelDatabaseRows } from './panelDatabase.js';
 
 // ============================================================================
 // Panel Contribution Types (for manifest.json)
@@ -559,8 +560,25 @@ export interface ExtensionDataAccess {
    * @param params Bound parameter values (optional)
    * @returns Resolves with the result rows. Rejects with the raw PG error on
    *          read-only violations, timeouts, syntax errors, or missing tables.
+   * @deprecated Use read() with a named query. query() runs free SQL over every workspace and needs the high-risk nimbalyst-database-read permission.
    */
   query<T = unknown>(sql: string, params?: unknown[]): Promise<T[]>;
+
+  /**
+   * Run one fixed, named read-only query for this window's workspace.
+   *
+   * The panel sends a query name and small arguments, never SQL and never a
+   * workspace: the host binds the query to the workspace of the window that
+   * asked, so rows of other workspaces never come back. Requires the
+   * `nimbalyst-workspace-history-read` permission.
+   *
+   * @param name One of the names in `PanelDatabaseQueryName`.
+   * @param args The arguments for that query (see `PanelDatabaseArgs`).
+   * @returns Resolves with the raw rows (`PanelDatabaseRows`). Rejects when
+   *          the permission is missing, the arguments are wrong, or the
+   *          database call fails.
+   */
+  read<Q extends PanelDatabaseQueryName>(name: Q, args?: PanelDatabaseArgs[Q]): Promise<PanelDatabaseRows[Q][]>;
 }
 
 /**

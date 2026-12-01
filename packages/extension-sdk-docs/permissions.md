@@ -51,7 +51,7 @@ that consults the grant before serving the call.
 | `workspace-files` | low | Read and write files inside the current workspace via the host file API |
 | `mcp-server-register` | elevated | Expose extension-defined MCP tools to the AI agent |
 | `nimbalyst-database-read` | high | Run any read-only SQL (`host.data.query()`) on Nimbalyst's local store. The host does not limit the SQL to the open workspace, so it can read every workspace on this machine. Prefer `nimbalyst-workspace-history-read` when it is enough |
-| `nimbalyst-workspace-history-read` | elevated | Read this workspace's chat messages, sessions, tool usage and file edits through four fixed read-only queries (`ctx.services.database.query` in a backend module). It cannot read other workspaces and cannot run its own SQL |
+| `nimbalyst-workspace-history-read` | elevated | Read chat messages, sessions, tool usage, file edits and tracker items of the projects open in this window, through fixed read-only queries. It cannot run its own SQL and cannot read projects that are not open in this window |
 | `nimbalyst-database-write` | high | Modify Nimbalyst's local PGLite store |
 | `secrets-read` | high | Read stored credentials, API keys, and other secrets |
 

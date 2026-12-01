@@ -9,7 +9,11 @@
  */
 
 import { app, BrowserWindow } from 'electron';
-import { getWindowIdForWindow, listScheduledProjectPaths } from '../window/windowState';
+import {
+  getWindowIdForWindow,
+  listScheduledProjectPaths,
+  resolveSenderRequestedWorkspace,
+} from '../window/windowState';
 import { resolveSenderWorkspacePath } from '../window/captureWindowWorkspace';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -51,6 +55,7 @@ import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
 import type { ReleaseChannel } from '../utils/store';
 import { buildExtensionFindFilesPlan } from './extensionFindFilesPlan';
 import { database } from '../database/PGLiteDatabaseWorker';
+import { runPanelDatabaseQuery } from '../extensions/panelDatabaseQueries';
 import { isAllowedToContributeBackendModules } from '../extensions/backendModuleAllowlist';
 import { getAgentProviderRegistry } from '../extensions/AgentProviderRegistry';
 import type {
@@ -1697,6 +1702,47 @@ export function registerExtensionHandlers(): void {
     const queryParams = Array.isArray(params.params) ? params.params : undefined;
     const result = await database.queryReadOnly(params.sql, queryParams as any[] | undefined);
     return { rows: result.rows };
+  });
+
+  // Run one named, fixed query for a panel extension, bound to the workspace of
+  // the calling window. Requires 'nimbalyst-workspace-history-read' in
+  // manifest.permissions.catalog. 'nimbalyst-database-read' does not unlock it.
+  // Order: check params, then permission, then workspace, then run the query.
+  safeHandle('extension:database:read', async (event, params: {
+    extensionId: string;
+    name: string;
+    args?: unknown;
+    workspacePath: string;
+  }) => {
+    if (!params || typeof params.extensionId !== 'string' || params.extensionId.length === 0) {
+      throw new Error('extension:database:read requires extensionId');
+    }
+    if (typeof params.name !== 'string' || params.name.length === 0) {
+      throw new Error('extension:database:read requires name');
+    }
+    if (typeof params.workspacePath !== 'string' || params.workspacePath.length === 0) {
+      throw new Error('extension:database:read requires workspacePath');
+    }
+
+    const granted = await extensionHasCatalogPermission(
+      params.extensionId,
+      'nimbalyst-workspace-history-read'
+    );
+    if (!granted) {
+      throw new Error(
+        `Extension ${params.extensionId} is not authorized for workspace history reads. ` +
+        `Declare "nimbalyst-workspace-history-read" in manifest.permissions.catalog.`
+      );
+    }
+
+    const workspace = resolveSenderRequestedWorkspace(event, params.workspacePath);
+    if (workspace === null) {
+      throw new Error(
+        'extension:database:read: workspacePath is not a workspace open in the calling window'
+      );
+    }
+
+    return { rows: await runPanelDatabaseQuery(database, params.name, params.args, workspace) };
   });
 
   logger.main.info('[ExtensionHandlers] Extension handlers registered');

@@ -14,10 +14,7 @@ import type { IndexPage, IndexSource, IndexSourceContext, SourcePrepareResult } 
 import { trackerRowEdges, trackerRowToNode, type TrackerRow } from '../../adapters/recordMapping';
 import { trackerRelationshipEdges, type TrackerFieldDefinition } from '../../adapters/trackerRelationships';
 import { loadRelationshipFieldIndex } from '../../adapters/trackerTypeDefs';
-import { countRows, requireQuery } from './sql';
-
-const TRACKER_COLUMNS = `id, issue_number, issue_key, type, data, document_path,
-        title, status, created, updated, archived`;
+import { countRows, requireRead } from './sql';
 
 export function createTrackersSource(): IndexSource {
   // Relationship field definitions per tracker type, loaded once per run.
@@ -31,17 +28,14 @@ export function createTrackersSource(): IndexSource {
     label: 'Tracker items',
 
     async prepare(ctx): Promise<SourcePrepareResult> {
-      const query = requireQuery(ctx.host);
-      if (!query) {
+      const read = requireRead(ctx.host);
+      if (!read) {
         return { availability: 'unavailable', message: 'Database read permission is not granted.', total: null };
       }
       relationshipFields = await loadRelationshipFieldIndex(ctx.host).catch(() => new Map());
       try {
-        const total = await countRows(
-          query,
-          `SELECT COUNT(*) AS n FROM tracker_items
-           WHERE workspace = $1 AND deleted_at IS NULL${archivedPredicate(ctx)}`,
-          [ctx.host.workspacePath],
+        const total = countRows(
+          await read('trackerItemCount', { includeArchived: ctx.options.includeArchived }),
         );
         return { availability: 'available', total, scope: scopeDescription(ctx) };
       } catch (err) {
@@ -50,19 +44,15 @@ export function createTrackersSource(): IndexSource {
     },
 
     async page(ctx, cursor, pageSize): Promise<IndexPage> {
-      const query = requireQuery(ctx.host);
-      if (!query) return { records: [], edges: [], rows: 0 };
+      const read = requireRead(ctx.host);
+      if (!read) return { records: [], edges: [], rows: 0 };
 
-      const rows = await query<TrackerRow>(
-        `SELECT ${TRACKER_COLUMNS}
-         FROM tracker_items
-         WHERE workspace = $1
-           AND deleted_at IS NULL
-           AND id > $2${archivedPredicate(ctx)}
-         ORDER BY id ASC
-         LIMIT $3`,
-        [ctx.host.workspacePath, cursor ?? '', pageSize],
-      );
+      const rows = (await read('trackerItems', {
+        order: 'id',
+        afterId: cursor ?? '',
+        includeArchived: ctx.options.includeArchived,
+        limit: pageSize,
+      })) as TrackerRow[];
       ctx.signal.throwIfCancelled();
 
       const edges: ProjectGraphEdge[] = [];
@@ -96,13 +86,11 @@ export function createTrackersSource(): IndexSource {
      * across this workspace's 5,150 items, and the index is metadata.
      */
     async loadDetail(ctx, nodeId) {
-      const query = requireQuery(ctx.host);
-      if (!query) return null;
-      const rows = await query<{ content: string | null; body_version: number | null }>(
-        `SELECT content, body_version FROM tracker_body_cache
-         WHERE item_id = $1 ORDER BY body_version DESC LIMIT 1`,
-        [nodeId.slice('tracker:'.length)],
-      );
+      const read = requireRead(ctx.host);
+      if (!read) return null;
+      const rows = (await read('trackerBody', {
+        itemId: nodeId.slice('tracker:'.length),
+      })) as Array<{ content: string | null; body_version: number | null }>;
       const content = rows[0]?.content;
       if (typeof content !== 'string') return null;
       const truncated = content.length > BODY_DETAIL_CHARS;
@@ -114,13 +102,11 @@ export function createTrackersSource(): IndexSource {
     },
 
     async resolve(ctx, nodeId) {
-      const query = requireQuery(ctx.host);
-      if (!query) return null;
-      const rows = await query<TrackerRow>(
-        `SELECT ${TRACKER_COLUMNS} FROM tracker_items
-         WHERE workspace = $1 AND id = $2 AND deleted_at IS NULL LIMIT 1`,
-        [ctx.host.workspacePath, nodeId.slice('tracker:'.length)],
-      );
+      const read = requireRead(ctx.host);
+      if (!read) return null;
+      const rows = (await read('trackerItemById', {
+        id: nodeId.slice('tracker:'.length),
+      })) as TrackerRow[];
       return rows[0] ? trackerRowToNode(rows[0], { dataProjection: 'indexed' }) : null;
     },
   };
@@ -128,11 +114,6 @@ export function createTrackersSource(): IndexSource {
 
 /** Ceiling on a single on-demand body read. */
 const BODY_DETAIL_CHARS = 64 * 1024;
-
-/** `archived` is boolean on PGLite and 0/1 on SQLite; `false` is accepted by both. */
-function archivedPredicate(ctx: IndexSourceContext): string {
-  return ctx.options.includeArchived ? '' : ' AND COALESCE(archived, false) = false';
-}
 
 function scopeDescription(ctx: IndexSourceContext): string {
   return `All non-deleted tracker items in this workspace, ${

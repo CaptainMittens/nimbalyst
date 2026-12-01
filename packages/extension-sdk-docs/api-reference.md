@@ -460,6 +460,37 @@ intended for built-in extensions and will be redesigned when Nimbalyst's
 storage layer ports to native SQLite. Pin to the host version you tested
 against.
 
+`query()` is deprecated. Use `host.data.read()` with a named query instead.
+
+#### `host.data.read(name, args)`
+
+Runs one fixed, named read-only query. The panel sends a name and small
+arguments, never SQL. The host binds each query to a project open in the
+window that asked, so rows of projects that are not open in that window never
+come back. Requires `"nimbalyst-workspace-history-read"` in `permissions.catalog`.
+The call rejects when the permission is missing, the arguments are wrong, or
+the database call fails.
+
+```ts
+read<Q extends PanelDatabaseQueryName>(
+  name: Q,
+  args?: PanelDatabaseArgs[Q],
+): Promise<PanelDatabaseRows[Q][]>;
+```
+
+The ten query names:
+
+- `sessions`
+- `sessionById`
+- `sessionCount`
+- `editedFiles`
+- `sessionMessages`
+- `trackerItems`
+- `trackerItemById`
+- `trackerItemCount`
+- `trackerBody`
+- `trackerTypeDefs`
+
 ```ts
 interface PanelAIContext {
   setContext(context: Record<string, unknown>): void;
