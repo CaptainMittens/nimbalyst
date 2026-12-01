@@ -768,7 +768,7 @@ Stopping always targets the process group, not the direct child: `pnpm run dev` 
 
 ## Backend Modules: Database Reads (`ctx.services.database`)
 
-A backend module can read a small, fixed set of Nimbalyst data: chat messages, sessions, tool usage counts, and file edits. The module sends no SQL. It picks one of four named queries and gives the arguments, and the host runs the query. Requires the `nimbalyst-database-read` permission. Types: `packages/extension-sdk/src/types/backendDatabase.ts`.
+A backend module can read a small, fixed set of Nimbalyst data: chat messages, sessions, tool usage counts, and file edits. The module sends no SQL. It picks one of four named queries and gives the arguments, and the host runs the query. Requires the `nimbalyst-workspace-history-read` permission. Types: `packages/extension-sdk/src/types/backendDatabase.ts`.
 
 ```typescript
 if (typeof ctx.services.database?.query === 'function') {
