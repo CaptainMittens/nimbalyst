@@ -4,26 +4,27 @@
  * A minimal PanelHost double for adapter and index tests.
  *
  * Only the three surfaces the data layer is allowed to touch are modelled:
- * `data.query`, `exec`, and `storage`. Everything else on PanelHost is absent,
+ * `data.read`, `exec`, and `storage`. Everything else on PanelHost is absent,
  * which is deliberate — a test that needs more is a test whose subject reached
  * outside the contract.
  *
- * `query` and `exec` are routed through caller-supplied matchers so a test can
- * make one statement fail while the others succeed; that partial-failure case
+ * `read` and `exec` are routed through caller-supplied matchers so a test can
+ * make one named query fail while the others succeed; that partial-failure case
  * is the one adapters get wrong.
  */
 import type { PanelHost } from '@nimbalyst/extension-sdk';
 
-export interface QueryCall {
-  sql: string;
-  params: unknown[];
+/** One `host.data.read(name, args)` call as the fake host saw it. */
+export interface ReadCall {
+  name: string;
+  args: Record<string, any>;
 }
 
 export interface ExecCall {
   command: string;
 }
 
-export type QueryHandler = (call: QueryCall) => unknown[] | Promise<unknown[]>;
+export type ReadHandler = (call: ReadCall) => unknown[] | Promise<unknown[]>;
 export type ExecHandler = (
   call: ExecCall,
 ) =>
@@ -33,8 +34,8 @@ export type ExecHandler = (
 
 export interface TestHostOptions {
   workspacePath?: string;
-  /** Ordered matchers; the first whose `match` hits handles the query. */
-  queries?: Array<{ match: RegExp; handle: QueryHandler }>;
+  /** Ordered matchers; the first whose `name` equals the query name handles the read. */
+  reads?: Array<{ name: string; handle: ReadHandler }>;
   /** Ordered matchers; the first whose `match` hits handles the command. */
   execs?: Array<{ match: RegExp; handle: ExecHandler }>;
   /** Omit to make `host.data` absent entirely (the "no permission" case). */
@@ -44,7 +45,7 @@ export interface TestHostOptions {
 
 export interface TestHost {
   host: PanelHost;
-  queryCalls: QueryCall[];
+  readCalls: ReadCall[];
   execCalls: ExecCall[];
   storage: Map<string, unknown>;
 }
@@ -53,15 +54,15 @@ const DEFAULT_WORKSPACE = '/ws';
 
 export function createTestHost(options: TestHostOptions = {}): TestHost {
   const workspacePath = options.workspacePath ?? DEFAULT_WORKSPACE;
-  const queryCalls: QueryCall[] = [];
+  const readCalls: ReadCall[] = [];
   const execCalls: ExecCall[] = [];
   const store = options.storage ?? new Map<string, unknown>();
 
-  const query = async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
-    const call = { sql, params };
-    queryCalls.push(call);
-    for (const { match, handle } of options.queries ?? []) {
-      if (match.test(sql)) return (await handle(call)) as T[];
+  const read = async <T,>(name: string, args: Record<string, any> = {}): Promise<T[]> => {
+    const call = { name, args };
+    readCalls.push(call);
+    for (const { name: wanted, handle } of options.reads ?? []) {
+      if (wanted === name) return (await handle(call)) as T[];
     }
     return [] as T[];
   };
@@ -107,10 +108,10 @@ export function createTestHost(options: TestHostOptions = {}): TestHost {
     workspacePath,
     exec,
     storage,
-    ...(options.withData === false ? {} : { data: { query } }),
+    ...(options.withData === false ? {} : { data: { read } }),
   } as unknown as PanelHost;
 
-  return { host, queryCalls, execCalls, storage: store };
+  return { host, readCalls, execCalls, storage: store };
 }
 
 /** Build a `git log --name-only` style block the git adapter/source parses. */

@@ -28,10 +28,7 @@ import {
 } from '../../adapters/recordMapping';
 import { dirNodeId, moduleForPath } from '../../adapters/paths';
 import { directoryNode } from '../../adapters/databaseAdapter';
-import { requireQuery, countRows } from './sql';
-
-const SESSION_COLUMNS = `id, title, provider, model, status, session_type, agent_role,
-        worktree_id, created_at, updated_at, last_activity, metadata, is_archived`;
+import { requireRead, countRows, type ReadFn } from './sql';
 
 const FILE_PHASE = 'f:';
 const SESSION_PHASE = 's:';
@@ -47,17 +44,15 @@ export function createSessionsSource(): IndexSource {
     label: 'AI sessions',
 
     async prepare(ctx): Promise<SourcePrepareResult> {
-      const query = requireQuery(ctx.host);
-      if (!query) {
+      const read = requireRead(ctx.host);
+      if (!read) {
         return { availability: 'unavailable', message: 'Database read permission is not granted.', total: null };
       }
       dirEdits = new Map();
       dirTotals = new Map();
       try {
-        const total = await countRows(
-          query,
-          `SELECT COUNT(*) AS n FROM ai_sessions WHERE workspace_id = $1${archivedPredicate(ctx)}`,
-          [ctx.host.workspacePath],
+        const total = countRows(
+          await read('sessionCount', { includeArchived: ctx.options.includeArchived }),
         );
         return {
           availability: 'available',
@@ -72,13 +67,13 @@ export function createSessionsSource(): IndexSource {
     },
 
     async page(ctx, cursor, pageSize): Promise<IndexPage> {
-      const query = requireQuery(ctx.host);
-      if (!query) return { records: [], edges: [], rows: 0 };
+      const read = requireRead(ctx.host);
+      if (!read) return { records: [], edges: [], rows: 0 };
 
       if (cursor == null || cursor.startsWith(SESSION_PHASE)) {
-        return pageSessions(ctx, query, cursor?.slice(SESSION_PHASE.length) ?? '', pageSize);
+        return pageSessions(ctx, read, cursor?.slice(SESSION_PHASE.length) ?? '', pageSize);
       }
-      return pageFiles(ctx, query, cursor.slice(FILE_PHASE.length), pageSize, dirEdits, dirTotals);
+      return pageFiles(ctx, read, cursor.slice(FILE_PHASE.length), pageSize, dirEdits, dirTotals);
     },
 
     owns(nodeId) {
@@ -86,13 +81,10 @@ export function createSessionsSource(): IndexSource {
     },
 
     async resolve(ctx, nodeId) {
-      const query = requireQuery(ctx.host);
-      if (!query) return null;
+      const read = requireRead(ctx.host);
+      if (!read) return null;
       const id = nodeId.slice('session:'.length);
-      const rows = await query<SessionRow>(
-        `SELECT ${SESSION_COLUMNS} FROM ai_sessions WHERE workspace_id = $1 AND id = $2 LIMIT 1`,
-        [ctx.host.workspacePath, id],
-      );
+      const rows = (await read('sessionById', { id })) as SessionRow[];
       return rows[0] ? sessionRowToNode(rows[0], { dataProjection: 'indexed' }) : null;
     },
   };
@@ -100,21 +92,18 @@ export function createSessionsSource(): IndexSource {
 
 async function pageSessions(
   ctx: IndexSourceContext,
-  query: NonNullable<ReturnType<typeof requireQuery>>,
+  read: ReadFn,
   afterId: string,
   pageSize: number,
 ): Promise<IndexPage> {
   // Keyset on the primary key rather than OFFSET: OFFSET re-walks every skipped
   // row on each page, which turns a full enumeration quadratic.
-  const rows = await query<SessionRow>(
-    `SELECT ${SESSION_COLUMNS}
-     FROM ai_sessions
-     WHERE workspace_id = $1
-       AND id > $2${archivedPredicate(ctx)}
-     ORDER BY id ASC
-     LIMIT $3`,
-    [ctx.host.workspacePath, afterId, pageSize],
-  );
+  const rows = (await read('sessions', {
+    order: 'id',
+    afterId,
+    includeArchived: ctx.options.includeArchived,
+    limit: pageSize,
+  })) as SessionRow[];
   ctx.signal.throwIfCancelled();
 
   // The indexed projection: links, status, tags and the reduced phase history.
@@ -133,7 +122,7 @@ async function pageSessions(
 
 async function pageFiles(
   ctx: IndexSourceContext,
-  query: NonNullable<ReturnType<typeof requireQuery>>,
+  read: ReadFn,
   after: string,
   pageSize: number,
   dirEdits: Map<string, number>,
@@ -143,18 +132,13 @@ async function pageFiles(
   const afterSession = sep >= 0 ? after.slice(0, sep) : '';
   const afterPath = sep >= 0 ? after.slice(sep + 1) : '';
 
-  // Row-value keyset over the composite (session_id, file_path) order. Both
-  // backends support row-value comparison; verified against the live store.
-  const rows = await query<SessionFileRow>(
-    `SELECT session_id, file_path
-     FROM session_files
-     WHERE workspace_id = $1
-       AND link_type = 'edited'
-       AND (session_id, file_path) > ($2, $3)
-     ORDER BY session_id ASC, file_path ASC
-     LIMIT $4`,
-    [ctx.host.workspacePath, afterSession, afterPath, pageSize],
-  );
+  // Keyset over the composite (session_id, file_path) order; the host owns
+  // the comparison. The first page passes empty strings.
+  const rows = (await read('editedFiles', {
+    afterSessionId: afterSession,
+    afterPath,
+    limit: pageSize,
+  })) as SessionFileRow[];
   ctx.signal.throwIfCancelled();
 
   const records: ProjectGraphNode[] = [];
@@ -201,14 +185,6 @@ async function pageFiles(
       ? `${FILE_PHASE}${last.session_id}\x00${last.file_path ?? ''}`
       : undefined;
   return { records, edges, cursor, rows: rows.length };
-}
-
-/**
- * `is_archived` is a boolean on PGLite and 0/1 on better-sqlite3. Comparing to
- * the SQL literal `false` is the one form both accept.
- */
-function archivedPredicate(ctx: IndexSourceContext): string {
-  return ctx.options.includeArchived ? '' : ' AND COALESCE(is_archived, false) = false';
 }
 
 function describe(err: unknown): string {

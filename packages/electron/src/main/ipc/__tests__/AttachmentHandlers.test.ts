@@ -1,22 +1,22 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { handlers, windowStates, serviceRoots, appendAttachmentGitignore } = vi.hoisted(() => ({
+const { handlers, fakeWindow, serviceRoots, appendAttachmentGitignore } = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(),
-  windowStates: new Map<number, Record<string, any>>(),
+  fakeWindow: { id: 'fake-window' },
   serviceRoots: [] as string[],
   appendAttachmentGitignore: vi.fn(async () => {}),
 }));
 
-vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: () => ({}) } }));
+vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: () => fakeWindow } }));
 vi.mock('../../utils/ipcRegistry', () => ({
   safeHandle: (name: string, fn: any) => handlers.set(name, fn),
   safeOn: (name: string, fn: any) => handlers.set(name, fn),
 }));
-vi.mock('../../window/WindowManager', () => ({ getWindowId: () => 1, windowStates }));
-vi.mock('../../window/windowState', async () => {
-  const actual = await vi.importActual<typeof import('../../window/windowState')>('../../window/windowState');
-  return { ...actual, windowStates };
+// The real windowState maps are used, so the shared sender lookup sees them.
+vi.mock('../../window/WindowManager', async () => {
+  const state = await import('../../window/windowState');
+  return { getWindowId: () => 1, windowStates: state.windowStates };
 });
 vi.mock('../../utils/store', () => ({
   getAttachmentStagingConfig: () => ({ mode: 'workspace' }),
@@ -46,19 +46,22 @@ vi.mock('../../services/AttachmentService', () => ({
 }));
 
 import { registerAttachmentHandlers } from '../AttachmentHandlers';
+import { windows, windowStates } from '../../window/windowState';
 
 describe('attachment handlers in a project-rail window', () => {
   beforeEach(() => {
     handlers.clear();
     serviceRoots.length = 0;
     windowStates.clear();
+    windows.clear();
+    windows.set(1, fakeWindow as any);
     // Opened on A, user switched the rail to B.
     windowStates.set(1, {
       mode: 'workspace',
       workspacePath: '/ws/a',
       additionalWorkspacePaths: ['/ws/b'],
       activeWorkspacePath: '/ws/b',
-    });
+    } as any);
     registerAttachmentHandlers();
   });
 

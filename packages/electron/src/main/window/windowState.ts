@@ -1,4 +1,4 @@
-import type { BrowserWindow } from 'electron';
+import { BrowserWindow } from 'electron';
 import { isAbsolute, relative, resolve as resolvePath, sep } from 'path';
 import type { WindowState } from '../types';
 import { getAttachedFolders } from '../utils/store';
@@ -129,6 +129,28 @@ export function resolveRequestWorkspacePath(
         return getWindowProjectPaths(state).includes(requestedPath) ? requestedPath : null;
     }
     return resolveActiveWorkspacePath(state);
+}
+
+/**
+ * The project a request from a renderer acts on. The answer comes from the
+ * window that sent the request, never from the request alone: the requested
+ * path counts only when that window has the project open.
+ *
+ * Args:
+ *   event: The IPC event. Its sender tells which window asked.
+ *   requestedPath: The workspace path the request named, if any.
+ *
+ * Returns:
+ *   The workspace path to act on, or null when the sender has no known window
+ *   or the window does not have the requested project open.
+ */
+export function resolveSenderRequestedWorkspace(
+    event: Electron.IpcMainInvokeEvent,
+    requestedPath?: string | null,
+): string | null {
+    const windowId = getWindowIdForWindow(BrowserWindow.fromWebContents(event.sender));
+    if (windowId === null) return null;
+    return resolveRequestWorkspacePath(windowStates.get(windowId), requestedPath);
 }
 
 /**

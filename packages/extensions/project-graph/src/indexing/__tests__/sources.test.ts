@@ -48,15 +48,15 @@ describe('sessions source', () => {
       { session_id: 's1', file_path: `${WS}/packages/electron/src/main/a.ts` },
       { session_id: 's1', file_path: `${WS}/packages/electron/src/main/b.ts` },
     ];
-    const { host, queryCalls } = createTestHost({
+    const { host, readCalls } = createTestHost({
       workspacePath: WS,
-      queries: [
-        { match: /COUNT\(\*\)/, handle: () => [{ n: 2 }] },
+      reads: [
+        { name: 'sessionCount', handle: () => [{ n: 2 }] },
         {
-          match: /FROM ai_sessions/,
-          handle: ({ params }) => (params[1] === '' ? [sessions[0]!] : params[1] === 's1' ? [sessions[1]!] : []),
+          name: 'sessions',
+          handle: ({ args }) => ((args.afterId ?? '') === '' ? [sessions[0]!] : args.afterId === 's1' ? [sessions[1]!] : []),
         },
-        { match: /FROM session_files/, handle: ({ params }) => (params[1] === '' ? files : []) },
+        { name: 'editedFiles', handle: ({ args }) => ((args.afterSessionId ?? '') === '' ? files : []) },
       ],
     });
     const source = createSessionsSource();
@@ -88,7 +88,13 @@ describe('sessions source', () => {
       { key: 'edits', value: 2 },
     ]);
 
-    expect(queryCalls.every(c => !/OFFSET/i.test(c.sql))).toBe(true);
+    // Paging is by key: no read ever carries an offset.
+    expect(readCalls.every(c => !('offset' in c.args))).toBe(true);
+    expect(readCalls.filter(c => c.name === 'sessions').map(c => c.args)).toMatchObject([
+      { order: 'id', afterId: '', limit: 1 },
+      { order: 'id', afterId: 's1', limit: 1 },
+      { order: 'id', afterId: 's2', limit: 1 },
+    ]);
   });
 
   it('carries an edit count across page boundaries without re-emitting settled pairs', async () => {
@@ -108,9 +114,10 @@ describe('sessions source', () => {
     };
     const { host } = createTestHost({
       workspacePath: WS,
-      queries: [
-        { match: /FROM ai_sessions/, handle: () => [] },
-        { match: /FROM session_files/, handle: ({ params }) => pages[String(params[1])] ?? [] },
+      reads: [
+        { name: 'sessionCount', handle: () => [{ n: 0 }] },
+        { name: 'sessions', handle: () => [] },
+        { name: 'editedFiles', handle: ({ args }) => pages[String(args.afterSessionId ?? '')] ?? [] },
       ],
     });
     const source = createSessionsSource();
@@ -128,23 +135,18 @@ describe('sessions source', () => {
     expect(second.edges.map(e => e.sourceId).sort()).toEqual(['session:s1', 'session:s2']);
   });
 
-  it('includes archived sessions by default and excludes them only on request', async () => {
+  it('passes the archived choice to the host and leaves the SQL to it', async () => {
     const capture = (includeArchived: boolean) => {
-      const { host, queryCalls } = createTestHost({
-        workspacePath: WS,
-        queries: [{ match: /./, handle: () => [] }],
-      });
+      const { host, readCalls } = createTestHost({ workspacePath: WS });
       return createSessionsSource()
         .page(ctxFor(host, { includeArchived }), undefined, 10)
-        .then(() => queryCalls[0]!.sql);
+        .then(() => readCalls[0]!);
     };
 
-    // `is_archived` is still SELECTed either way — the flag travels on the node.
-    // What must not appear by default is a predicate that hides those rows.
-    expect(await capture(true)).not.toMatch(/COALESCE\(is_archived/);
-    // `false` rather than `0`: it is the one literal both PGLite (real boolean)
-    // and better-sqlite3 (INTEGER 0/1) accept.
-    expect(await capture(false)).toMatch(/COALESCE\(is_archived, false\) = false/);
+    const withArchived = await capture(true);
+    expect(withArchived.name).toBe('sessions');
+    expect(withArchived.args.includeArchived).toBe(true);
+    expect((await capture(false)).args.includeArchived).toBe(false);
   });
 });
 
@@ -162,9 +164,9 @@ describe('tracker source reads both backend encodings identically', () => {
   ])('%s', async (_label, encoding) => {
     const { host } = createTestHost({
       workspacePath: WS,
-      queries: [
-        { match: /COUNT\(\*\)/, handle: () => [{ n: 1 }] },
-        { match: /FROM tracker_items/, handle: () => [{ ...base, ...encoding }] },
+      reads: [
+        { name: 'trackerItemCount', handle: () => [{ n: 1 }] },
+        { name: 'trackerItems', handle: () => [{ ...base, ...encoding }] },
       ],
     });
     const source = createTrackersSource();
@@ -206,10 +208,10 @@ describe('tracker source reads both backend encodings identically', () => {
     });
     const { host } = createTestHost({
       workspacePath: WS,
-      queries: [
-        { match: /FROM tracker_type_defs/, handle: () => typeDefs },
-        { match: /COUNT\(\*\)/, handle: () => [{ n: 2 }] },
-        { match: /FROM tracker_items/, handle: () => [item('feat_1', 'product-feature'), item('x_1', 'unknown-type')] },
+      reads: [
+        { name: 'trackerTypeDefs', handle: () => typeDefs },
+        { name: 'trackerItemCount', handle: () => [{ n: 2 }] },
+        { name: 'trackerItems', handle: () => [item('feat_1', 'product-feature'), item('x_1', 'unknown-type')] },
       ],
     });
     const source = createTrackersSource();
@@ -230,7 +232,7 @@ describe('tracker source reads both backend encodings identically', () => {
   it('reports a count that did not parse as unknown rather than as zero', async () => {
     const { host } = createTestHost({
       workspacePath: WS,
-      queries: [{ match: /COUNT\(\*\)/, handle: () => [{ n: null }] }],
+      reads: [{ name: 'trackerItemCount', handle: () => [{ n: null }] }],
     });
 
     // "Unknown" blocks a completeness claim; "0" would assert the corpus is

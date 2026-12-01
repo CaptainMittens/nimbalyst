@@ -1,4 +1,5 @@
 import type { PanelHost } from '@nimbalyst/extension-sdk';
+import { requireRead } from '../indexing/sources/sql';
 import { relationshipFieldsOf, type TrackerFieldDefinition } from './trackerRelationships';
 
 /**
@@ -9,8 +10,7 @@ import { relationshipFieldsOf, type TrackerFieldDefinition } from './trackerRela
  * a hardcoded list -- otherwise custom types render with no sidebar toggle and
  * no proper color/label.
  *
- * This module reads the `tracker_type_defs` table (the authoritative registry
- * written by the tracker system) and returns a normalized descriptor per type.
+ * This module reads the tracker type registry (the host's `trackerTypeDefs` read) and returns a normalized descriptor per type.
  * The config layer turns these into `GraphNodeTypeSchema` entries.
  */
 
@@ -53,20 +53,15 @@ function parseModel(raw: Record<string, unknown> | string | null): Record<string
 
 /**
  * Load all (non-deleted) tracker type definitions for the workspace. Returns an
- * empty list if the table is missing or the query API is unavailable -- the
+ * empty list if the table is missing or the read API is unavailable -- the
  * graph still works off its built-in schemas in that case.
  */
 export async function discoverTrackerTypes(host: PanelHost): Promise<DiscoveredTrackerType[]> {
-  if (!host.data?.query) return [];
+  const read = requireRead(host);
+  if (!read) return [];
   let rows: TrackerTypeDefRow[];
   try {
-    rows = await host.data.query<TrackerTypeDefRow>(
-      `SELECT type, model, deleted_at
-         FROM tracker_type_defs
-        WHERE workspace = $1
-          AND deleted_at IS NULL`,
-      [host.workspacePath],
-    );
+    rows = (await read('trackerTypeDefs', {})) as TrackerTypeDefRow[];
   } catch {
     // Table may not exist on older installs; fail soft.
     return [];

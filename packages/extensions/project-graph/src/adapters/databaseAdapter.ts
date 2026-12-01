@@ -1,5 +1,6 @@
 import type { Adapter, AdapterResult } from './types';
 import type { ProjectGraphEdge, ProjectGraphNode } from '../types';
+import { requireRead } from '../indexing/sources/sql';
 import { dirLabel, dirNodeId, moduleForPath } from './paths';
 import {
   provenanceFor,
@@ -14,7 +15,7 @@ import {
 
 /**
  * Loads AI sessions, the files those sessions edited, and tracker items from
- * Nimbalyst's local database via the read-only `host.data.query` API.
+ * Nimbalyst's local database via the read-only `host.data.read` API (fixed named queries).
  *
  * This is the LEGACY bounded snapshot that feeds the original graph canvas. It
  * keeps a fixed cap on purpose — the canvas force-layout is what the cap exists
@@ -30,7 +31,7 @@ import {
  *      fanned out across every edited file)
  *   3. tracker items
  *
- * All are scoped to the current workspace.
+ * The host binds every read to the current workspace.
  */
 
 const SESSION_WINDOW_DAYS = 90;
@@ -41,8 +42,9 @@ export const databaseAdapter: Adapter = {
   id: 'database',
   label: 'database',
   async run(host): Promise<AdapterResult> {
-    if (!host.data?.query) {
-      return { nodes: [], edges: [], status: 'unavailable', message: 'host.data.query missing' };
+    const read = requireRead(host);
+    if (!read) {
+      return { nodes: [], edges: [], status: 'unavailable', message: 'host.data.read missing' };
     }
 
     let sessionRows: SessionRow[] = [];
@@ -59,43 +61,23 @@ export const databaseAdapter: Adapter = {
     // others returned -- a missing table shouldn't blank the whole graph.
     let fileRows: SessionFileRow[] = [];
     const [sessionResult, fileResult, trackerResult] = await Promise.allSettled([
-      host.data.query<SessionRow>(
-        `SELECT id, title, provider, model, status, session_type, agent_role,
-                worktree_id, created_at, updated_at, last_activity, metadata, is_archived
-         FROM ai_sessions
-         WHERE workspace_id = $1
-           AND created_at > $2
-         ORDER BY created_at DESC
-         LIMIT $3`,
-        [host.workspacePath, sessionCutoffIso, SESSION_LIMIT],
-      ),
-      host.data.query<SessionFileRow>(
-        `SELECT sf.session_id, sf.file_path
-         FROM session_files sf
-         JOIN (
-           SELECT id FROM ai_sessions
-           WHERE workspace_id = $1
-             AND created_at > $2
-           ORDER BY created_at DESC
-           LIMIT $3
-         ) s ON s.id = sf.session_id
-         WHERE sf.workspace_id = $1
-           AND sf.link_type = 'edited'`,
-        [host.workspacePath, sessionCutoffIso, SESSION_LIMIT],
-      ),
+      read('sessions', {
+        order: 'newest',
+        since: sessionCutoffIso,
+        includeArchived: true,
+        limit: SESSION_LIMIT,
+      }) as Promise<SessionRow[]>,
+      read('editedFiles', {
+        newestSessions: { since: sessionCutoffIso, limit: SESSION_LIMIT },
+      }) as Promise<SessionFileRow[]>,
       // Archived items are INCLUDED (the August timeframe design records
       // archived-visible-by-default). `archived` is surfaced as a flag on the
       // node instead of being filtered out or treated as a closure.
-      host.data.query<TrackerRow>(
-        `SELECT id, issue_number, issue_key, type, data, document_path,
-                title, status, created, updated, archived
-         FROM tracker_items
-         WHERE workspace = $1
-           AND deleted_at IS NULL
-         ORDER BY updated DESC NULLS LAST
-         LIMIT $2`,
-        [host.workspacePath, TRACKER_LIMIT],
-      ),
+      read('trackerItems', {
+        order: 'updated',
+        includeArchived: true,
+        limit: TRACKER_LIMIT,
+      }) as Promise<TrackerRow[]>,
     ]);
 
     if (sessionResult.status === 'fulfilled') {

@@ -71,10 +71,10 @@ async function runDatabaseAdapter(opts: {
 }) {
   const { host } = createTestHost({
     workspacePath: WS,
-    queries: [
-      { match: /FROM session_files/, handle: () => opts.files ?? [] },
-      { match: /FROM ai_sessions/, handle: () => opts.sessions ?? [] },
-      { match: /FROM tracker_items/, handle: () => opts.trackers ?? [] },
+    reads: [
+      { name: 'editedFiles', handle: () => opts.files ?? [] },
+      { name: 'sessions', handle: () => opts.sessions ?? [] },
+      { name: 'trackerItems', handle: () => opts.trackers ?? [] },
     ],
   });
   return databaseAdapter.run(host);
@@ -331,11 +331,11 @@ describe('relationships to records outside the loaded page survive', () => {
   it('keeps a dangling edge in the raw set while the drawn set stays resolvable', async () => {
     const { host } = createTestHost({
       workspacePath: WS,
-      queries: [
-        { match: /FROM session_files/, handle: () => [] },
-        { match: /FROM ai_sessions/, handle: () => [] },
+      reads: [
+        { name: 'editedFiles', handle: () => [] },
+        { name: 'sessions', handle: () => [] },
         {
-          match: /FROM tracker_items/,
+          name: 'trackerItems',
           handle: () => [trackerRow({ id: 't1', data: { linkedSessions: ['not-loaded'] } })],
         },
       ],

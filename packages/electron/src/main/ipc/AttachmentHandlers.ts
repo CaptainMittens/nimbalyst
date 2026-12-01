@@ -5,7 +5,7 @@
 import { BrowserWindow } from 'electron';
 import { AttachmentService } from '../services/AttachmentService';
 import { getWindowId, windowStates } from '../window/WindowManager';
-import { getWindowProjectPaths, resolveRequestWorkspacePath } from '../window/windowState';
+import { getWindowProjectPaths, resolveSenderRequestedWorkspace } from '../window/windowState';
 import { safeHandle, safeOn } from '../utils/ipcRegistry';
 import { getAttachmentStagingConfig, setAttachmentStagingConfig } from '../utils/store';
 import { resolveWorkspaceAttachmentStagingDirectory } from '../services/attachments/attachmentStagingRoot';
@@ -41,11 +41,7 @@ function getAttachmentService(workspacePath: string): AttachmentService {
  * project the user was not looking at.
  */
 function resolveCallerWorkspace(event: Electron.IpcMainInvokeEvent, requestedPath?: string): string | null {
-  const window = BrowserWindow.fromWebContents(event.sender);
-  if (!window) return null;
-  const windowId = getWindowId(window);
-  if (windowId === null) return null;
-  return resolveRequestWorkspacePath(windowStates.get(windowId), requestedPath);
+  return resolveSenderRequestedWorkspace(event, requestedPath);
 }
 
 export function registerAttachmentHandlers() {

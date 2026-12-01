@@ -19,9 +19,9 @@ describe("recorded session-side links", () => {
           3,
         ],
       };
-      const query = vi.fn(async (sql: string) => {
-        if (sql.includes("FROM session_files")) return [];
-        if (sql.includes("FROM ai_sessions"))
+      const read = vi.fn(async (name: string) => {
+        if (name === "editedFiles") return [];
+        if (name === "sessions")
           return [
             {
               id: "s1",
@@ -47,10 +47,10 @@ describe("recorded session-side links", () => {
       });
       const result = await databaseAdapter.run({
         workspacePath: "/repo",
-        data: { query },
+        data: { read },
       } as unknown as PanelHost);
       expect(result.status).toBe("ok");
-      expect(query).toHaveBeenCalledTimes(3);
+      expect(read).toHaveBeenCalledTimes(3);
       const snapshot = {
         generatedAt: Date.parse("2026-09-04T12:00:00Z"),
         nodes: result.nodes,

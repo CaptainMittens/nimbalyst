@@ -8,7 +8,15 @@
 import type { ComponentType } from 'react';
 import { createElement } from 'react';
 import type { PanelHost, PanelAIContext, ExtensionStorage, ExtensionFileStorage, ExtensionDataAccess, ExecOptions, ExecResult } from '@nimbalyst/runtime';
-import type { PanelHostComponents, PanelPanes, PanelPaneSide, PanelSessionTranscriptProps } from '@nimbalyst/extension-sdk';
+import type {
+  PanelDatabaseArgs,
+  PanelDatabaseQueryName,
+  PanelDatabaseRows,
+  PanelHostComponents,
+  PanelPanes,
+  PanelPaneSide,
+  PanelSessionTranscriptProps,
+} from '@nimbalyst/extension-sdk';
 import { store } from '@nimbalyst/runtime/store';
 import { ExtensionFileStorageImpl } from './ExtensionFileStorageImpl';
 import { setPanelGutterBadge, type PanelGutterBadgeTone } from './panelGutterBadges';
@@ -107,8 +115,31 @@ class PanelAIContextImpl implements PanelAIContext {
 // Data Access Implementation
 // ============================================================================
 
-function createExtensionDataAccess(extensionId: string): ExtensionDataAccess {
+/**
+ * Build the `data` object a panel uses to read the local database.
+ *
+ * Args:
+ *   extensionId: The id of the extension that owns the panel.
+ *   workspacePath: The workspace the panel runs in. `read` sends it so main
+ *     can check it against the calling window.
+ *
+ * Returns:
+ *   An `ExtensionDataAccess` with `query` (free SQL) and `read` (named query).
+ */
+function createExtensionDataAccess(extensionId: string, workspacePath: string): ExtensionDataAccess {
   return {
+    async read<Q extends PanelDatabaseQueryName>(
+      name: Q,
+      args?: PanelDatabaseArgs[Q],
+    ): Promise<PanelDatabaseRows[Q][]> {
+      const result = await window.electronAPI.invoke('extension:database:read', {
+        extensionId,
+        name,
+        args,
+        workspacePath,
+      });
+      return (result as { rows: PanelDatabaseRows[Q][] }).rows;
+    },
     async query<T = unknown>(sql: string, params?: unknown[]): Promise<T[]> {
       const result = await window.electronAPI.invoke('extension:database:query', {
         extensionId,
@@ -151,7 +182,7 @@ class PanelHostImpl implements PanelHost {
     this.workspacePath = options.workspacePath;
     this.storage = options.storage;
     this.files = new ExtensionFileStorageImpl(options.extensionId, options.workspacePath);
-    this.data = createExtensionDataAccess(options.extensionId);
+    this.data = createExtensionDataAccess(options.extensionId, options.workspacePath);
 
     this.onOpenFile = options.onOpenFile;
     this.onOpenPanel = options.onOpenPanel;

@@ -1,4 +1,22 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+const fromWebContents = vi.hoisted(() => vi.fn());
+vi.mock('electron', async () => ({
+  app: {
+    getPath: (await import('../../../../test-stubs/privateUserData')).testApp.getPath,
+    getName: vi.fn(() => 'test-app'),
+    getVersion: vi.fn(() => '1.0.0'),
+    on: vi.fn(),
+    once: vi.fn(),
+    off: vi.fn(),
+    removeListener: vi.fn(),
+    whenReady: vi.fn(() => Promise.resolve()),
+    quit: vi.fn(),
+    isReady: vi.fn(() => true),
+  },
+  BrowserWindow: { fromWebContents },
+}));
+
 import {
   windowStates,
   getWindowProjectPaths,
@@ -12,6 +30,7 @@ import {
   windows,
   listWindowsWithProject,
   resolveRequestWorkspacePath,
+  resolveSenderRequestedWorkspace,
   resolveProjectForFile,
   listScheduledProjectPaths,
 } from '../windowState';
@@ -286,6 +305,32 @@ describe('windowState helpers', () => {
     it('works for any window mode and returns null without a state', () => {
       expect(resolveRequestWorkspacePath(makeState({ mode: 'document', workspacePath: '/ws/a' }))).toBe('/ws/a');
       expect(resolveRequestWorkspacePath(undefined)).toBeNull();
+    });
+  });
+
+  describe('resolveSenderRequestedWorkspace', () => {
+    const event = { sender: {} } as any;
+
+    beforeEach(() => {
+      windows.clear();
+      fromWebContents.mockReset();
+    });
+
+    it('uses the sender window and refuses a project that window does not have open', () => {
+      const win = {} as BrowserWindow;
+      windows.set(7, win);
+      windowStates.set(7, makeState({ workspacePath: '/ws/a', additionalWorkspacePaths: ['/ws/b'], activeWorkspacePath: '/ws/b' }));
+      fromWebContents.mockReturnValue(win);
+      expect(resolveSenderRequestedWorkspace(event)).toBe('/ws/b');
+      expect(resolveSenderRequestedWorkspace(event, '/ws/a')).toBe('/ws/a');
+      expect(resolveSenderRequestedWorkspace(event, '/ws/other')).toBeNull();
+    });
+
+    it('returns null when the sender has no known window', () => {
+      fromWebContents.mockReturnValue(null);
+      expect(resolveSenderRequestedWorkspace(event, '/ws/a')).toBeNull();
+      fromWebContents.mockReturnValue({} as BrowserWindow);
+      expect(resolveSenderRequestedWorkspace(event, '/ws/a')).toBeNull();
     });
   });
 
