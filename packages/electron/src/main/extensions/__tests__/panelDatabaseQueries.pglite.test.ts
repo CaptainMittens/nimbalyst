@@ -238,10 +238,10 @@ describe('panel database queries on real PGLite', () => {
     expect(third).toEqual([]);
   });
 
-  it('sessionMessages returns the kinds asked for, cuts long text, and has exactly five columns', async () => {
+  it('sessionMessages returns the kinds asked for, returns long text whole, and has exactly five columns', async () => {
     const r = await run('sessionMessages', { sessionId: 'a1', kinds: ['assistant', 'tool'] });
     expect(r.map((row) => Number(row.id))).toEqual([1, 3, 8]);
-    expect(String(r[1].content)).toHaveLength(16384);
+    expect(String(r[1].content)).toHaveLength(20000);
     expect(Object.keys(r[0]).sort()).toEqual(['content', 'created_at', 'hidden', 'id', 'session_id']);
   });
 

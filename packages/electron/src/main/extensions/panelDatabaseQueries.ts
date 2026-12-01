@@ -94,7 +94,7 @@ ORDER BY session_id ASC, file_path ASC
 LIMIT $4`,
   // $1 workspace, $2 sessionId, $3 kinds, $4 limit.
   // The join to ai_sessions makes the session prove it belongs to $1.
-  sessionMessages: `SELECT m.id, m.session_id, m.created_at, substr(m.content, 1, 16384) AS content, m.hidden
+  sessionMessages: `SELECT m.id, m.session_id, m.created_at, m.content AS content, m.hidden
 FROM ai_agent_messages m JOIN ai_sessions s ON s.id = m.session_id
 WHERE s.workspace_id = $1 AND m.session_id = $2 AND m.message_kind = ANY($3)
 ORDER BY m.id ASC
