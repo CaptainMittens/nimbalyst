@@ -11,7 +11,8 @@ const rows: Array<{ content: string }> = [];
 const list = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../../storage/repositories/AgentMessagesRepository', () => ({
-  AgentMessagesRepository: { list },
+  // The poller reads the newest rows with `listTail`.
+  AgentMessagesRepository: { listTail: list },
 }));
 
 const RID = 'harness-request';

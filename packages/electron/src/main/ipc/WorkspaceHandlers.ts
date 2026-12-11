@@ -27,8 +27,10 @@ import {
 } from '../window/windowState';
 import { WORKSPACE_ACTIVATE_CHANNEL } from '../window/workspaceWindowMatch';
 import { startFileWatcher, stopFileWatcher } from '../file/FileWatcher';
-import { getFolderContents, listFolderFilesRecursive } from '../utils/FileTree';
+import { getFolderContents, getFolderListing, listFolderFilesRecursive } from '../utils/FileTree';
 import { decodeTextFileBuffer } from '../utils/textEncoding';
+import { isStreamedVideo } from '../utils/fileFilters';
+import { addNimAssetFile } from '../protocols/nimAssetProtocol';
 import {
     getWorkspaceRecentFiles,
     addWorkspaceRecentFile,
@@ -122,6 +124,12 @@ export function registerWorkspaceHandlers() {
         return await getFolderContents(folderPath);
     });
 
+    // One level of a folder, or null when it is gone (watcher folder updates).
+    safeHandle('get-folder-listing', async (event, folderPath: string) => {
+        if (typeof folderPath !== 'string' || !folderPath) throw new Error('get-folder-listing requires a folderPath');
+        return await getFolderListing(folderPath);
+    });
+
     // Every file under a folder, uncapped per-directory, for "Share Folder to Team".
     safeHandle('get-folder-files-recursive', async (event, folderPath: string) => {
         return await listFolderFilesRecursive(folderPath);
@@ -160,7 +168,7 @@ export function registerWorkspaceHandlers() {
     // Options:
     //   - encoding: 'utf-8' (default), 'latin1', 'ascii', etc., or 'binary' for base64, or 'auto' to auto-detect
     //   - binary: true to force binary/base64 reading (auto-detected by extension if not specified)
-    safeHandle('read-file-content', async (event, filePath: string, options?: { encoding?: BufferEncoding | 'binary' | 'auto'; binary?: boolean }) => {
+    safeHandle('read-file-content', async (event, filePath: string, options?: { encoding?: BufferEncoding | 'binary' | 'auto'; binary?: boolean; skipVideoContent?: boolean }) => {
         // Skip virtual files - they don't exist on disk
         if (filePath.startsWith('virtual://')) {
             return null;
@@ -174,11 +182,18 @@ export function registerWorkspaceHandlers() {
         try {
             const forceBinary = options?.binary || options?.encoding === 'binary';
 
+            addNimAssetFile(filePath);
+
+            // Opening or reconciling a video tab only needs a live file. The player requests byte ranges separately.
+            if (options?.skipVideoContent && !forceBinary && isStreamedVideo(filePath)) {
+                return { success: true, content: '', isBinary: true };
+            }
+
             // Auto-detect binary files by extension if not explicitly specified
             let isBinary = forceBinary;
             if (!forceBinary) {
                 const ext = extname(filePath).toLowerCase();
-                const binaryExtensions = ['.pdf', '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.ico', '.zip', '.tar', '.gz', '.woff', '.woff2', '.ttf', '.eot', '.mp4', '.mov', '.m4v', '.webm', '.mkv', '.mp3', '.wav', '.m4a', '.aac', '.ogg', '.webp', '.avif', '.heic'];
+                const binaryExtensions = ['.pdf', '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.ico', '.zip', '.tar', '.gz', '.woff', '.woff2', '.ttf', '.eot', '.mp4', '.mov', '.m4v', '.webm', '.ogv', '.mkv', '.mp3', '.wav', '.m4a', '.aac', '.ogg', '.webp', '.avif', '.heic'];
                 isBinary = binaryExtensions.includes(ext);
             }
 

@@ -16,7 +16,8 @@
  */
 
 import { app, BrowserWindow } from 'electron';
-import { effectiveModulePermissions, type ExtensionPermissionId } from '@nimbalyst/extension-sdk';
+import { effectiveModulePermissions } from '@nimbalyst/extension-sdk/electronMain';
+import type { ExtensionPermissionId } from '@nimbalyst/extension-sdk';
 import { safeHandle, safeOn } from '../utils/ipcRegistry';
 import { logger } from '../utils/logger';
 import {

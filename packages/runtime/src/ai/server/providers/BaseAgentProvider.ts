@@ -57,6 +57,9 @@ export abstract class BaseAgentProvider extends BaseAIProvider {
     'mcp__nimbalyst-situational__voice_agent_speak',
     'TaskCreate', 'TaskGet', 'TaskUpdate', 'TaskList',
     'TodoRead', 'TodoWrite',
+    // Without ToolSearch, Claude Code loads every MCP tool schema eagerly
+    // instead of deferring them.
+    'ToolSearch',
   ];
 
   // Abort management
@@ -209,8 +212,9 @@ export abstract class BaseAgentProvider extends BaseAIProvider {
       }
 
       try {
-        // Get recent messages for this session
-        const messages = await AgentMessagesRepository.list(sessionId, { limit: pollLimit });
+        // Get the newest messages for this session. `list` reads from the oldest row,
+        // so in a long session it would never reach an answer written late.
+        const messages = await AgentMessagesRepository.listTail(sessionId, pollLimit);
 
         // Look for a nimbalyst_tool_result that matches our requestId
         const humanOnly = pendingPromptReason(this.permissions.pendingToolPermissions.get(requestId)) === 'harness-ask';
@@ -319,7 +323,7 @@ export abstract class BaseAgentProvider extends BaseAIProvider {
     }
   }
 
-  private readonly sessionDirectives = new FrozenSessionDirectives();
+  protected readonly sessionDirectives = new FrozenSessionDirectives();
 
   /** `metadata.sessionDirective`, read on the session's first turn and frozen. */
   protected getSessionDirective(sessionId?: string): Promise<string | undefined> {

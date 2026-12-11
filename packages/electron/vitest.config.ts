@@ -14,6 +14,7 @@ const alias = [
   { find: /^@nimbalyst\/extension-sdk\/shell-split$/, replacement: path.resolve(__dirname, '../extension-sdk/src/shellSplit.ts') },
   { find: /^@nimbalyst\/extension-sdk\/harness$/, replacement: path.resolve(__dirname, '../extension-sdk/src/harness/index.ts') },
   { find: /^@nimbalyst\/extension-sdk\/harness\/node$/, replacement: path.resolve(__dirname, '../extension-sdk/src/harness/node.ts') },
+  { find: /^@nimbalyst\/extension-sdk\/electronMain$/, replacement: path.resolve(__dirname, '../extension-sdk/src/electronMain.ts') },
   { find: '@', replacement: path.resolve(__dirname, './src') },
   // Monaco's ESM entry imports raw `.css`, which Node's externalized-dep
   // loader rejects ("Unknown file extension .css"). No electron unit test

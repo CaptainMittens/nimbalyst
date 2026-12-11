@@ -26,6 +26,166 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 <!-- Removed features go here -->
 
+## [0.85.2] - 2026-12-06
+
+
+### Added
+<!-- New features go here -->
+
+### Changed
+<!-- Changes to existing functionality go here -->
+- Launching repeats less database and disk work: project file sync walks each project's folder once at startup instead of twice, opening a project looks up inline tracker rows once instead of once per markdown file, daily database cleanup runs at most once a day instead of on every launch, and with the Memory extension enabled only trackers and sessions changed since the previous launch are re-sent to its index.
+- When a file is added or deleted in a project, the file tree now re-reads only the folder that changed instead of the whole project, and looking up sessions owned by an extension no longer scans every session in the database.
+- The remote machine picker no longer reads every session in the project on each 15-second check, and a synced session's status change (running, title, queued prompts) or an incremental session sync with no moved sessions no longer re-reads the parent and child links of every session hosted on this device.
+- Listing a workstream's child sessions or archiving a session no longer walks every session in the project at each level of the tree (93ms to under 1ms for a 51-session workstream in an 11,000-session database), and importing Claude Code or Codex sessions started outside Nimbalyst reads the project's worktree list at most every 5 seconds instead of on every transcript change.
+
+### Fixed
+<!-- Bug fixes go here -->
+- The Linux AppImage and .deb start again on distributions with glibc older than 2.42, such as Ubuntu 24.04, Debian 12 and Linux Mint 22. Since 0.82.4 they stayed running at launch without ever opening a window (#1949).
+- The file watcher stays open when its event backlog overflows instead of re-crawling the workspace, and folders excluded by .git/info/exclude or core.excludesFile are no longer watched (#2022, #2046).
+- Project doc sync resyncs after a watcher outage ends, and the ignore rules are re-read when an overflow ends.
+- Doc sync no longer deletes or overwrites a synced doc that exists but cannot be read, sits behind a dangling folder link, or has a newer phone edit it could not write.
+- A remote update to a doc is held while its local save is in progress and no longer overwrites it.
+- iPhone reconnects sync on first open after a background launch.
+- nim-asset:// video streaming, Windows paths, externally opened media and video formats work (#2090).
+- Opened media is authorized by its real target, so a symlink swapped in later cannot serve files outside the workspace.
+- The macOS menu bar island no longer blocks Space switching or bounces out of fullscreen (#2091).
+- Transcript links preserve file:// URLs (#2092).
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.85.1] - 2026-12-05
+
+
+### Added
+<!-- New features go here -->
+
+### Changed
+<!-- Changes to existing functionality go here -->
+
+### Fixed
+<!-- Bug fixes go here -->
+- Gemini CLI sessions can launch sibling and worker sessions with an explicit model and discover the host, tracker, Pages, and extension tools enabled for their workspace.
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.85.0] - 2026-12-05
+
+
+### Added
+<!-- New features go here -->
+
+### Changed
+<!-- Changes to existing functionality go here -->
+- Desktop, iOS, and web console builds send enabled usage analytics exclusively to UserCurrent Production. Android analytics delivery is disabled.
+
+### Fixed
+<!-- Bug fixes go here -->
+- Gemini ApplyPatch cards show the added and removed lines in the transcript.
+- Markdown images can reference a parent folder, such as `../images/photo.png`.
+- Line links into Markdown tables and lists scroll to the referenced row or item.
+- The desktop tracker's Collection filter shows milestone titles in its menu and filter chips.
+- Commit confirmations count the files in the resulting commit, including when a proposal contains duplicate or unchanged paths.
+- Memory search matches non-ASCII words and bare numbers, and folds tiny text fragments into nearby chunks when indexing new or existing content.
+- Spreadsheets open large CSV files, preserve columns in TSV files with quoted commas, and recognize text headers such as `3D model`.
+- Spreadsheet numeric filters exclude text such as `12 apples`, and case-insensitive replacement edits the matched characters after a dotted capital I.
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.84.7] - 2026-12-05
+
+
+### Added
+<!-- New features go here -->
+- The Claude Agent, Claude Code CLI, OpenAI Codex, and Gemini settings pages let you set a default effort per model, and a model without one starts at the effort you last chose for that model.
+
+### Changed
+<!-- Changes to existing functionality go here -->
+
+### Fixed
+<!-- Bug fixes go here -->
+- Meta-agent sessions can use ToolSearch, so their MCP tools load on demand instead of with every request.
+- Gemini CLI sessions render session metadata, tracker results, cross-session links, and screenshots in their chat widgets. Input forms and commit proposals appear while Gemini waits for a response.
+- Gemini CLI sessions can discover and call Nimbalyst tools such as `send_prompt` even when the CLI limits how many tool definitions it loads.
+- Recursive file masks in Quick Open and the Git Changes filter now match files directly in the named folder as well as its subfolders.
+- Gemini sessions offer command and skill autocomplete and resolve workspace and extension workflows on both Gemini backends.
+- Gemini CLI models appear once in the model picker and use the separate effort dropdown, while saved sessions keep their selected effort.
+- Gemini CLI sessions show both built-in and Nimbalyst multiple-choice questions in the open chat while Gemini waits for your answer.
+- On iPhone, a session fleet Live Activity card started while the app is in the background now reports its update token to the sync server over HTTP, so the server can update and end that card instead of starting another one. Before, the token was sent only over the sync socket, which is closed in the background, and the server started up to three cards on a locked phone.
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.84.6] - 2026-12-03
+
+
+### Added
+<!-- New features go here -->
+- Settings > Extensions > Tools & Token Cost lets you view, edit, turn off, or restore the instructions Nimbalyst adds to new Claude Agent and Claude Code CLI sessions.
+- Gemini sessions can use Google’s Antigravity CLI coding agent, approve its tool requests, and reopen the same conversation after a restart.
+- On macOS, Cmd+K clears the terminal while it has focus, like the terminal's Clear menu item. Everywhere else Cmd+K still switches to Agent mode.
+- Setting in Settings > Advanced to send AI chat messages with Cmd+Enter (Ctrl+Enter on Windows and Linux) instead of Enter, so Enter inserts a new line.
+- Settings > Gemini can sign in with Google, switch Google accounts, and sign out, and the Gemini usage popover shows the signed-in account (#2044).
+
+### Changed
+<!-- Changes to existing functionality go here -->
+- Phone sync keeps a session's transcript on the sync server for 7 days after its last activity, down from 14. A session idle for longer than that no longer loads on a phone that has not already opened it. Transcripts a phone has already loaded stay on that phone, and the desktop keeps everything.
+- Phone sync stores less on the sync server. A transcript message, session title or session details sent again unchanged (after a restart or a catch-up pass) now arrives as the same encrypted bytes, which the server skips instead of storing again. Context usage is stored when a turn ends, not after every step of it; the phone still gets each step live. An OpenCode reply reaches the phone as each block of text completes instead of a few characters at a time.
+
+### Fixed
+<!-- Bug fixes go here -->
+- If a program that had mouse tracking on (such as the Claude Code CLI) was still running when a terminal tab's process ended, the restored tab could type mouse codes like `32;101;14M` into the new shell on every drag. Restored history now ends with mouse reporting, focus reporting and bracketed paste turned off and the cursor visible.
+- Gemini desktop chats can continue when Google retires their saved Flash tier, and the model picker shows the Flash model available on the installed Antigravity server.
+- On iPhone, when more than one session fleet Live Activity card is on the Lock Screen, the app ends all but the newest the next time it connects, instead of leaving the extra cards to go stale. Copy Diagnostics in the iOS app now reports the Live Activity state (app setting, iOS permission, whether start and update tokens are held, number of live cards), without token values.
+- A theme that sets a terminal color to pure black (`#000000`), such as a light theme's text color, now draws that color in the terminal instead of the terminal's default light gray (#2078).
+- An extension editor that calls its own backend while that backend is still starting (for example a Jupyter notebook open when the window loads) now waits up to 30 seconds for it instead of failing with "Backend tool not available to this extension" (#2074).
+- The desktop no longer tries to store a prompt queued from the phone for a session it does not have, which failed with a FOREIGN KEY error on every sync. When sync still lists a deleted session as hosted by that desktop, the desktop sends the delete again so the phone removes the session and its queued prompt (#2064).
+- Local wiki documents in Tracker can open Windows drive-letter and network-share paths without prepending the project folder (#2053).
+- Commit proposals on Windows can commit staged case-only renames when both spellings are selected (#2031).
+- Reports and status updates can now start a turn in an idle session after a batching delay, without opening its tab (#2024).
+- A scheduled wakeup that fires while its session is busy now replaces any earlier wakeup still waiting in the queue, and is delivered together with the messages queued behind it. Repeat reports from one session to a busy session now collect in a single queued message.
+- On Windows, when installing an update leaves the old version in place, the next Relaunch opens the installer window so its prompts and errors are visible, instead of repeating the same hidden install on every launch (#2059).
+- With more than 16 sessions in use, a new message in a running session could make the desktop re-send that session's whole transcript, event by event, to every window. The windows showing the session now reload it once instead. In a 4,500-row test session, one new message went from 6,502 sends per window to none. Reported as chat input lag while several sessions stream (#2063).
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.84.5] - 2026-11-27
+
+
+### Added
+<!-- New features go here -->
+- Each window in the Claude and Codex usage popovers now shows how much of the window has passed next to its reset time, and a "Limit ratio" line (elapsed share divided by usage share) while the window is still running (#1975).
+
+### Changed
+<!-- Changes to existing functionality go here -->
+- In an orchestrating session's transcript, a child session's update message now shows as a card labeled "Child session update" with its list of modified files collapsed behind a "Files modified" toggle (#2001).
+- Remote MCP servers that need OAuth are now signed in by Nimbalyst itself instead of the third-party `mcp-remote` helper, so they no longer need Node.js installed or an `npx` download. Sign-ins are stored encrypted in Nimbalyst's own storage, existing `mcp-remote` sign-ins are imported once, and Codex, Copilot and other agents reach these servers through a local gateway that keeps the tokens out of their configuration. Saved `npx mcp-remote <url>` servers that use only supported options are routed the same way without changing the saved config.
+- The Linear, GitHub, PostHog, Atlassian, Notion, Asana and Zapier server templates now add HTTP servers. The Asana template uses Asana's v2 endpoint, which needs an OAuth client ID; the v1 endpoint the template used before has been shut down.
+
+### Fixed
+<!-- Bug fixes go here -->
+- Opening an MP4 tab and returning to the app no longer loads the entire video into memory for tab bookkeeping (#2035).
+- Moving an older session with sync enabled no longer blocks subsequent changes to the session tree.
+- Long lines in a created-file preview now scroll horizontally inside the card (#1723).
+- Session title search in the sidebar now also matches sessions nested under a parent session, and opens the parents above each match until the search is cleared (#2007).
+- AI actions with non-Latin headings in `ai-actions.md` remain separate actions instead of being dropped as duplicates (#1565).
+- Gemini models no longer disappear from the model picker when settings carry an outdated list of Gemini model IDs (#2016).
+- The Gemini usage chip shows usage before the first Gemini request when the Antigravity IDE's language server is already running, instead of waiting for that request (#2018).
+- When signed out, a published team tracker item shows its body right away instead of showing "Connecting..." for about 15 seconds while team lookups retry (#1914).
+- An answer to a permission prompt or question given on another device, such as your phone, now reaches the waiting desktop session when the session has more than 50 messages; before, the prompt waited until it timed out (#2009).
+- When a project has more files than the operating system can watch, the file watcher now retries after 1, 5, 15, then 30 minutes instead of re-scanning the project as often as every second, and the "File updates delayed" warning suggests adding large folders to .gitignore (#2021).
+- When a burst of file changes, such as a large checkout, arrives faster than the file watcher can process it, the watcher now keeps running and refreshes the file tree and open files instead of re-scanning the whole project, which could freeze the app for several seconds on large projects (#2046). Synced project docs, project commands and skills, action prompts, and the file lists of sessions that rely on the watcher now catch up on changes made during such a burst (#2089).
+- In Claude Agent sessions, the approval prompt for a shell command now shows the agent's one-line description of the command above it, and the prompt for starting a sub-agent shows its task instead of just "Agent" (#1792).
+- Jump to question now goes to the newest open question instead of the oldest, the automatic jump to a new question runs once instead of again each time the pane is shown or the session is reopened, and reopening a session whose open question was already shown now keeps the transcript at the end (#1867).
+- Folders excluded through `.git/info/exclude` or a global git excludes file are no longer watched, the same as folders listed in `.gitignore`, so a large excluded folder no longer uses up the Linux file watch limit (#2022).
+
+### Removed
+<!-- Removed features go here -->
+
 ## [0.84.4] - 2026-11-23
 
 

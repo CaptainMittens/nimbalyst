@@ -46,7 +46,7 @@ import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStat
 import { startTurnLivenessTicker } from './turnLivenessTicker';
 import { agentCapabilitiesForProviderType } from '@nimbalyst/runtime/ai/server/agentCapabilities';
 import { isBedrockToolSearchError } from '@nimbalyst/runtime/ai/server/utils/errorDetection';
-import { resolveEffortLevel, resolveThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
+import { resolveSessionEffortLevel, resolveThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
 import type { RawDocumentContext } from '@nimbalyst/runtime/ai/services/types';
 import type { DocumentContextService } from '@nimbalyst/runtime/ai/services/DocumentContextService';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
@@ -113,7 +113,7 @@ import {
   markCommunityPopupShown,
   wasCommunityPopupShownThisLaunch,
   incrementCompletedSessionsWithTools,
-  getDefaultEffortLevel,
+  getDefaultEffortLevelForModel,
   getDefaultThinkingMode,
   getAppSetting,
 } from '../../utils/store';
@@ -724,7 +724,7 @@ export class MessageStreamingHandler {
       if (isProviderClaudeCode) {
       }
 
-      const reinitEffortLevel = resolveEffortLevel((session.metadata as any)?.effortLevel, getDefaultEffortLevel());
+      const reinitEffortLevel = resolveSessionEffortLevel((session.metadata as any)?.effortLevel, session.model || session.providerConfig?.model, getDefaultEffortLevelForModel(session.model || session.providerConfig?.model, session.provider));
       const reinitConfig: any = {
         apiKey,
         maxTokens: (session.providerConfig as any)?.maxTokens,
@@ -1422,7 +1422,7 @@ export class MessageStreamingHandler {
       } else {
         // Refresh credentials every turn for all providers so key changes in settings apply immediately.
         const freshApiKey = this.svc.getApiKeyForProvider(session.provider, effectiveWorkspacePath);
-        const turnEffortLevel = resolveEffortLevel((session.metadata as any)?.effortLevel, getDefaultEffortLevel());
+        const turnEffortLevel = resolveSessionEffortLevel((session.metadata as any)?.effortLevel, session.model || session.providerConfig?.model, getDefaultEffortLevelForModel(session.model || session.providerConfig?.model, session.provider));
         const turnConfig: any = {
           apiKey: freshApiKey,
           maxTokens: (session.providerConfig as any)?.maxTokens,
@@ -1483,6 +1483,7 @@ export class MessageStreamingHandler {
       const effectiveMode = documentContext?.mode ?? session.mode;
 
       const contextWithSession: DocumentContext = {
+        agentToolScope: session.metadata?.toolScope === 'read' || session.metadata?.toolScope === 'write' ? session.metadata.toolScope : undefined,
         // Document fields from prepared context
         filePath: preparedContext.filePath,
         fileType: preparedContext.fileType,
@@ -1584,6 +1585,21 @@ export class MessageStreamingHandler {
         } catch (workflowError) {
           if (workflowError instanceof TurnSetupCancelledError) throw workflowError;
           logger.main.error('[AIService] Failed to sync Codex workflow exports:', workflowError);
+        }
+      }
+
+      // Gemini loads no workspace or extension workflows itself. An explicit
+      // leading `/name` that one of them backs is expanded here and carried on
+      // the context; the provider sends the expansion to the model (unless agy
+      // services `/name` natively) and keeps the typed text in the transcript.
+      if (session.provider === 'antigravity-gemini-agent' && effectiveWorkspacePath) {
+        try {
+          const invocation = await setup.stage('gemini-workflow', () =>
+            getAgentWorkflowService(effectiveWorkspacePath).resolveExplicitInvocation(messageToSend, session.provider));
+          if (invocation) contextWithSession.workflowInvocation = invocation;
+        } catch (workflowError) {
+          if (workflowError instanceof TurnSetupCancelledError) throw workflowError;
+          logger.main.error('[AIService] Failed to resolve Gemini workflow invocation:', workflowError);
         }
       }
 
@@ -2483,7 +2499,7 @@ export class MessageStreamingHandler {
               // For non-claude-code providers, use tokenUsage from chunk
               const isCodexProvider = session.provider === 'openai-codex';
               const reportsCurrentContext = agentCapabilitiesForProviderType(
-                session.provider,
+                session.provider, session.model,
               ).contextReporting === 'context-window';
               const codexInitData = isCodexProvider ? (provider as any).getInitData?.() : null;
 
