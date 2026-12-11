@@ -112,7 +112,7 @@ it('passes MCP start typing to attribution without marking a pending writer', as
 it('accepts a watcher still running its first scan and treats only ready as recovered', async () => {
   // The bus publishes `watching` once the initial scan is ready; events already flow while it runs.
   fixture.initialState = 'starting';
-  registration = await prepareShellTracking('scan-test', '/scanning-workspace');
+  registration = await prepareShellTracking('scan-test', '/scanning-workspace', false);
   expect(registration!.env.NIMBALYST_SHELL_HOOK_URL).toMatch(/^http:/);
   const recovered = vi.spyOn(shellFileAttribution, 'watcherRecovered');
   fixture.health!({ state: 'recovering', generation: 2, reason: 'ENOSPC' });
@@ -128,7 +128,7 @@ it('N2: registers during a backlog overflow episode and abstains until the watch
   fixture.initialState = 'recovering';
   fixture.initialReason = 'event_queue_overflow';
   const register = vi.spyOn(shellFileAttribution, 'register');
-  registration = await prepareShellTracking('overflow-test', '/overflow-workspace');
+  registration = await prepareShellTracking('overflow-test', '/overflow-workspace', false);
   expect(registration!.env.NIMBALYST_SHELL_HOOK_URL).toMatch(/^http:/);
   const generation = await register.mock.results[0].value;
 
@@ -147,7 +147,7 @@ it('N2: registers during a backlog overflow episode and abstains until the watch
 it('N2: a registration made during an episode that ends in a native failure recovers when the replacement is watching', async () => {
   fixture.initialState = 'recovering';
   fixture.initialReason = 'event_queue_overflow';
-  registration = await prepareShellTracking('overflow-failure-test', '/overflow-failure-workspace');
+  registration = await prepareShellTracking('overflow-failure-test', '/overflow-failure-workspace', false);
   const recovered = vi.spyOn(shellFileAttribution, 'watcherRecovered');
   fixture.health!({ state: 'recovering', generation: 2, reason: 'EMFILE' });
   fixture.health!({ state: 'starting', generation: 3 });
@@ -160,6 +160,6 @@ it('N2: a registration made during an episode that ends in a native failure reco
 it('N2: still refuses registration while a failed watcher waits to restart', async () => {
   fixture.initialState = 'recovering';
   fixture.initialReason = 'EMFILE';
-  await expect(prepareShellTracking('failed-test', '/failed-workspace')).rejects.toThrow('Workspace watcher unavailable');
+  await expect(prepareShellTracking('failed-test', '/failed-workspace', false)).rejects.toThrow('Workspace watcher unavailable');
   registration = undefined;
 });

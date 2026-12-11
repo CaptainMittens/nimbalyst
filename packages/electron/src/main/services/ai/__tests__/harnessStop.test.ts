@@ -51,6 +51,7 @@ vi.mock('@nimbalyst/runtime/ai/server/SessionStateManager', () => ({ getSessionS
 vi.mock('@nimbalyst/runtime/ai/server/utils/errorDetection', () => ({ isBedrockToolSearchError: vi.fn(() => false) }));
 vi.mock('@nimbalyst/runtime/ai/server/effortLevels', () => ({
   resolveEffortLevel: vi.fn(() => undefined),
+  resolveSessionEffortLevel: vi.fn(() => undefined),
   resolveThinkingMode: vi.fn(() => undefined),
 }));
 vi.mock('@nimbalyst/runtime/ai/modelConstants', async (importOriginal) => ({
@@ -145,7 +146,8 @@ vi.mock('../../../mcp/devAgentTools', () => ({ getDevAgentOpenAITools: vi.fn(), 
 vi.mock('../../MetaAgentService', () => ({ MetaAgentService: { getInstance: vi.fn() } }));
 vi.mock('../wikiSkillAvailability', () => ({ isWikiSkillAvailable: () => false }));
 vi.mock('../../../utils/store', () => ({
-  getDefaultEffortLevel: vi.fn(() => undefined), getDefaultThinkingMode: vi.fn(() => undefined),
+  getDefaultEffortLevel: vi.fn(() => undefined), getDefaultEffortLevelForModel: vi.fn(() => undefined),
+  getDefaultThinkingMode: vi.fn(() => undefined),
   getAppSetting: vi.fn(() => undefined), shouldShowCommunityPopup: vi.fn(() => false),
   markCommunityPopupShown: vi.fn(), wasCommunityPopupShownThisLaunch: vi.fn(() => false),
   incrementCompletedSessionsWithTools: vi.fn(),
