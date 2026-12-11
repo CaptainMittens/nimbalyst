@@ -5,7 +5,7 @@ import { warnIfUnpublished } from './pushOutcome';
 import { createPendingSessionDeletes, sendIndexDelete } from './pendingSessionDeletes';
 import { describeSocketClose, socketErrorMessage, type SocketCloseNext } from './socketCloseLog';
 import { createSessionQueueReconciler, mergeSessionIndexMetadata, type CachedSessionIndex } from './sessionIndexMetadata';
-import { buildClientMetadataFromCacheEntry, buildClientMetadataFromRaw, buildSessionRoomClientMetadata, changeCarriesClientMetadata, decryptClientMetadata, encryptClientMetadata, mergeBulkClientMetadata, mergePendingMetadataUpdate, resolveTranscriptSyncFlag } from './sessionClientMetadata';
+import { buildClientMetadataFromCacheEntry, buildClientMetadataFromRaw, buildSessionRoomClientMetadata, changeCarriesClientMetadata, decryptClientMetadata, encryptClientMetadata, indexPatchSignatureForEntry, mergeBulkClientMetadata, mergePendingMetadataUpdate, resolveTranscriptSyncFlag } from './sessionClientMetadata';
 import { isRetainedSession, sessionActivityAt, SESSION_TRANSCRIPT_TTL_MS } from '@nimbalyst/collab-protocol';
 /**
  * CollabV3 Sync Provider
@@ -40,13 +40,13 @@ import {
 } from './collabV3Crypto';
 import { buildSyncedSessionIndexFields } from './sessionIndexEntryFields';
 import { encryptStable } from './stableCiphertext';
+import { coalesceOpenCodeTextForSync } from './openCodeTextCoalescer';
 import { createLiveContextPublisher } from './liveSessionContext';
 import { resolveIndexSortTimestamp } from './sessionSortTimestamp';
 import {
   createIndexPublicationGate,
   createKeyedSerialQueue,
   createPublishSequencer,
-  indexPatchSignature,
 } from './indexPublication';
 import {
   bootstrapIndexMirror,
@@ -261,20 +261,6 @@ function isIndexClientMetadataOnlyUpdate(metadata: Partial<SyncedSessionMetadata
 // the v0.63.0 mobile-spins-forever regression; the suite in
 // `__tests__/CollabV3Sync.routing.test.ts` pins its classification.
 export { isIndexClientMetadataOnlyUpdate as isIndexClientMetadataOnlyUpdateForTest };
-
-/**
- * Signature of everything an `indexClientMetadataPatch` would actually put on
- * the wire for this entry. Computed from plaintext, before encryption: AES-GCM
- * uses a fresh nonce per call, so comparing ciphertext would report a change
- * every single time. See `indexPublication.ts`.
- */
-function indexPatchSignatureForEntry(entry: CachedSessionIndex): string {
-  return indexPatchSignature({
-    isExecuting: entry.isExecuting,
-    lastReadAt: entry.lastReadAt,
-    clientMetadata: buildClientMetadataFromCacheEntry(entry) as Record<string, unknown> | undefined,
-  });
-}
 
 /**
  * Fixed IV for projectId encryption.
@@ -1763,8 +1749,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
   async function runIndexReplicationWithPersonalState(options: { notifyListeners: boolean }): Promise<void> {
     const bootstrapped = await runIndexReplication(options);
     personalSyncWriteGate.markVerified(indexMirror.skippedRowCount());
-    hierarchySnapshots.replace(indexMirror.snapshot().sessions);
-    await hierarchySnapshots.notify();
+    if (hierarchySnapshots.replace(indexMirror.snapshot().sessions)) await hierarchySnapshots.notify();
     if (bootstrapped && options.notifyListeners) await reconcileFetchedIndex(sessionIndexCache.values(), sessionIndexCache, indexChangeListeners, indexHierarchyListeners);
     if (indexMirror.skippedRowCount() > 0) console.info('[CollabV3] Index read completed; skipped unreadable rows:', indexMirror.skippedRowCount());
     // A hint that arrived while the mirror was incomplete (or mid-drain) is
@@ -2284,8 +2269,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
                 legacyUnreadableRows = new Set(snapshot.unreadableRowKeys);
                 personalSyncWriteGate.markVerified(snapshot.skippedRowCount);
                 if (snapshot.skippedRowCount > 0) console.info('[CollabV3] Index read completed; skipped unreadable rows:', snapshot.skippedRowCount);
-                hierarchySnapshots.replace(snapshot.rows.map(row => row.cacheEntry));
-                await hierarchySnapshots.notify();
+                if (hierarchySnapshots.replace(snapshot.rows.map(row => row.cacheEntry))) await hierarchySnapshots.notify();
                 await reconcileFetchedIndex(snapshot.rows.map(row => row.decrypted), sessionIndexCache, indexChangeListeners, indexHierarchyListeners);
                 pending.resolve({
                   // The legacy response IS the complete snapshot -- that has
@@ -2344,8 +2328,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
               console.error('[CollabV3] Error applying pending metadata updates:', err);
             });
 
-            hierarchySnapshots.update(decryptedEntry);
-            await hierarchySnapshots.notify();
+            if (hierarchySnapshots.update(decryptedEntry)) await hierarchySnapshots.notify();
             await dispatchIndexChange(indexChangeListeners, decryptedEntry);
             break;
           }
@@ -2885,7 +2868,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
 
         // Sync each session's messages
         await Promise.all(batchIds.map(async sessionId => {
-          const msgs = messagesBySession.get(sessionId);
+          const msgs = coalesceOpenCodeTextForSync(messagesBySession.get(sessionId) ?? []);
           const session = sessionMap.get(sessionId);
           // Nothing stored locally past the requested point: nothing to deliver.
           if (!msgs || msgs.length === 0 || !session) return onTranscriptSynced(sessionId, { published: true });

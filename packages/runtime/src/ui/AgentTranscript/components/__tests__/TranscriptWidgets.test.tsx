@@ -39,10 +39,8 @@ vi.mock('../../utils/unwrapShellCommand', () => ({
   unwrapShellCommand: (cmd: string) => cmd,
 }));
 
-// Mock posthog-js/react
-vi.mock('posthog-js/react', () => ({
-  usePostHog: () => ({ capture: vi.fn() }),
-}));
+// Mock the host-injected analytics adapter
+vi.mock('../../../../analytics/analyticsHost', () => ({ track: vi.fn() }));
 
 // ============================================================================
 // Type Helpers (mirrors internal types from widgets for test clarity)
@@ -686,6 +684,46 @@ describe('ToolPermissionWidget', () => {
     expect(widget.dataset.state).toBe('granted');
     expect(screen.getByText('Permission Granted')).toBeDefined();
     expect(screen.getByText('This Session')).toBeDefined();
+  });
+
+  it('shows the command description above the command, pending and resolved', () => {
+    const args = {
+      requestId: 'req-desc',
+      toolName: 'Bash',
+      rawCommand: 'mkdir -p out && cp -R dist out/',
+      description: 'Copy build output into out/',
+      pattern: 'Bash:compound:abc',
+    };
+    const expectDescriptionAboveCommand = () => {
+      const description = screen.getByTestId('tool-permission-description');
+      expect(description.textContent).toBe('Copy build output into out/');
+      const command = screen.getByText('mkdir -p out && cp -R dist out/');
+      expect(description.compareDocumentPosition(command) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    };
+    const pendingView = render(
+      <Wrapper>
+        <ToolPermissionWidget
+          message={makeToolMessage('ToolPermission', args)}
+          isExpanded={false}
+          onToggle={() => {}}
+          sessionId="desc-session"
+        />
+      </Wrapper>
+    );
+    expectDescriptionAboveCommand();
+    pendingView.unmount();
+
+    render(
+      <Wrapper>
+        <ToolPermissionWidget
+          message={makeToolMessage('ToolPermission', args, JSON.stringify({ decision: 'allow', scope: 'once' }))}
+          isExpanded={false}
+          onToggle={() => {}}
+          sessionId="desc-session"
+        />
+      </Wrapper>
+    );
+    expectDescriptionAboveCommand();
   });
 
   it('renders denied state from tool result', () => {
@@ -2165,6 +2203,37 @@ describe('ToolCallChanges', () => {
 // ============================================================================
 // UpdateSessionMetaWidget Tests
 // ============================================================================
+
+describe('saved Gemini tool widgets', () => {
+  async function renderCard(name: string, text: string, args: Record<string, unknown> = {}) {
+    const { TranscriptToolCard } = await import('../TranscriptToolCard');
+    const message = makeToolMessage(name, args, { success: true, status: 'completed', output: text, result: [text] });
+    return render(<Wrapper><TranscriptToolCard toolMsg={message} toolIndex={0} depth={0}
+      isExpanded={false} superseded={false} shared={{ sessionId: 'gemini', provider: 'antigravity-gemini-agent', onToggleTool: () => {} }} /></Wrapper>);
+  }
+
+  it('renders the tag and phase from an already-projected Gemini ACP card', async () => {
+    const text = JSON.stringify({ summary: 'Updated', before: { name: null, tags: [], phase: null },
+      after: { name: 'Test question', tags: ['interactive-ui'], phase: 'planning' } });
+    await renderCard('Run mcp_nimbalyst_call_tool', text, { name: 'update_session_meta', arguments_json: '{}' });
+    expect(screen.getByText('#interactive-ui')).toBeDefined();
+    expect(screen.getByText(/^planning$/i)).toBeDefined();
+    expect(screen.queryByText(/"success":true/)).toBeNull();
+  });
+
+  it('links the session returned by a host list call', async () => {
+    const id = 'fedcba98-7654-4321-9876-fedcba987654';
+    const { container } = await renderCard('mcp__nimbalyst-host__list_spawned_sessions', JSON.stringify({ sessions: [{ id }] }));
+    expect(container.querySelector(`[data-session-id="${id}"]`)).toBeTruthy();
+  });
+
+  it('renders a tracker item from the list result', async () => {
+    await renderCard('Run mcp_nimbalyst-trackers_tracker_list', JSON.stringify({ summary: 'Listed items',
+      structured: { action: 'listed', filters: {}, count: 1, items: [{ id: 'issue-1', type: 'bug', title: 'Metadata card' }] },
+    }));
+    expect(screen.getByText('Metadata card')).toBeDefined();
+  });
+});
 
 describe('UpdateSessionMetaWidget', () => {
   let UpdateSessionMetaWidget: React.FC<CustomToolWidgetProps>;
