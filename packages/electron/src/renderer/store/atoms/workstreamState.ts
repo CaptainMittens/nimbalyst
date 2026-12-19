@@ -27,7 +27,11 @@
 import { atom } from 'jotai';
 import { atomFamily } from '../debug/atomFamilyRegistry';
 import { store } from '@nimbalyst/runtime/store';
+import { isSameWorkstreamResource } from '../../../shared/workstreamResourceAppend';
+import { mcpAppTabId, type McpAppCallReference } from '../../../shared/mcpAppDisplay';
 import { agentFilePlacementAtom, setAgentFilePlacementAtom } from './agentFilePlacement';
+import { agentRightPanelVisibleAtom, rememberAgentRightPanelVisibleAtom } from './agentRightPanelVisibility';
+import { extensionAgentPanelsAtom } from './extensionAgentPanels';
 
 // ============================================================
 // Utilities
@@ -63,11 +67,14 @@ function deepMergeWorkstreamState(
   }
 
   result.treeExpanded = typeof result.treeExpanded === 'boolean' ? result.treeExpanded : null;
-  result.rightPanelMode = normalizeRightPanelMode(result.rightPanelMode);
-  const previousMode = normalizeRightPanelMode(result.lastAuxiliaryPanelMode);
+  result.rightPanelMode = savedRightPanelMode(result.rightPanelMode);
+  const previousMode = savedRightPanelMode(result.lastAuxiliaryPanelMode);
   result.lastAuxiliaryPanelMode = previousMode === 'file-viewer' ? 'edited-files' : previousMode;
   result.fileViewerWidth = typeof result.fileViewerWidth === 'number' && Number.isFinite(result.fileViewerWidth)
     ? Math.max(150, result.fileViewerWidth) : null;
+  result.overviewWidth = normalizeOverviewWidth(result.overviewWidth);
+  result.overviewAutoSelected = result.overviewAutoSelected === true;
+  result.rightPanelModePicked = result.rightPanelModePicked === true;
   return result;
 }
 
@@ -109,12 +116,37 @@ export type FileScopeMode = 'current-changes' | 'session-files' | 'all-changes';
  * - edited-files: the existing navigable file tree
  * - review: collapsed inline diffs for the workstream's changes
  * - session-chat: a paired conversation that can inspect and interact with the active session
+ * - overview: Progress, the run sheet of the selected session's coordinator, with live session state
  */
-export type AgentRightPanelMode = 'edited-files' | 'review' | 'session-chat' | 'file-viewer';
+export type AgentRightPanelMode = 'edited-files' | 'review' | 'session-chat' | 'file-viewer' | 'overview'
+  | `ext:${string}:${string}`;
 export type AgentAuxiliaryPanelMode = Exclude<AgentRightPanelMode, 'file-viewer'>;
 
-function normalizeRightPanelMode(value: unknown): AgentRightPanelMode {
-  return value === 'review' || value === 'session-chat' || value === 'file-viewer' ? value : 'edited-files';
+function isExtensionRightPanelMode(value: unknown): value is `ext:${string}:${string}` {
+  return typeof value === 'string' && /^ext:.+:.+$/.test(value);
+}
+
+export function normalizeRightPanelMode(
+  value: unknown,
+  panels: readonly { id: AgentRightPanelMode }[] = [],
+): AgentRightPanelMode {
+  if (isExtensionRightPanelMode(value)) {
+    return panels.some(panel => panel.id === value) ? value : 'edited-files';
+  }
+  return value === 'review' || value === 'session-chat' || value === 'file-viewer' || value === 'overview'
+    ? value : 'edited-files';
+}
+
+// Keep the preference across startup and reloads, when the renderer may not have the bundle yet.
+function savedRightPanelMode(value: unknown): AgentRightPanelMode {
+  return isExtensionRightPanelMode(value) ? value : normalizeRightPanelMode(value);
+}
+
+/** Progress pane width before the operator resizes it. */
+export const DEFAULT_OVERVIEW_WIDTH = 480;
+
+function normalizeOverviewWidth(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(150, value) : null;
 }
 
 // ============================================================
@@ -127,7 +159,7 @@ function normalizeRightPanelMode(value: unknown): AgentRightPanelMode {
  * - tracker: a tracker item rendered as a host resource (not a fake file)
  * - feedbackRequest: a sent request's results, rendered as a host resource
  */
-export type WorkstreamResourceKind = 'file' | 'tracker' | 'feedbackRequest';
+export type WorkstreamResourceKind = 'file' | 'tracker' | 'feedbackRequest' | 'mcpApp';
 
 /**
  * A typed resource that can live in the shared workstream editor tab strip.
@@ -138,6 +170,7 @@ export type WorkstreamResourceKind = 'file' | 'tracker' | 'feedbackRequest';
  * scheme so they can never be mistaken for a file/virtual-document path.
  */
 export type WorkstreamResource =
+  | ({ kind: 'mcpApp'; resourceId: string } & McpAppCallReference)
   | {
       kind: 'file';
       /** Canonical absolute file path (also the resourceId). */
@@ -197,6 +230,10 @@ export function trackerResource(trackerItemId: string): WorkstreamResource {
   return { kind: 'tracker', resourceId: trackerResourceId(trackerItemId), trackerItemId };
 }
 
+export function mcpAppResource({ sessionId, callId }: McpAppCallReference): WorkstreamResource {
+  return { kind: 'mcpApp', resourceId: mcpAppTabId({ sessionId, callId }), sessionId, callId };
+}
+
 /**
  * Build a feedback request resource descriptor.
  *
@@ -250,6 +287,20 @@ export interface WorkstreamState {
   lastAuxiliaryPanelMode: AgentAuxiliaryPanelMode;
   /** Null uses 45% of the available workstream width until resized. */
   fileViewerWidth: number | null;
+  /** Progress pane width; null uses DEFAULT_OVERVIEW_WIDTH until resized. */
+  overviewWidth: number | null;
+  /**
+   * True once the workstream's selected session first resolved to a confirmed
+   * run sheet. That one time may switch an open panel on untouched Changes to
+   * Progress (`offerProgressAtom`); never again, so a later choice holds.
+   */
+  overviewAutoSelected: boolean;
+  /**
+   * True once the operator chose a right-panel mode in the pane switcher or
+   * the window menu. The one-time Progress selection never overrides that
+   * choice, even one made before the session first had a run sheet.
+   */
+  rightPanelModePicked: boolean;
   /** Normal chat session paired with each source session in the right panel. */
   sessionChatSessionIds: Record<string, string>;
 
@@ -280,7 +331,7 @@ export interface WorkstreamState {
 /**
  * Create default workstream state for a session ID.
  */
-function createDefaultState(id: string): WorkstreamState {
+function createDefaultState(id: string, filesSidebarVisible: boolean): WorkstreamState {
   return {
     id,
     type: 'single',
@@ -291,10 +342,13 @@ function createDefaultState(id: string): WorkstreamState {
     treeExpanded: null,
     layoutMode: 'transcript', // Start with transcript maximized
     splitRatio: 0.5,
-    filesSidebarVisible: true,
+    filesSidebarVisible,
     rightPanelMode: 'edited-files',
     lastAuxiliaryPanelMode: 'edited-files',
     fileViewerWidth: null,
+    overviewWidth: null,
+    overviewAutoSelected: false,
+    rightPanelModePicked: false,
     sessionChatSessionIds: {},
     openResources: [],
     activeResourceId: null,
@@ -351,6 +405,10 @@ export function migrateWorkstreamResources(
           resource: trackerResource((resource as { trackerItemId: string }).trackerItemId),
           presentation: (entry as PersistedWorkstreamTab).presentation,
         });
+      } else if (resource.kind === 'mcpApp' &&
+        typeof resource.sessionId === 'string' && resource.sessionId &&
+        typeof resource.callId === 'string' && resource.callId) {
+        openResources.push({ resource: mcpAppResource(resource) });
       } else if (
         resource.kind === 'feedbackRequest' &&
         typeof (resource as { orgId?: unknown }).orgId === 'string' &&
@@ -423,7 +481,10 @@ export const workstreamStateAtom = atomFamily((workstreamId: string) =>
       const stored = map.get(workstreamId);
       // Deep merge with defaults ensures all fields have values, even nested ones.
       // This handles old persisted state that's missing newly added fields.
-      let state = deepMergeWorkstreamState(createDefaultState(workstreamId), stored);
+      let state = deepMergeWorkstreamState(
+        createDefaultState(workstreamId, get(agentRightPanelVisibleAtom)),
+        stored
+      );
 
       // Normalize/migrate editor tabs into typed resources. Legacy state stored
       // openFilePaths/activeFilePath; migrate it into kind:'file' resources so
@@ -452,7 +513,8 @@ export const workstreamStateAtom = atomFamily((workstreamId: string) =>
     // Write (supports partial updates)
     (get, set, update: Partial<WorkstreamState>) => {
       const map = new Map(get(workstreamStatesAtom));
-      const current = map.get(workstreamId) ?? createDefaultState(workstreamId);
+      const current = map.get(workstreamId)
+        ?? createDefaultState(workstreamId, get(agentRightPanelVisibleAtom));
       const updated = { ...current, ...update };
       // console.log(`[workstreamState] Updating workstream ${workstreamId}:`, JSON.stringify(update), '→', JSON.stringify(updated));
       map.set(workstreamId, updated);
@@ -465,6 +527,28 @@ export const workstreamStateAtom = atomFamily((workstreamId: string) =>
 );
 
 /**
+ * Removes every open editor resource that `match` selects from every
+ * workstream, moving the active tab to the last remaining one when the active
+ * tab was removed. For tabs whose backing object ended while their strip was
+ * not mounted. Returns the ids of the workstreams that changed.
+ */
+export function dropWorkstreamResources(match: (resourceId: string) => boolean): string[] {
+  const changed: string[] = [];
+  for (const workstreamId of [...store.get(workstreamStatesAtom).keys()]) {
+    const state = store.get(workstreamStateAtom(workstreamId));
+    const kept = state.openResources.filter((t) => !match(t.resource.resourceId));
+    if (kept.length === state.openResources.length) continue;
+    const activeGone = state.activeResourceId != null && match(state.activeResourceId);
+    store.set(workstreamStateAtom(workstreamId), {
+      openResources: kept,
+      ...(activeGone ? { activeResourceId: kept[kept.length - 1]?.resource.resourceId ?? null } : {}),
+    });
+    changed.push(workstreamId);
+  }
+  return changed;
+}
+
+/**
  * Sets the explicit tree expansion of many parents in one store update, as
  * "Collapse all" / "Expand all" do. Parents already at the target are left
  * alone, and each changed parent persists through the usual debounced path.
@@ -474,11 +558,12 @@ export const setTreeExpandedForAtom = atom(
   (get, set, { ids, expanded }: { ids: readonly string[]; expanded: boolean }) => {
     const current = get(workstreamStatesAtom);
     const map = new Map(current);
+    const panelVisible = get(agentRightPanelVisibleAtom);
     const changed: string[] = [];
     for (const id of new Set(ids)) {
       const existing = map.get(id);
       if (existing?.treeExpanded === expanded) continue;
-      map.set(id, { ...(existing ?? createDefaultState(id)), treeExpanded: expanded });
+      map.set(id, { ...(existing ?? createDefaultState(id, panelVisible)), treeExpanded: expanded });
       changed.push(id);
     }
     if (!changed.length) return;
@@ -534,13 +619,23 @@ export const workstreamFilesSidebarVisibleAtom = atomFamily((id: string) =>
 );
 
 /**
- * Active content mode for the Agent right panel.
+ * Whether the Progress mode is available: the planning extension, which
+ * switches run sheet features, is enabled. Kept current from the extension
+ * loader by `plugins/registerRunSheetHost.ts`; false until extensions load.
+ */
+export const overviewPanelAvailableAtom = atom(false);
+
+/**
+ * Active content mode for the Agent right panel. A saved Progress or extension
+ * mode stays in workstream state while its contribution is unavailable.
  */
 export const workstreamRightPanelModeAtom = atomFamily((id: string) =>
   atom((get) => {
     const state = get(workstreamStateAtom(id));
-    return state.rightPanelMode === 'file-viewer' && get(agentFilePlacementAtom) === 'above'
+    const mode = state.rightPanelMode === 'file-viewer' && get(agentFilePlacementAtom) === 'above'
       ? state.lastAuxiliaryPanelMode : state.rightPanelMode;
+    if (mode === 'overview' && !get(overviewPanelAvailableAtom)) return 'edited-files';
+    return normalizeRightPanelMode(mode, isExtensionRightPanelMode(mode) ? get(extensionAgentPanelsAtom) : []);
   })
 );
 
@@ -764,13 +859,14 @@ export const setWorkstreamSplitRatioAtom = atom(
 );
 
 /**
- * Toggle the files sidebar visibility for a workstream.
+ * The user showed or hid the files sidebar. New sessions start the same way.
  */
 export const toggleWorkstreamFilesSidebarAtom = atom(
   null,
   (get, set, workstreamId: string) => {
-    const current = get(workstreamFilesSidebarVisibleAtom(workstreamId));
-    set(workstreamStateAtom(workstreamId), { filesSidebarVisible: !current });
+    const visible = !get(workstreamFilesSidebarVisibleAtom(workstreamId));
+    set(workstreamStateAtom(workstreamId), { filesSidebarVisible: visible });
+    set(rememberAgentRightPanelVisibleAtom, visible);
   }
 );
 
@@ -784,15 +880,23 @@ export const setWorkstreamRightPanelModeAtom = atom(
     set,
     { workstreamId, mode }: { workstreamId: string; mode: AgentRightPanelMode }
   ) => {
-    const previous = get(workstreamRightPanelModeAtom(workstreamId));
+    const previous = get(workstreamStateAtom(workstreamId));
+    const previousMode = isExtensionRightPanelMode(previous.rightPanelMode)
+      ? previous.rightPanelMode : get(workstreamRightPanelModeAtom(workstreamId));
     if (mode === 'file-viewer') set(setAgentFilePlacementAtom, 'right');
     set(workstreamStateAtom(workstreamId), {
       rightPanelMode: mode,
       lastAuxiliaryPanelMode: mode !== 'file-viewer' ? mode
-        : previous !== 'file-viewer' ? previous : get(workstreamStateAtom(workstreamId)).lastAuxiliaryPanelMode,
+        : previousMode !== 'file-viewer' ? previousMode : previous.lastAuxiliaryPanelMode,
     });
   }
 );
+
+/** Record that the operator picked a right-panel mode through the picker (see `rightPanelModePicked`). */
+export const recordRightPanelPickAtom = atom(null, (get, set, workstreamId: string) => {
+  if (get(workstreamStateAtom(workstreamId)).rightPanelModePicked) return;
+  set(workstreamStateAtom(workstreamId), { rightPanelModePicked: true });
+});
 
 /**
  * Persist or clear the normal chat session paired with a source session.
@@ -1176,6 +1280,9 @@ export const transferSessionStateToWrapperAtom = atom(
       rightPanelMode: currentState.rightPanelMode,
       lastAuxiliaryPanelMode: currentState.lastAuxiliaryPanelMode,
       fileViewerWidth: currentState.fileViewerWidth,
+      overviewWidth: currentState.overviewWidth,
+      overviewAutoSelected: currentState.overviewAutoSelected,
+      rightPanelModePicked: currentState.rightPanelModePicked,
       sessionChatSessionIds: currentState.sessionChatSessionIds,
       openResources: currentState.openResources,
       activeResourceId: currentState.activeResourceId,
@@ -1201,6 +1308,9 @@ export const transferSessionStateToWrapperAtom = atom(
       rightPanelMode: 'edited-files',
       lastAuxiliaryPanelMode: 'edited-files',
       fileViewerWidth: null,
+      overviewWidth: null,
+      overviewAutoSelected: false,
+      rightPanelModePicked: false,
       sessionChatSessionIds: {},
       openResources: [],
       activeResourceId: null,
@@ -1212,7 +1322,7 @@ export const transferSessionStateToWrapperAtom = atom(
 
     // Initialize sibling state (only when a sibling was created)
     if (siblingId) {
-      set(workstreamStateAtom(siblingId), createDefaultState(siblingId));
+      set(workstreamStateAtom(siblingId), createDefaultState(siblingId, get(agentRightPanelVisibleAtom)));
     }
   }
 );
@@ -1291,6 +1401,73 @@ function schedulePersist(workstreamId: string): void {
 // Initialization
 // ============================================================
 
+/** The project whose workstream states are loaded in this window, if any. */
+export function getLoadedWorkstreamProject(): string | null {
+  return currentWorkspacePath;
+}
+
+/**
+ * Append a tab to a workstream's saved state in a project whose states are
+ * not loaded in this window. Main applies it in one step to the stored entry,
+ * so concurrent appends (and a racing save of other fields) all survive, and
+ * tells any window that has the project loaded so its own next save keeps the
+ * tab. `matchBaseUri` treats a saved resource with that base as the same tab.
+ */
+export async function appendResourceToSavedWorkstream(
+  projectPath: string,
+  workstreamId: string,
+  resourceId: string,
+  matchBaseUri?: string,
+): Promise<boolean> {
+  const result = await window.electronAPI.invoke('workspace:append-workstream-resource', {
+    workspacePath: projectPath,
+    workstreamId,
+    resourceId,
+    matchBaseUri,
+  });
+  return result?.appended === true;
+}
+
+/** Project whose states are being read by `loadWorkstreamStates`, and appends that landed meanwhile. */
+let loadingWorkspacePath: string | null = null;
+let appendsDuringLoad: Array<{ workstreamId: string; resourceId: string; matchBaseUri?: string }> = [];
+
+function sameProjectPath(a: string | null, b: string | null): boolean {
+  const norm = (p: string | null) => (p ? p.replace(/[\\/]+$/, '') : p);
+  return !!a && !!b && norm(a) === norm(b);
+}
+
+/** True while this window is reading `workspacePath`'s saved workstream states. */
+export function isLoadingWorkstreamStates(workspacePath: string): boolean {
+  return sameProjectPath(loadingWorkspacePath, workspacePath);
+}
+
+/**
+ * Apply a tab main appended to `workspacePath`'s saved state to this window's
+ * loaded copy, so this window's next save of that workstream keeps it. Queued
+ * when the project's states are still being read, and ignored when another
+ * project is loaded here.
+ */
+export function applyAppendedWorkstreamResource(
+  workspacePath: string,
+  workstreamId: string,
+  resourceId: string,
+  matchBaseUri?: string,
+): void {
+  if (isLoadingWorkstreamStates(workspacePath)) {
+    appendsDuringLoad.push({ workstreamId, resourceId, matchBaseUri });
+    return;
+  }
+  if (!sameProjectPath(currentWorkspacePath, workspacePath)) return;
+  const state = store.get(workstreamStateAtom(workstreamId));
+  if (state.openResources.some((t) => isSameWorkstreamResource(t.resource.resourceId, resourceId, matchBaseUri))) {
+    return;
+  }
+  store.set(workstreamStateAtom(workstreamId), {
+    openResources: [...state.openResources, { resource: fileResource(resourceId) }],
+  });
+}
+
 /**
  * Initialize workstream state module with workspace path.
  * Call this when workspace path is known.
@@ -1305,9 +1482,11 @@ export function initWorkstreamState(workspacePath: string): void {
  */
 export async function loadWorkstreamStates(workspacePath: string): Promise<void> {
   currentWorkspacePath = workspacePath;
+  loadingWorkspacePath = workspacePath;
+  appendsDuringLoad = [];
 
   try {
-    const workspaceState = await window.electronAPI.invoke('workspace:get-state', workspacePath);
+    const workspaceState = await window.electronAPI.invoke('workspace:get-state', workspacePath, { pruneMcpAppTabs: true });
     // console.log('[workstreamState] Full workspace state:', JSON.stringify(workspaceState, null, 2));
 
     // Load workstream states
@@ -1321,6 +1500,14 @@ export async function loadWorkstreamStates(workspacePath: string): Promise<void>
     }
     store.set(workstreamStatesAtom, map);
     store.set(workstreamStatesLoadedAtom, true);
+    if (loadingWorkspacePath === workspacePath) {
+      loadingWorkspacePath = null;
+      const pending = appendsDuringLoad;
+      appendsDuringLoad = [];
+      for (const a of pending) {
+        applyAppendedWorkstreamResource(workspacePath, a.workstreamId, a.resourceId, a.matchBaseUri);
+      }
+    }
 
     // console.log('[workstreamState] Loaded states for', map.size, 'workstreams');
 
@@ -1334,6 +1521,7 @@ export async function loadWorkstreamStates(workspacePath: string): Promise<void>
     // console.log('[workstreamState] Loaded active sessions for', worktreeMap.size, 'worktrees');
   } catch (err) {
     console.error('[workstreamState] Failed to load states:', err);
+    if (loadingWorkspacePath === workspacePath) loadingWorkspacePath = null;
     // Still mark as loaded so UI doesn't hang
     store.set(workstreamStatesLoadedAtom, true);
   }
@@ -1354,13 +1542,15 @@ export async function loadWorkstreamState(workstreamId: string): Promise<void> {
   try {
     const workspaceState = await window.electronAPI.invoke(
       'workspace:get-state',
-      currentWorkspacePath
+      currentWorkspacePath,
+      { pruneMcpAppTabs: true, workstreamId }
     );
 
     const saved = workspaceState?.workstreamStates?.[workstreamId];
     if (saved) {
       const map = new Map(store.get(workstreamStatesAtom));
-      const current = map.get(workstreamId) ?? createDefaultState(workstreamId);
+      const current = map.get(workstreamId)
+        ?? createDefaultState(workstreamId, store.get(agentRightPanelVisibleAtom));
 
       // Only restore UI state fields, preserve hierarchy state
       // This prevents race conditions where persisted state overwrites
@@ -1376,9 +1566,12 @@ export async function loadWorkstreamState(workstreamId: string): Promise<void> {
         layoutMode: (saved as WorkstreamState).layoutMode ?? current.layoutMode,
         splitRatio: (saved as WorkstreamState).splitRatio ?? current.splitRatio,
         filesSidebarVisible: (saved as WorkstreamState).filesSidebarVisible ?? current.filesSidebarVisible,
-        rightPanelMode: normalizeRightPanelMode((saved as WorkstreamState).rightPanelMode ?? current.rightPanelMode),
+        rightPanelMode: savedRightPanelMode((saved as WorkstreamState).rightPanelMode ?? current.rightPanelMode),
         lastAuxiliaryPanelMode: restored.lastAuxiliaryPanelMode,
         fileViewerWidth: restored.fileViewerWidth,
+        overviewWidth: restored.overviewWidth,
+        overviewAutoSelected: restored.overviewAutoSelected,
+        rightPanelModePicked: restored.rightPanelModePicked,
         sessionChatSessionIds:
           (saved as WorkstreamState).sessionChatSessionIds ?? current.sessionChatSessionIds,
         openResources,

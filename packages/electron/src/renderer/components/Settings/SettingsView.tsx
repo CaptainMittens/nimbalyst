@@ -13,6 +13,7 @@ import {
   getSettingsRoutesForScope,
   isExtensionSettingsRouteId,
   normalizeSettingsDestination,
+  resolveRequestedSettingsDestination,
   type SettingsDestination,
   type SettingsScope,
 } from './settingsRoutes';
@@ -35,8 +36,10 @@ import { GrokBuildPanel } from '../GlobalSettings/panels/GrokBuildPanel';
 import { CursorAgentPanel } from '../GlobalSettings/panels/CursorAgentPanel';
 import { GeminiPanel } from '../GlobalSettings/panels/GeminiPanel';
 import { LMStudioPanel } from '../GlobalSettings/panels/LMStudioPanel';
+import { OpenAICompatiblePanel } from '../GlobalSettings/panels/OpenAICompatiblePanel';
 import { AdvancedPanel } from '../GlobalSettings/panels/AdvancedPanel';
 import { DatabasePanel } from '../GlobalSettings/panels/DatabasePanel';
+import { StoragePanel } from '../GlobalSettings/panels/StoragePanel';
 import { AgentFeaturesPanel } from './AgentFeaturesPanel';
 import { BetaFeaturesPanel } from '../GlobalSettings/panels/BetaFeaturesPanel';
 import { NotificationsPanel } from '../GlobalSettings/panels/NotificationsPanel';
@@ -67,12 +70,12 @@ import {
   type ProviderConfig,
   type AIModel,
 } from '../../store/atoms/appSettings';
+import { modelCatalogChangeAtom } from '../../store/atoms/modelCatalogAtoms';
 import { shouldShowDirectChatProviderSettings } from '../../utils/chatProviderVisibility';
 import { teamsConfiguredAtom } from '../../store/atoms/settingsDomains';
 import { dbActiveBackendAtom } from '../../store/atoms/dbMigration';
 import { omitModelsField } from '@nimbalyst/runtime/ai/server/utils/modelConfigUtils';
 import {
-  AccountDevicesSettingsPanel,
   AccountSettingsPanel,
   AccountSharedLinksSettingsPanel,
   MobileAppSettingsPanel,
@@ -277,7 +280,7 @@ export function SettingsView({
   onClose,
   initialCategory,
   initialScope,
-  initialDestination: requestedDestination,
+  initialDestination: rawRequestedDestination,
   marketplaceInstallRequest = null,
   onMarketplaceInstallRequestHandled,
 }: SettingsViewProps) {
@@ -288,6 +291,14 @@ export function SettingsView({
   const normalizedInitialScope: SettingsScope = initialScope === 'user'
     ? 'application'
     : (initialScope ?? 'application');
+  // An explicit destination saved before a route moved is migrated, not
+  // bounced to the scope default by the route-validation effect below.
+  const requestedDestination = useMemo(
+    () => (rawRequestedDestination
+      ? resolveRequestedSettingsDestination({ destination: rawRequestedDestination }) ?? undefined
+      : rawRequestedDestination),
+    [rawRequestedDestination],
+  );
   const initialDestination = requestedDestination ?? normalizeSettingsDestination({
     category: initialCategory,
     scope: initialScope,
@@ -378,6 +389,7 @@ export function SettingsView({
   // Ref to track if we need to save (for debounce)
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const pendingSaveRef = useRef(false);
+  const pendingModelRefreshRef = useRef(false);
   const performSaveRef = useRef<(() => Promise<void>) | undefined>(undefined);
   // NOTE: Notification settings (Phase 2), Advanced settings (Phase 3), Sync settings (Phase 4),
   // AI debug settings (Phase 5), AI provider settings (Phase 5b), and Voice mode settings (Phase 7)
@@ -459,6 +471,34 @@ export function SettingsView({
   useEffect(() => {
     loadSettings();
   }, []);
+
+  // #1895: opening the Gemini page lists its models; while the page is open, a
+  // catalog change announced by main re-reads the list.
+  const modelCatalogChange = useAtomValue(modelCatalogChangeAtom);
+  const geminiPageOpen = scope === 'application' && selectedCategory === 'antigravity-gemini-agent';
+  useEffect(() => {
+    if (!geminiPageOpen) return;
+    void fetchProviderModels<Model>('antigravity-gemini-agent', {
+      background: true,
+      setLoading,
+      setAvailableModels,
+      getAllModels: () => window.electronAPI.aiGetAllModels(),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [geminiPageOpen]);
+  const seenCatalogChangeRef = useRef(modelCatalogChange);
+  useEffect(() => {
+    if (modelCatalogChange === seenCatalogChangeRef.current) return;
+    seenCatalogChangeRef.current = modelCatalogChange;
+    if (!geminiPageOpen || modelCatalogChange?.provider !== 'antigravity-gemini-agent') return;
+    void fetchProviderModels<Model>('antigravity-gemini-agent', {
+      background: true,
+      setLoading,
+      setAvailableModels,
+      getAllModels: () => window.electronAPI.aiGetAllModels(),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modelCatalogChange]);
 
   // Check if workspace has MCP servers (for indicator on Project tab when in global scope)
   useEffect(() => {
@@ -599,6 +639,8 @@ export function SettingsView({
   const performSave = useCallback(async () => {
     if (!pendingSaveRef.current) return;
     pendingSaveRef.current = false;
+    const shouldRefreshModels = pendingModelRefreshRef.current;
+    pendingModelRefreshRef.current = false;
 
     try {
       setSaveStatus('saving');
@@ -607,22 +649,24 @@ export function SettingsView({
       // Notification settings (Phase 2), Advanced settings (Phase 3), Sync settings (Phase 4),
       // AI debug settings (Phase 5), and Voice mode settings are all saved via atom setters
 
-      // Clear the model cache to force refresh with new API keys
-      await window.electronAPI.aiClearModelCache?.();
+      if (shouldRefreshModels) {
+        // Clear the model cache to force refresh with new API keys
+        await window.electronAPI.aiClearModelCache?.();
+      }
 
       setSaveStatus('saved');
 
       // Reset status after a delay
       setTimeout(() => setSaveStatus('idle'), 2000);
 
-      // Refresh models for all enabled providers in the background
-      Promise.all(
-        Object.entries(providers)
-          .filter(([_, config]) => config.enabled)
-          .map(([provider, _]) => fetchModels(provider, { background: true }))
-      ).catch(error => {
-        console.error('Failed to refresh models in background:', error);
-      });
+      // Refresh the catalog once in the background when a setting that can
+      // affect discovery changed (API key, provider toggle, endpoint config).
+      // Model visibility and default-effort toggles only filter or annotate the
+      // existing catalog, and calling fetchModels per enabled provider fanned
+      // out redundant ai:getAllModels calls that each cleared the cache.
+      if (shouldRefreshModels && Object.values(providers).some(config => config.enabled)) {
+        void fetchModels('all', { background: true });
+      }
     } catch (error) {
       console.error('Failed to save settings:', error);
       setSaveStatus('error');
@@ -635,8 +679,11 @@ export function SettingsView({
 
   // Debounced save - call this when settings change
   // Uses a ref to avoid stale closure issues with the timeout
-  const debouncedSave = useCallback(() => {
+  const debouncedSave = useCallback((options?: { refreshModels?: boolean }) => {
     pendingSaveRef.current = true;
+    if (options?.refreshModels !== false) {
+      pendingModelRefreshRef.current = true;
+    }
 
     // Clear any existing timeout
     if (saveTimeoutRef.current) {
@@ -724,7 +771,7 @@ export function SettingsView({
             [selectedCategory]: { ...prev[selectedCategory], models: updated }
           };
         });
-        debouncedSave();
+        debouncedSave({ refreshModels: false });
       },
       onSelectAllModels: (selectAll: boolean) => {
         // OpenAI Codex, OpenCode, and Copilot don't support user model selection - models are discovered dynamically
@@ -744,7 +791,7 @@ export function SettingsView({
             [selectedCategory]: { ...prev[selectedCategory], models: [] }
           }));
         }
-        debouncedSave();
+        debouncedSave({ refreshModels: false });
       },
       onTestConnection: async () => {
         setProviders(prev => ({
@@ -812,7 +859,7 @@ export function SettingsView({
             [providerId]: { ...prev[providerId], hiddenModels: updated },
           };
         });
-        debouncedSave();
+        debouncedSave({ refreshModels: false });
       },
       onSetAllVisible: (visible: boolean) => {
         setProviders(prev => {
@@ -824,7 +871,7 @@ export function SettingsView({
             [providerId]: { ...prev[providerId], hiddenModels: hidden },
           };
         });
-        debouncedSave();
+        debouncedSave({ refreshModels: false });
       },
       // Bulk toggle over an explicit subset, so a panel showing a filtered or
       // dynamically discovered list can act on exactly what the user sees
@@ -841,7 +888,7 @@ export function SettingsView({
             [providerId]: { ...prev[providerId], hiddenModels: Array.from(hidden) },
           };
         });
-        debouncedSave();
+        debouncedSave({ refreshModels: false });
       },
     });
 
@@ -861,7 +908,7 @@ export function SettingsView({
               [providerId]: { ...prev[providerId], modelEffortDefaults: next },
             };
           });
-          debouncedSave();
+          debouncedSave({ refreshModels: false });
         },
       };
     };
@@ -986,6 +1033,12 @@ export function SettingsView({
         );
       case 'lmstudio':
         return wrapWithOverride('lmstudio', 'LM Studio', <LMStudioPanel {...commonProps} />);
+      case 'openai-compatible':
+        return wrapWithOverride(
+          'openai-compatible',
+          'OpenAI-compatible',
+          <OpenAICompatiblePanel config={commonProps.config} onToggle={commonProps.onToggle} />,
+        );
       case 'advanced':
         // AdvancedPanel is self-contained - uses Jotai atoms and IPC directly
         return <AdvancedPanel />;
@@ -994,6 +1047,10 @@ export function SettingsView({
         // "Migrate now", rollback). Self-contained; talks to MigrationHandlers
         // IPC directly. See packages/electron/src/main/ipc/MigrationHandlers.ts.
         return <DatabasePanel />;
+      case 'storage':
+        // Prompt image cleanup, backup copies, and compaction. Talks to the
+        // database maintenance IPC directly; see StoragePanel's header.
+        return <StoragePanel />;
       case 'agent-features':
         return <AgentFeaturesPanel />;
       case 'cloudflare-sandboxes':
@@ -1058,15 +1115,16 @@ export function SettingsView({
       case 'account':
       case 'personal-accounts':
         return <AccountSettingsPanel />;
-      // 'sync' is the mobile tips' deep link: they want pairing and the
-      // prevent-sleep control, which both live in the Mobile App panel.
+      // Mobile App moved from Account to Application. 'sync' is the mobile
+      // tips' old deep link (pairing / prevent-sleep), Devices merged into
+      // Mobile App, and the account-scoped ids still land here.
+      case 'mobile-app':
       case 'account-mobile':
       case 'personal-mobile':
       case 'sync':
-        return <MobileAppSettingsPanel />;
       case 'account-devices':
       case 'personal-devices':
-        return <AccountDevicesSettingsPanel />;
+        return <MobileAppSettingsPanel workspacePath={workspacePath} />;
       case 'account-shared-links':
       case 'personal-shared-links':
       case 'shared-links':
@@ -1226,7 +1284,7 @@ export function SettingsView({
             {scope === 'application'
               ? 'These settings apply to all projects'
               : scope === 'account'
-                ? 'Accounts, personal sync, devices, and shared links'
+                ? 'Accounts and shared links'
                 : `Settings for ${panelWorkspaceName || 'this project'}`}
           </span>
         </div>

@@ -131,7 +131,7 @@ const SessionExternalMarker = memo(function SessionExternalMarker({ sessionId }:
 
 const PHASE_STYLES: Record<string, { label: string; color: string; bg: string }> = {
   backlog: { label: 'Backlog', color: 'var(--nim-text-faint)', bg: 'rgba(128,128,128,0.12)' },
-  planning: { label: 'Planning', color: 'var(--nim-primary)', bg: 'rgba(96,165,250,0.12)' },
+  planning: { label: 'Planning', color: '#60a5fa', bg: 'rgba(96,165,250,0.12)' },
   implementing: { label: 'Implementing', color: 'var(--nim-warning)', bg: 'rgba(251,191,36,0.12)' },
   validating: { label: 'Validating', color: '#a78bfa', bg: 'rgba(167,139,250,0.12)' },
   complete: { label: 'Complete', color: 'var(--nim-success)', bg: 'rgba(74,222,128,0.12)' },
@@ -233,7 +233,6 @@ export const SessionListItem = memo<SessionListItemProps>(function SessionListIt
   isExpanded = false,
   selectedSessionIds,
   isWorktreeSession = false,
-  parentSessionId = null,
   projectPath,
   uncommittedCount,
   branchedAt,
@@ -255,7 +254,6 @@ export const SessionListItem = memo<SessionListItemProps>(function SessionListIt
   const hasPendingPromptAtom = useAtomValue(sessionPendingPromptAtom(id));
   const isAwaitingInput = hasInteractivePrompt || hasPendingPromptAtom;
 
-  const handleRemoveFromWorkstream = useCallback(() => { void move(id, null); }, [move, id]);
   const moveIds = isSelected && selectedSessionIds && selectedSessionIds.length > 1 ? selectedSessionIds : [id];
   const createWorkstream = useSetAtom(createWorkstreamAtom);
   const handleCreateWorkstream = useCallback(async (name: string) => {
@@ -518,12 +516,11 @@ export const SessionListItem = memo<SessionListItemProps>(function SessionListIt
           isPinned={isPinned}
           isWorkstream={isWorkstream}
           isWorktreeSession={isWorktreeSession}
-          parentSessionId={parentSessionId}
+          detachWorkspacePath={projectPath}
           phase={phase}
           onRename={onRename ? () => { setRenameValue(title); setIsRenaming(true); } : undefined}
           onPinToggle={onPinToggle}
           onBranch={onBranch}
-          onRemoveFromWorkstream={parentSessionId ? handleRemoveFromWorkstream : undefined}
           onMoveUnder={isDraggable ? () => setMovePicker('parent') : undefined}
           onMoveToWorkstream={canJoinWorkstream && projectPath ? () => setMovePicker('workstreams') : undefined}
           onArchive={onArchive}
@@ -531,6 +528,7 @@ export const SessionListItem = memo<SessionListItemProps>(function SessionListIt
           onDelete={onDelete}
           selectedCount={selectedCount}
           moveCount={moveIds.length}
+          unreadToggleIds={moveIds}
         />
       )}
     </div>

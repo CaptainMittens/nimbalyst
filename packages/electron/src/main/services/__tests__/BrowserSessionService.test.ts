@@ -107,6 +107,7 @@ import {
   keyEventsForText,
   isAllowedBrowserUrl,
   liesAboveOrLeftOfWindow,
+  resolveBrowserJarProject,
   resolveBrowserPartitionName,
   scaleBoundsForZoom,
   selectIdleHeadlessSessions,
@@ -488,11 +489,170 @@ describe('selectIdleHeadlessSessions', () => {
   it('returns nothing for an empty session set', () => {
     expect(selectIdleHeadlessSessions([], NOW, TTL)).toEqual([]);
   });
+
+  it('reaps hidden agent-owned tabs past the agent tab TTL, but never while visibly attached', () => {
+    const AGENT_TTL = 60 * 60 * 1000;
+    const candidates = [
+      { sessionId: 'browser-virtual:hidden-stale', headless: false, agentOwned: true, attachedToVisibleWindow: false, lastUsedAt: NOW - AGENT_TTL - 1 },
+      { sessionId: 'browser-virtual:hidden-fresh', headless: false, agentOwned: true, attachedToVisibleWindow: false, lastUsedAt: NOW - 10 * 60 * 1000 },
+      { sessionId: 'browser-virtual:visible-old', headless: false, agentOwned: true, attachedToVisibleWindow: true, lastUsedAt: 0 },
+      { sessionId: 'browser-virtual:user-tab', headless: false, agentOwned: false, attachedToVisibleWindow: false, lastUsedAt: 0 },
+    ];
+    expect(selectIdleHeadlessSessions(candidates, NOW, TTL, AGENT_TTL)).toEqual([
+      'browser-virtual:hidden-stale',
+    ]);
+  });
+});
+
+describe('BrowserSessionService agent-owned tabs', () => {
+  afterEach(() => {
+    BrowserSessionService.__resetForTests();
+    for (const w of fakes.createdWindows as Array<{ destroy(): void }>) w.destroy();
+    fakes.createdWindows.length = 0;
+    fakes.createdViews.length = 0;
+  });
+
+  it('reuses an existing session when only the URL differs, and still rejects a partition mismatch', () => {
+    const service = BrowserSessionService.getInstance();
+    const first = service.createSession({
+      sessionId: 'browser-virtual:agent-1',
+      url: 'https://example.com/step-2',
+      agentOwned: true,
+    });
+    const reused = service.createSession({
+      sessionId: 'browser-virtual:agent-1',
+      url: 'https://example.com/start',
+    });
+    expect(reused.url).toBe(first.url);
+    expect(fakes.createdViews).toHaveLength(1);
+    expect(() =>
+      service.createSession({
+        sessionId: 'browser-virtual:agent-1',
+        url: 'https://example.com/start',
+        partition: 'isolated',
+      }),
+    ).toThrow(/different configuration/);
+  });
+
+  it('parks an agent-owned tab off-screen before mount, unparks on attach, and re-parks on detach', () => {
+    const service = BrowserSessionService.getInstance();
+    const owner = new BrowserWindow() as unknown as {
+      contentView: { children: unknown[] };
+      isDestroyed(): boolean;
+    };
+    service.createSession({
+      sessionId: 'browser-virtual:agent-park',
+      url: 'https://example.com',
+      agentOwned: true,
+    });
+    const view = fakes.createdViews[fakes.createdViews.length - 1];
+    const hiddenHost = (fakes.createdWindows as Array<{ contentView: { children: unknown[] }; isDestroyed(): boolean }>)
+      .find((w) => w !== owner && !w.isDestroyed());
+    expect(hiddenHost?.contentView.children).toContain(view);
+
+    service.attachToWindow('browser-virtual:agent-park', owner as unknown as BrowserWindow, {
+      x: 10,
+      y: 20,
+      width: 640,
+      height: 480,
+    });
+    expect(owner.contentView.children).toContain(view);
+
+    service.detachFromWindow('browser-virtual:agent-park');
+    expect(owner.contentView.children).not.toContain(view);
+    const reparkedHost = (fakes.createdWindows as Array<{ contentView: { children: unknown[] }; isDestroyed(): boolean }>)
+      .find((w) => w !== owner && !w.isDestroyed() && w.contentView.children.includes(view));
+    expect(reparkedHost).toBeDefined();
+  });
+});
+
+describe('BrowserSessionService exact partition', () => {
+  afterEach(() => {
+    BrowserSessionService.__resetForTests();
+    fakes.createdViews.length = 0;
+  });
+
+  it("records the project a session belongs to, or null when it has none", () => {
+    const service = BrowserSessionService.getInstance();
+    service.createSession({ sessionId: 'owned', url: 'about:blank', workspacePath: '/Users/me/project-a/' });
+    service.createSession({ sessionId: 'unowned', url: 'about:blank' });
+    expect(service.getOwnerProject('owned')).toBe('/Users/me/project-a');
+    expect(service.getOwnerProject('unowned')).toBeNull();
+    expect(service.listSessionsOwnedBy('/Users/me/project-a')).toEqual(['owned']);
+    expect(service.listSessionsOwnedBy(undefined)).toEqual(['unowned']);
+  });
+
+  it('creates a session in an exact partition and reports it', () => {
+    const service = BrowserSessionService.getInstance();
+    service.createSession({
+      sessionId: 'exact-1',
+      url: 'about:blank',
+      partitionName: 'browser-isolated',
+      workspacePath: '/Users/me/project',
+    });
+    expect(service.getPartitionName('exact-1')).toBe('browser-isolated');
+    expect(service.getPartitionName('missing')).toBeNull();
+  });
+});
+
+describe('BrowserSessionService agent tab owner window', () => {
+  afterEach(() => {
+    BrowserSessionService.__resetForTests();
+    for (const w of fakes.createdWindows as Array<{ destroy(): void }>) w.destroy();
+    fakes.createdWindows.length = 0;
+    fakes.createdViews.length = 0;
+  });
+
+  it('announces every destroyed session so its tab can be closed', () => {
+    const service = BrowserSessionService.getInstance();
+    const ended: string[] = [];
+    service.on('session-destroyed', (e: { sessionId: string }) => ended.push(e.sessionId));
+    service.createSession({ sessionId: 'browser-virtual:agent-end', url: 'https://example.com', agentOwned: true });
+    service.destroySession('browser-virtual:agent-end');
+    service.destroySession('browser-virtual:agent-end');
+    expect(ended).toEqual(['browser-virtual:agent-end']);
+  });
+
+  it('destroys a parked agent tab when the workspace window that opened it closes', () => {
+    const service = BrowserSessionService.getInstance();
+    const owner = new BrowserWindow() as unknown as BrowserWindow & { destroy(): void };
+    service.createSession({
+      sessionId: 'browser-virtual:agent-owned-by-window',
+      url: 'https://example.com',
+      agentOwned: true,
+      ownerWindow: owner,
+    });
+    expect(service.hasSession('browser-virtual:agent-owned-by-window')).toBe(true);
+    owner.destroy();
+    expect(service.hasSession('browser-virtual:agent-owned-by-window')).toBe(false);
+  });
+
+  it('keeps destroying on owner close after the tab was attached to it and detached again', () => {
+    const service = BrowserSessionService.getInstance();
+    const owner = new BrowserWindow() as unknown as BrowserWindow & { destroy(): void };
+    const id = 'browser-virtual:agent-attach-detach';
+    service.createSession({ sessionId: id, url: 'https://example.com', agentOwned: true, ownerWindow: owner });
+    service.attachToWindow(id, owner, { x: 10, y: 10, width: 300, height: 200 });
+    service.detachFromWindow(id);
+    expect(service.hasSession(id)).toBe(true);
+    owner.destroy();
+    expect(service.hasSession(id)).toBe(false);
+  });
 });
 
 describe('resolveBrowserPartitionName', () => {
-  it('uses an in-memory preview partition by default', () => {
+  it('gives each project its own persistent partition by default', () => {
+    const a = resolveBrowserPartitionName(undefined, '/Users/me/project-a');
+    const b = resolveBrowserPartitionName(undefined, '/Users/me/project-b');
+    expect(a).toMatch(/^persist:browser-project-[0-9a-f]{16}$/);
+    expect(b).toMatch(/^persist:browser-project-[0-9a-f]{16}$/);
+    expect(a).not.toBe(b);
+    expect(resolveBrowserPartitionName(undefined, '/Users/me/project-a/')).toBe(a);
+  });
+
+  it('uses the in-memory preview partition when no project is known', () => {
     expect(resolveBrowserPartitionName()).toBe('browser-preview');
+    expect(resolveBrowserPartitionName('  ', '')).toBe('browser-preview');
   });
 
   it('keeps plain partition names in-memory', () => {
@@ -501,6 +661,23 @@ describe('resolveBrowserPartitionName', () => {
 
   it('preserves explicit persist: partitions', () => {
     expect(resolveBrowserPartitionName('persist:customer-a')).toBe('persist:customer-a');
+  });
+});
+
+describe('resolveBrowserJarProject', () => {
+  it('uses the parent project for a worktree, so a worktree session shares its project jar', async () => {
+    const lookup = vi.fn(async (p: string) => (p === '/wt/feature' ? '/Users/me/project' : null));
+    await expect(resolveBrowserJarProject('/wt/feature', lookup)).resolves.toBe('/Users/me/project');
+    await expect(resolveBrowserJarProject('/Users/me/project', lookup)).resolves.toBe('/Users/me/project');
+  });
+
+  it('keeps the given path when the worktree lookup fails, and nothing when no path is given', async () => {
+    const failing = vi.fn(async () => {
+      throw new Error('db not ready');
+    });
+    await expect(resolveBrowserJarProject('/Users/me/project', failing)).resolves.toBe('/Users/me/project');
+    await expect(resolveBrowserJarProject(undefined, failing)).resolves.toBeUndefined();
+    expect(failing).toHaveBeenCalledTimes(1);
   });
 });
 

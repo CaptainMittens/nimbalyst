@@ -17,6 +17,10 @@ import { useElapsedTimeRef } from './CustomToolWidgets/useElapsedTime';
 import type { SubagentChildContext, TranscriptToolShared } from './TranscriptToolCard';
 import { TranscriptMessageRow, computeTranscriptRowInfos, type TranscriptRowInfo } from './TranscriptMessageRow';
 import { TranscriptImageGalleryProvider } from './TranscriptImageGallery';
+import { ExtensionToolFallbackFooter, ExtensionToolWidgetProvider, getExtensionToolTurnStartSequence } from '../contributions/ExtensionToolWidgetContext';
+import { PendingQuestionFallback, type PendingQuestionPrompt } from './CustomToolWidgets/PendingQuestionFallback';
+import { formatApiRetryText } from '../utils/apiRetryText';
+import type { ApiRetryInfo } from '../../../ai/server/providers/claudeCode/apiRetry';
 
 // Edit/diff extraction moved with the tool card; re-exported for existing importers.
 export {
@@ -177,7 +181,8 @@ const injectRichTranscriptStyles = () => {
       }
     }
     .rich-transcript-waiting-dot {
-      animation: thinking-pulse 1.4s ease-in-out infinite;
+      /* Stepped to ~10 fps: a smooth loop presents a frame every vsync (#2191). */
+      animation: thinking-pulse 1.4s steps(7) infinite;
     }
     .rich-transcript-waiting-dot:nth-child(1) { animation-delay: 0s; }
     .rich-transcript-waiting-dot:nth-child(2) { animation-delay: 0.2s; }
@@ -364,8 +369,18 @@ interface RichTranscriptViewProps {
   sessionId: string;
   sessionStatus?: string;
   isProcessing?: boolean; // Whether the session is currently processing a request
+  /** The session's project belongs to this desktop window. */
+  ownsExtensionToolTurn?: boolean;
   /** When true, session is waiting for user input — suppresses the "Thinking..." indicator */
   hasPendingInteractivePrompt?: boolean;
+  /**
+   * Optional: prompts main is waiting on, from the host's pending-prompt state.
+   * A question among them with no transcript row yet is drawn from this data
+   * so the form does not depend on the row having loaded (#2126).
+   */
+  pendingQuestionPrompts?: readonly PendingQuestionPrompt[];
+  /** Optional: an API retry the current turn is waiting on; replaces "Thinking..." (#1911). */
+  apiRetry?: ApiRetryInfo | null;
   messages: TranscriptViewMessage[];
   provider?: string;
   settings?: TranscriptSettings;
@@ -386,6 +401,10 @@ interface RichTranscriptViewProps {
   onOpenFile?: (filePath: string, location?: TranscriptFileLocation) => void;
   /** Optional: Navigate to a session by ID (for @@session reference links) */
   onOpenSession?: (sessionId: string) => void;
+  /** A fork's ancestors' rows, shown before `messages` (#2117). Display only. */
+  forkHistory?: TranscriptViewMessage[];
+  /** Stable; "Fork from here" on user messages, for providers that support it (#2117). */
+  onForkFromMessage?: (message: TranscriptViewMessage) => void;
   /** Optional: Callback to trigger /compact command */
   onCompact?: () => void | Promise<void>;
   /** Optional: Prompt additions for debugging (system prompt, user message, and attachments) */
@@ -536,7 +555,12 @@ const getTranscriptMessageKey = (
 export const RichTranscriptView = React.forwardRef<
   { scrollToMessage: (index: number, toolCallId?: string) => void; scrollToTop: () => void },
   RichTranscriptViewProps
->(({ sessionId, sessionStatus, isProcessing, hasPendingInteractivePrompt, messages, provider, settings: propsSettings, onSettingsChange, showSettings, documentContext, workspacePath, renderEmptyExtra, hideEmptyHelp, readFile, onOpenFile, onOpenSession, onCompact, promptAdditions, currentTeammates, waitingForNoun, backgroundTasks, appStartTime, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onSearchBarVisibilityChange, persistScrollState = true }, ref) => {
+>(({ sessionId, sessionStatus, isProcessing, ownsExtensionToolTurn, hasPendingInteractivePrompt, pendingQuestionPrompts, apiRetry, messages: ownMessages, forkHistory, onForkFromMessage, provider, settings: propsSettings, onSettingsChange, showSettings, documentContext, workspacePath, renderEmptyExtra, hideEmptyHelp, readFile, onOpenFile, onOpenSession, onCompact, promptAdditions, currentTeammates, waitingForNoun, backgroundTasks, appStartTime, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onSearchBarVisibilityChange, persistScrollState = true }, ref) => {
+  // A fork shows its ancestors' rows first; they are never part of `ownMessages` (#2117).
+  const messages = useMemo(
+    () => (forkHistory && forkHistory.length > 0 ? [...forkHistory, ...ownMessages] : ownMessages),
+    [forkHistory, ownMessages]
+  );
   const [collapsedMessages, setCollapsedMessages] = useState<Set<number>>(new Set());
   const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set());
   const scrollButtonRef = useRef<HTMLDivElement>(null);
@@ -849,8 +873,9 @@ export const RichTranscriptView = React.forwardRef<
       const label = runningTeammates.length === 1 ? singular : plural;
       return `Waiting for ${runningTeammates.length} ${label} to complete...`;
     }
+    if (apiRetry) return formatApiRetryText(apiRetry);
     return 'Thinking...';
-  }, [isProcessing, isWaitingForResponse, runningTeammates, sessionStatus, waitingForNoun, backgroundTasks]);
+  }, [isProcessing, isWaitingForResponse, runningTeammates, sessionStatus, waitingForNoun, backgroundTasks, apiRetry]);
 
   // Compute restart line position: find the first visible message after appStartTime
   // The red restart indicator line renders before this message, or at the bottom if all messages precede the restart
@@ -1104,6 +1129,11 @@ export const RichTranscriptView = React.forwardRef<
     [expandedTools, skippedQuestionIds, currentTeammates]
   );
 
+  const liveTurnStartSequence = useMemo(
+    () => getExtensionToolTurnStartSequence(ownMessages, isProcessing, ownsExtensionToolTurn),
+    [isProcessing, ownMessages, ownsExtensionToolTurn],
+  );
+
   const toolShared = useMemo<TranscriptToolShared>(
     () => ({
       sessionId,
@@ -1141,6 +1171,17 @@ export const RichTranscriptView = React.forwardRef<
     return next;
   }, [messages, settings.showToolCalls, expandedTools, supersededToolIndices, skippedQuestionIds, subagentContext, isWaitingForResponse, restartAfterIndex]);
 
+  // Forms for questions main is waiting on that no row widget is showing
+  // (#2126). Rendered in both the empty state and the message list.
+  const pendingQuestionFallback = pendingQuestionPrompts && pendingQuestionPrompts.length > 0 ? (
+    <PendingQuestionFallback
+      key="pending-question-fallback"
+      sessionId={sessionId}
+      prompts={pendingQuestionPrompts}
+      messages={messages}
+    />
+  ) : null;
+
   // Rendered message rows. Each row's outer div carries `data-message-index`
   // and registers its DOM node in `messageRefs` so imperative scroll and
   // selection helpers can find them.
@@ -1154,6 +1195,7 @@ export const RichTranscriptView = React.forwardRef<
       isCopied={copiedMessageIndex === index}
       showThinking={settings.showThinking}
       compactMode={settings.compactMode}
+      showMessageTime={settings.showMessageTimes === true}
       provider={provider}
       documentContext={documentContext}
       appStartTime={appStartTime}
@@ -1161,11 +1203,13 @@ export const RichTranscriptView = React.forwardRef<
       toolShared={toolShared}
       onToggleCollapse={toggleMessageCollapse}
       onCopy={copyTranscriptViewMessageContent}
+      onForkFromMessage={onForkFromMessage}
       registerMessageRef={registerMessageRef}
     />
   ));
 
   return (
+    <ExtensionToolWidgetProvider sessionId={sessionId} workspacePath={workspacePath} turnStartSequence={liveTurnStartSequence}>
     <TranscriptImageGalleryProvider messages={messages} readFile={readFile}>
       <div ref={viewRootRef} className="rich-transcript-view h-full flex flex-col bg-[var(--nim-bg)] relative overflow-x-hidden select-text">
         {/* Search Bar */}
@@ -1223,6 +1267,8 @@ export const RichTranscriptView = React.forwardRef<
           <div className={`rich-transcript-content mx-auto py-1 h-full ${settings.compactMode ? 'compact' : 'normal'}`}>
             {messages.length === 0 && !isWaitingForResponse ? (
               <div className="rich-transcript-empty flex flex-col items-center p-8 px-4 h-full max-w-4xl mx-auto">
+                {/* A question published before any message loaded still needs a form (#2126). */}
+                {pendingQuestionFallback && <div className="w-full">{pendingQuestionFallback}</div>}
 
                 {hideEmptyHelp ? (
                   <div className="rich-transcript-empty-extras-wrap flex-1 flex flex-col items-center justify-center w-full">
@@ -1306,6 +1352,7 @@ export const RichTranscriptView = React.forwardRef<
                     }}
                   >
                     {renderedMessages}
+                    {pendingQuestionFallback}
                     {promptAdditions && <PromptAdditionsInline key="prompt-additions" {...promptAdditions} />}
                     {/* Restart indicator at bottom when all messages precede the restart (dev mode only) */}
                     {restartAtBottom && (
@@ -1370,6 +1417,7 @@ export const RichTranscriptView = React.forwardRef<
             </button>
           </div>
         </div>
+        <ExtensionToolFallbackFooter />
         {pendingQuestions.length > 0 && (
           <div className="rich-transcript-question-navigation shrink-0 flex justify-end border-t border-[var(--nim-border)] bg-[var(--nim-bg)] px-3 py-2">
             <button
@@ -1387,6 +1435,7 @@ export const RichTranscriptView = React.forwardRef<
         )}
       </div>
     </TranscriptImageGalleryProvider>
+    </ExtensionToolWidgetProvider>
   );
 });
 

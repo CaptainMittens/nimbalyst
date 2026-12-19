@@ -1,4 +1,5 @@
 import { BrowserWindow, shell } from 'electron';
+import { appendResourceToWorkstreamEntry } from '../../shared/workstreamResourceAppend';
 import { copyImageToClipboard, copyTextToClipboard, readTextFromClipboard } from '../utils/systemClipboard';
 import { systemShell } from '../utils/systemShell';
 import { readWindowsClipboardImage } from '../utils/windowsClipboard';
@@ -37,6 +38,7 @@ import {
     store,
     getWorkspaceState,
     getWorkspaceRoots,
+    setWorkspaceState,
     updateWorkspaceState,
     getAppSetting
 } from '../utils/store';
@@ -50,6 +52,9 @@ import { workspaceLocalKeyStore } from '../services/tracker/workspaceLocalKeySto
 import { database } from '../database/PGLiteDatabaseWorker';
 import { findWorkspaceFiles, listContentSearchRoots, searchFileContent } from '../file/QuickOpenFileScanner';
 import { quickOpenFileNameCache } from '../file/QuickOpenFileNameCache';
+import { notifyContentModeChanged } from '../menu/menuShortcuts';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { findEndedMcpAppSessions, pruneEndedMcpAppTabs } from '../utils/workstreamStatePrune';
 
 /**
  * Deep merge utility for workspace state updates.
@@ -507,8 +512,25 @@ export function registerWorkspaceHandlers() {
     });
 
     // Get entire workspace state - no routing, no BS
-    safeHandle('workspace:get-state', async (event, workspacePath: string) => {
-        const state = structuredClone(getWorkspaceState(workspacePath));
+    safeHandle('workspace:get-state', async (event, workspacePath: string, options?: { pruneMcpAppTabs?: boolean; workstreamId?: string }) => {
+        let state = getWorkspaceState(workspacePath);
+        if (options?.pruneMcpAppTabs && state.workstreamStates) {
+            const { workstreamId } = options;
+            const candidates = workstreamId === undefined
+                ? Object.values(state.workstreamStates) : [state.workstreamStates[workstreamId]];
+            try {
+                const ended = await findEndedMcpAppSessions(candidates, ids => AISessionsRepository.getMany(ids));
+                if (ended.size) {
+                    // The lookup can overlap layout writes. Apply the removals to the latest state.
+                    state = getWorkspaceState(workspacePath);
+                    if (state.workstreamStates && pruneEndedMcpAppTabs(state.workstreamStates, ended, workstreamId)) {
+                        state = setWorkspaceState(workspacePath, state);
+                    }
+                }
+            } catch (error) {
+                console.warn('[WorkspaceHandlers] Could not validate saved MCP App tabs:', error);
+            }
+        }
         for (const config of Object.values(state.aiProviderOverrides?.providers ?? {})) delete config.apiKey;
         return state;
     });
@@ -543,6 +565,52 @@ export function registerWorkspaceHandlers() {
             state.workstreamStates = next;
         });
         return { success: true };
+    });
+
+    /**
+     * Append one tab to a workstream's saved state in a single step (#1728).
+     * Agent browser tabs for a project not loaded in the calling window land
+     * here; doing the read-modify-write in main keeps concurrent appends and
+     * a racing save of the entry from dropping each other. Windows that have
+     * the project loaded are told, so their next save of the entry keeps it.
+     */
+    safeHandle('workspace:append-workstream-resource', async (
+        _event,
+        payload: { workspacePath: string; workstreamId: string; resourceId: string; matchBaseUri?: string },
+    ) => {
+        if (!payload || typeof payload.workspacePath !== 'string' || payload.workspacePath.trim().length === 0) {
+            throw new Error('workspace:append-workstream-resource requires workspacePath');
+        }
+        if (typeof payload.workstreamId !== 'string' || payload.workstreamId.trim().length === 0) {
+            throw new Error('workspace:append-workstream-resource requires workstreamId');
+        }
+        if (typeof payload.resourceId !== 'string' || payload.resourceId.length === 0) {
+            throw new Error('workspace:append-workstream-resource requires resourceId');
+        }
+        let appended = false;
+        updateWorkspaceState(payload.workspacePath, (state) => {
+            const current = (state.workstreamStates ?? {}) as Record<string, Record<string, unknown> | undefined>;
+            const result = appendResourceToWorkstreamEntry(
+                current[payload.workstreamId],
+                payload.workstreamId,
+                payload.resourceId,
+                payload.matchBaseUri,
+            );
+            appended = result.appended;
+            state.workstreamStates = { ...current, [payload.workstreamId]: result.entry } as typeof state.workstreamStates;
+        });
+        if (appended) {
+            for (const win of BrowserWindow.getAllWindows()) {
+                if (win.isDestroyed()) continue;
+                win.webContents.send('workspace:workstream-resource-appended', {
+                    workspacePath: payload.workspacePath,
+                    workstreamId: payload.workstreamId,
+                    resourceId: payload.resourceId,
+                    matchBaseUri: payload.matchBaseUri,
+                });
+            }
+        }
+        return { success: true, appended };
     });
 
     safeHandle('tracker-local-key:get-prefix-config', async (_event, workspacePath: string) => {
@@ -598,6 +666,8 @@ export function registerWorkspaceHandlers() {
             }
             deepMerge(state, updates);
         });
+        // Cmd+N's accelerator follows the mode's own switch (New File or New Session).
+        if (updates && Object.prototype.hasOwnProperty.call(updates, 'activeMode')) notifyContentModeChanged();
         for (const config of Object.values(updated.aiProviderOverrides?.providers ?? {})) delete config.apiKey;
         return updated;
     });

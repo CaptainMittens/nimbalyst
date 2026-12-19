@@ -19,8 +19,12 @@ import { registerClaudeCustomModelsFromCatalog } from '@nimbalyst/runtime/ai/cla
 import { registerModelEffortLevels } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { getClaudeCodeModelLabel } from '../../utils/modelUtils';
 import { advancedSettingsAtom, aiProviderSettingsAtom } from '../../store/atoms/appSettings';
+import { settingAtom } from '../../store/atoms/settingAtomFamily';
 import { setWindowModeAtom } from '../../store/atoms/windowMode';
 import { navigateToSettingsAtom } from '../../store/atoms/settingsNavigation';
+import { agentReadinessByIdAtom, readinessIdForProvider } from '../../store/atoms/agentReadiness';
+import { modelCatalogChangeAtom } from '../../store/atoms/modelCatalogAtoms';
+import { sessionStoreAtom } from '../../store/atoms/sessions';
 import type { SettingsCategory } from '../Settings/SettingsSidebar';
 import { AlphaBadge } from '../common/AlphaBadge';
 import { HelpTooltip } from '../../help';
@@ -29,15 +33,14 @@ import { useMenuTypeahead } from '../../hooks/useMenuTypeahead';
 
 const ALPHA_PROVIDERS = new Set(['opencode', 'copilot-cli', 'grok-build', 'cursor-agent', 'antigravity-gemini-agent']);
 
-interface Model {
-  id: string;
-  name: string;
+interface Model extends Pick<AIModel, 'id' | 'name' | 'supportsCodexFast'> {
   provider: string;
 }
 
 type ProviderType = 'agent' | 'model';
 
 interface ModelSelectorProps {
+  sessionId?: string;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   currentModel: string;  // Full provider:model ID
@@ -61,7 +64,60 @@ interface ModelSelectorProps {
   onKeyboardDismiss?: () => void;
 }
 
+function CodexSpeed({ sessionId, model }: { sessionId: string; model?: Model }) {
+  const session = useAtomValue(sessionStoreAtom(sessionId));
+  const tier = session?.metadata?.codexServiceTier;
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const selected = tier === 'priority' || tier === 'default' ? tier : '';
+  // Hidden models are absent from the picker but can still run with the
+  // saved tier. Let the user clear it without offering unverified speeds.
+  if (model ? !model.supportsCodexFast : !selected) return null;
+
+  async function save(value: string) {
+    setSaving(true);
+    setFailed(false);
+    try {
+      // The session-updated broadcast updates the picker in every open window.
+      const result = await window.electronAPI.invoke('sessions:update-session-metadata', sessionId, {
+        codexServiceTier: value || null,
+      });
+      if (!result?.success) setFailed(true);
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <label className="codex-speed inline-flex items-center gap-1 text-[11px] font-medium text-[var(--nim-text-muted)]">
+      Speed
+      <select
+        aria-label="Codex speed for this session"
+        title="Applies to all new turns in this session, including queued prompts. Config follows the Codex thread setting. Fast may increase usage."
+        className="codex-speed-select rounded-xl px-1 py-[3px] cursor-pointer bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)]"
+        value={selected}
+        disabled={saving || !session}
+        onChange={event => void save(event.target.value)}
+      >
+        <option value="">Config</option>
+        {model ? (
+          <>
+            <option value="default">Standard</option>
+            <option value="priority">Fast</option>
+          </>
+        ) : (
+          <option value={selected} disabled>{selected === 'priority' ? 'Fast' : 'Standard'} (saved)</option>
+        )}
+      </select>
+      {failed && <span role="alert">Speed not saved</span>}
+    </label>
+  );
+}
+
 export function ModelSelector({
+  sessionId,
   open,
   onOpenChange,
   currentModel,
@@ -86,6 +142,10 @@ export function ModelSelector({
   const aiProviderSettings = useAtomValue(aiProviderSettingsAtom);
   const advancedSettings = useAtomValue(advancedSettingsAtom);
   const { providers } = aiProviderSettings;
+  // OpenAI-compatible endpoints are their own setting, written by the main
+  // process and broadcast to every window. A change must reload the catalog
+  // like a provider-setting change does (#1568).
+  const openAICompatibleEndpoints = useAtomValue(settingAtom('ai.openAICompatible.endpoints'));
   const setWindowMode = useSetAtom(setWindowModeAtom);
   const navigateToSettings = useSetAtom(navigateToSettingsAtom);
   const menuRef = React.useRef<HTMLDivElement>(null);
@@ -112,10 +172,20 @@ export function ModelSelector({
   const role = useRole(context, { role: 'menu' });
   const { getReferenceProps, getFloatingProps } = useInteractions([dismiss, role]);
 
-  const loadModels = React.useCallback(async () => {
-    setLoading(true);
+  const loadRequestRef = React.useRef(0);
+  /**
+   * `background` keeps the current list on screen (no loading row) so an open
+   * menu updates in place.
+   */
+  const loadModels = React.useCallback(async (
+    options: { background?: boolean } = {},
+  ) => {
+    const requestId = ++loadRequestRef.current;
+    if (!options.background) setLoading(true);
     try {
       const response = await window.electronAPI.aiGetModels();
+      // A later read (open, announced change) supersedes this one.
+      if (requestId !== loadRequestRef.current) return;
       if (response.success && response.grouped) {
         setModels(response.grouped);
         // Labels and effort/thinking support for custom Claude gateway models.
@@ -132,7 +202,7 @@ export function ModelSelector({
     } catch (error) {
       console.error('Failed to load models:', error);
     } finally {
-      setLoading(false);
+      if (requestId === loadRequestRef.current) setLoading(false);
     }
   }, []);
 
@@ -149,7 +219,25 @@ export function ModelSelector({
   useEffect(() => {
     setModels({});
     void loadModels();
-  }, [providers, loadModels]);
+  }, [providers, openAICompatibleEndpoints, loadModels]);
+
+  // #1895: the preload above can be stale by the time the user looks (a
+  // discovered catalog arrives later). Re-read once per open, keeping the
+  // current list on screen, and re-read when main announces a change.
+  const wasOpenRef = React.useRef(isOpen);
+  useEffect(() => {
+    const opened = isOpen && !wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+    if (opened) void loadModels({ background: true });
+  }, [isOpen, loadModels]);
+
+  const catalogChange = useAtomValue(modelCatalogChangeAtom);
+  const seenCatalogChangeRef = React.useRef(catalogChange);
+  useEffect(() => {
+    if (catalogChange === seenCatalogChangeRef.current) return;
+    seenCatalogChangeRef.current = catalogChange;
+    void loadModels({ background: true });
+  }, [catalogChange, loadModels]);
 
   const handleModelSelect = (modelId: string) => {
     resetTypeahead();
@@ -233,6 +321,7 @@ export function ModelSelector({
       case 'cursor-agent':
       case 'antigravity-gemini-agent':
       case 'lmstudio':
+      case 'openai-compatible':
         return provider;
       case 'openai-codex-acp':
         // Settings still live under the OpenAI Codex panel.
@@ -279,10 +368,9 @@ export function ModelSelector({
     if (providerLabels[provider]) return providerLabels[provider];
     switch (provider) {
       case 'claude': return 'Claude Chat';
-      // The default agent, and the one a Claude subscription runs on without any
-      // extra setup. What it's built on lives in the hover help, so the
-      // parenthetical here is spent steering the choice instead.
-      case 'claude-code': return 'Claude Agent (Recommended)';
+      // Agents are named neutrally; readiness (Ready / Needs sign-in) is shown
+      // beside each group header instead of steering toward one agent.
+      case 'claude-code': return 'Claude Agent';
       case 'claude-code-cli': return 'Claude Code CLI';
       case 'openai': return 'OpenAI';
       case 'openai-codex': return 'OpenAI Codex';
@@ -293,6 +381,7 @@ export function ModelSelector({
       case 'cursor-agent': return 'Cursor Agent';
       case 'antigravity-gemini-agent': return 'Gemini';
       case 'lmstudio': return 'LMStudio';
+      case 'openai-compatible': return 'OpenAI-compatible';
       default: {
         // Extension-contributed providers carry their contribution id here
         // (e.g. "antigravity-gemini-agent"). Prettify it for the group header
@@ -355,9 +444,13 @@ export function ModelSelector({
   // Capture focus as soon as the popup opens, including while models are still
   // loading. Once options exist, move focus to the active model (or the first
   // available one) so Arrow keys work immediately.
+  // A list that refreshes while open (#1895) keeps the option the user has
+  // highlighted, as long as that option is still in the list.
   React.useLayoutEffect(() => {
-    if (!isOpen) return;
-    if (menuRef.current) focusMenu(menuRef.current);
+    if (!isOpen || !menuRef.current) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.classList.contains('model-selector-option') && menuRef.current.contains(active)) return;
+    focusMenu(menuRef.current);
   }, [isOpen, loading, models, focusMenu]);
 
   // Read-only chip: show the running provider/model without a dropdown. Used by
@@ -379,7 +472,7 @@ export function ModelSelector({
   }
 
   return (
-    <div className="model-selector inline-block">
+    <div className="model-selector inline-flex items-center gap-1">
       <button
         ref={refs.setReference}
         className="model-selector-button flex items-center gap-1 px-2 py-[3px] rounded-xl text-[11px] font-medium cursor-pointer transition-all duration-200 outline-none whitespace-nowrap max-w-[200px] bg-[var(--nim-bg-secondary)] text-[var(--nim-text-muted)] border border-[var(--nim-border)] hover:bg-[var(--nim-bg-hover)] hover:border-[var(--nim-primary)]"
@@ -392,6 +485,14 @@ export function ModelSelector({
         <span className="model-selector-label overflow-hidden text-ellipsis">{getCurrentModelName()}</span>
         <MaterialSymbol icon="expand_more" size={14} className={`model-selector-arrow transition-transform duration-200 shrink-0 ${isOpen ? 'rotate-180' : ''}`} />
       </button>
+
+      {sessionId && currentModel.startsWith('openai-codex:') && (
+        <CodexSpeed
+          key={sessionId}
+          sessionId={sessionId}
+          model={models['openai-codex']?.find(model => model.id === currentModel)}
+        />
+      )}
 
       {isOpen && (
         <FloatingPortal>
@@ -431,6 +532,7 @@ export function ModelSelector({
                           {renderProviderIcon(provider, 12)}
                           <span>{getProviderLabel(provider)}</span>
                           {ALPHA_PROVIDERS.has(provider) && <AlphaBadge size="xs" />}
+                          <ProviderReadinessBadge provider={provider} />
                         </div>
                       </HelpTooltip>
                       {providerModels.map(model => {
@@ -524,5 +626,26 @@ export function ModelSelector({
         </FloatingPortal>
       )}
     </div>
+  );
+}
+
+/**
+ * Readiness beside an agent group header in the picker. Models stay
+ * selectable in every state; 'unknown' shows nothing rather than a guess.
+ */
+function ProviderReadinessBadge({ provider }: { provider: string }): React.ReactElement | null {
+  const readiness = useAtomValue(agentReadinessByIdAtom);
+  const id = readinessIdForProvider(provider);
+  const agent = id ? readiness[id] : undefined;
+  if (!agent || !agent.installed || agent.signedIn === 'unknown') return null;
+  const ready = agent.signedIn === true;
+  return (
+    <span
+      className={`model-selector-provider-readiness ml-auto inline-flex items-center gap-1 text-[10.5px] font-medium ${ready ? 'text-nim-success' : 'text-nim-warning'}`}
+      data-testid={`model-picker-readiness-${provider}`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${ready ? 'bg-[var(--nim-success)]' : 'bg-[var(--nim-warning)]'}`} aria-hidden="true" />
+      {ready ? 'Ready' : 'Needs sign-in'}
+    </span>
   );
 }

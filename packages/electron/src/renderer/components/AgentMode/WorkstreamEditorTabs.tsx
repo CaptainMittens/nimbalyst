@@ -22,11 +22,13 @@ import {
   workstreamStateAtom,
   workstreamStatesLoadedAtom,
   setWorkstreamResourcesAtom,
+  setWorkstreamLayoutModeAtom,
   setWorkstreamRightPanelModeAtom,
   trackerResourceId,
   isTrackerResourceId,
   fileResource,
   trackerResource,
+  mcpAppResource,
   type WorkstreamResource,
 } from '../../store/atoms/workstreamState';
 import { fileDeletedAtomFamily } from '../../store/atoms/fileWatch';
@@ -36,11 +38,22 @@ import {
   feedbackRequestTabUri,
   isFeedbackRequestTab,
 } from '../FeedbackRequest/feedbackRequestTab';
+import {
+  AGENT_BROWSER_CLOSE_EVENT,
+  AGENT_BROWSER_OPEN_EVENT,
+  isSameVirtualBrowserTab,
+  virtualBrowserTabBaseUri,
+  type AgentBrowserCloseEventDetail,
+  type AgentBrowserOpenEventDetail,
+} from '../../utils/agentBrowserTab';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { FilePlacementControl, FilePlacementNotice } from './FilePlacementControl';
 import { agentFilePlacementAtom } from '../../store/atoms/agentFilePlacement';
 import { revealWorkstreamEditorAtom } from '../../store/atoms/agentFileViewer';
 import { shouldSkipResourceMirror } from './workstreamTabsMirror';
+import { MCP_APP_TAB_OPEN, MCP_APP_TABS_CLOSE, parseMcpAppTabId, type McpAppTabOpenDetail } from '../../../shared/mcpAppDisplay';
+import { setActiveSessionInWorkstreamAtom } from '../../store/atoms/sessions';
+import { closeMcpAppTab, getMcpAppTab } from '../../services/mcpAppDisplays';
 import {
   revealEditorPosition,
   type EditorRevealPosition,
@@ -63,6 +76,8 @@ interface WorkstreamEditorTabsProps {
   workspacePath: string;
   basePath?: string; // Optional base path for file operations (defaults to workspacePath). Used for worktrees.
   isActive?: boolean;
+  /** View > Next/Previous Tab move these tabs only while this returns true. */
+  ownsTabNavigation?: () => boolean;
   onSwitchToAgentMode?: (planDocumentPath?: string, sessionId?: string) => void;
   onOpenSessionInChat?: (sessionId: string) => void;
   onBeforeMove?: () => void;
@@ -78,6 +93,7 @@ interface WorkstreamEditorTabsInnerProps {
   workspacePath: string;
   basePath: string; // Base path for TabContent (workspacePath or worktreePath)
   isActive: boolean;
+  ownsTabNavigation?: () => boolean;
   onSwitchToAgentMode?: (planDocumentPath?: string, sessionId?: string) => void;
   onOpenSessionInChat?: (sessionId: string) => void;
   onBeforeMove?: () => void;
@@ -85,13 +101,13 @@ interface WorkstreamEditorTabsInnerProps {
 }
 
 const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, WorkstreamEditorTabsInnerProps>(
-  function WorkstreamEditorTabsInner({ workstreamId, workspacePath, basePath, isActive, onSwitchToAgentMode, onOpenSessionInChat, onTabDoubleClick, onBeforeMove }, ref) {
+  function WorkstreamEditorTabsInner({ workstreamId, workspacePath, basePath, isActive, ownsTabNavigation, onSwitchToAgentMode, onOpenSessionInChat, onTabDoubleClick, onBeforeMove }, ref) {
     const { tabs, activeTabId } = useTabs();
     const filePlacement = useAtomValue(agentFilePlacementAtom);
     const revealEditor = useSetAtom(revealWorkstreamEditorAtom);
     const { openQuickOpen } = useNavigationDialogs();
     const tabsActions = useTabsActions();
-    useTabNavigationShortcuts(isActive);
+    useTabNavigationShortcuts(isActive, ownsTabNavigation);
     const setTabCount = useSetAtom(setSessionTabCountAtom);
     const workstreamState = useAtomValue(workstreamStateAtom(workstreamId));
     const setWorkstreamResources = useSetAtom(setWorkstreamResourcesAtom);
@@ -135,7 +151,12 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
       if (openResources.length > 0) {
         pendingSeedCountRef.current = openResources.length;
         for (const tab of openResources) {
-          tabsActions.addTab(tab.resource.resourceId);
+          const resource = tab.resource;
+          if (resource.kind === 'mcpApp') {
+            tabsActions.addTab(resource.resourceId, '', true, getMcpAppTab(resource)?.serverName ?? undefined);
+          } else {
+            tabsActions.addTab(resource.resourceId);
+          }
         }
 
         // Switch to the active resource (resource id == tab filePath key).
@@ -182,11 +203,13 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
       // path, tracker://<id>, or a feedback request's tab uri). Typing the
       // feedback request rather than letting it fall through as a file is what
       // keeps the tab uri out of the workstream's "current file".
-      const resources: WorkstreamResource[] = tabs.map((t) =>
-        t.kind === 'tracker' && t.trackerItemId
+      const resources: WorkstreamResource[] = tabs.map((t) => {
+        const call = parseMcpAppTabId(t.filePath);
+        if (call) return mcpAppResource(call);
+        return t.kind === 'tracker' && t.trackerItemId
           ? trackerResource(t.trackerItemId)
-          : (feedbackRequestResourceForTab(t.filePath) ?? fileResource(t.filePath))
-      );
+          : (feedbackRequestResourceForTab(t.filePath) ?? fileResource(t.filePath));
+      });
       const activeResourceId = activeTabId
         ? tabs.find((t) => t.id === activeTabId)?.filePath || null
         : null;
@@ -247,6 +270,75 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
       return () => window.removeEventListener(FEEDBACK_REQUEST_OPEN_EVENT, handler);
     }, [workstreamId, tabsActions, revealEditor]);
 
+    // Imperative open for an agent-opened browser tab (issue #1728). Background
+    // opens add the tab silently without switching tabs or revealing the pane;
+    // foreground opens activate the tab (deduped by virtual tab id) and reveal
+    // the editor pane for this workstream only.
+    useEffect(() => {
+      const handler = (e: Event) => {
+        const detail = (e as CustomEvent<AgentBrowserOpenEventDetail>).detail;
+        if (!detail || detail.workstreamId !== workstreamId) return;
+        if (typeof detail.filePath !== 'string' || !detail.filePath) return;
+        e.preventDefault();
+        const existing =
+          tabs.find((t) => isSameVirtualBrowserTab(t.filePath, detail.filePath)) ??
+          tabsActions.findTabByPath(detail.filePath);
+        if (existing) {
+          if (detail.foreground) {
+            tabsActions.switchTab(existing.id);
+            revealEditor(workstreamId);
+          }
+          return;
+        }
+        tabsActions.addTab(detail.filePath, '', detail.foreground);
+        if (detail.foreground) {
+          revealEditor(workstreamId);
+        }
+      };
+      window.addEventListener(AGENT_BROWSER_OPEN_EVENT, handler);
+      return () => window.removeEventListener(AGENT_BROWSER_OPEN_EVENT, handler);
+    }, [workstreamId, tabs, tabsActions, revealEditor]);
+
+    // Close the tab of a browser session that ended in main (agent
+    // close_session, idle reaper), so it does not recreate the page later.
+    useEffect(() => {
+      const handler = (e: Event) => {
+        const detail = (e as CustomEvent<AgentBrowserCloseEventDetail>).detail;
+        if (!detail?.baseUri) return;
+        for (const tab of tabs) {
+          if (tab.filePath && virtualBrowserTabBaseUri(tab.filePath) === detail.baseUri) {
+            e.preventDefault();
+            tabsActions.removeTab(tab.id);
+          }
+        }
+      };
+      window.addEventListener(AGENT_BROWSER_CLOSE_EVENT, handler);
+      return () => window.removeEventListener(AGENT_BROWSER_CLOSE_EVENT, handler);
+    }, [tabs, tabsActions]);
+
+    useEffect(() => {
+      const open = (event: Event) => {
+        const detail = (event as CustomEvent<McpAppTabOpenDetail>).detail;
+        if (detail?.workstreamId !== workstreamId) return;
+        event.preventDefault();
+        tabsActions.addTab(detail.resourceId, '', true, detail.serverName);
+      };
+      window.addEventListener(MCP_APP_TAB_OPEN, open);
+      return () => window.removeEventListener(MCP_APP_TAB_OPEN, open);
+    }, [workstreamId, tabsActions]);
+
+    useEffect(() => {
+      const close = (event: Event) => {
+        const sessionIds = (event as CustomEvent<ReadonlySet<string>>).detail;
+        for (const tab of tabs) {
+          const call = parseMcpAppTabId(tab.filePath);
+          if (call && sessionIds.has(call.sessionId)) tabsActions.removeTab(tab.id);
+        }
+      };
+      window.addEventListener(MCP_APP_TABS_CLOSE, close);
+      return () => window.removeEventListener(MCP_APP_TABS_CLOSE, close);
+    }, [tabs, tabsActions]);
+
 
     // Subscribe to file-deletion atoms for every currently-open tab path so
     // the workstream tab is closed when a file is deleted on disk. Without
@@ -259,7 +351,7 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
         const filePath = tab.filePath;
         if (!filePath) continue;
         // Tracker and feedback-request tabs are not files on disk — no deletion watch.
-        if (tab.kind === 'tracker' || isTrackerResourceId(filePath)) continue;
+        if (tab.kind === 'tracker' || tab.kind === 'mcpApp' || isTrackerResourceId(filePath)) continue;
         if (isFeedbackRequestTab(filePath)) continue;
         const deletedAtom = fileDeletedAtomFamily(filePath);
         const initial = store.get(deletedAtom);
@@ -288,6 +380,7 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
       // tabs have none.
       const activeFilePath = activeTab
         && activeTab.kind !== 'tracker'
+        && activeTab.kind !== 'mcpApp'
         && !isFeedbackRequestTab(activeTab.filePath)
         ? (activeTab.filePath || null)
         : null;
@@ -335,7 +428,7 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
           const activeTab = tabs.find((t) => t.id === activeTabId);
           // Tracker and feedback-request tabs are not files; file consumers
           // should see null.
-          if (!activeTab || activeTab.kind === 'tracker') return null;
+          if (!activeTab || activeTab.kind === 'tracker' || activeTab.kind === 'mcpApp') return null;
           if (isFeedbackRequestTab(activeTab.filePath)) return null;
           return activeTab.filePath || null;
         },
@@ -347,7 +440,7 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
         getActiveTab: () => {
           if (!activeTabId) return null;
           const tabState = tabsActions.getTabState(activeTabId);
-          if (!tabState) return null;
+          if (!tabState || tabState.kind === 'mcpApp') return null;
           return {
             filePath: tabState.filePath,
             content: tabState.content || '',
@@ -360,6 +453,13 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
     const handleTabClose = useCallback((tabId: string) => {
       tabsActions.removeTab(tabId);
     }, [tabsActions]);
+
+    const openConversation = useCallback((sessionId: string) => {
+      if (store.get(workstreamStateAtom(workstreamId)).layoutMode === 'editor') {
+        store.set(setWorkstreamLayoutModeAtom, { workstreamId, mode: 'split' });
+      }
+      store.set(setActiveSessionInWorkstreamAtom, { workstreamId, sessionId });
+    }, [workstreamId]);
 
     const handleNewTab = useCallback(() => {
       // No-op for now - files are opened via file clicks
@@ -407,8 +507,10 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
           <TabContent
             workspaceId={basePath}
             workstreamId={workstreamId}
+            projectPath={workspacePath}
             onSwitchToAgentMode={onSwitchToAgentMode}
             onOpenSessionInChat={onOpenSessionInChat}
+            onOpenMcpAppConversation={openConversation}
             onOpenTracker={(trackerItemId) => tabsActions.addTab(trackerResourceId(trackerItemId))}
           />
         </div>
@@ -427,7 +529,7 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
  * the workstreamState atom (workstreamStates workspace-state key).
  */
 export const WorkstreamEditorTabs = forwardRef<WorkstreamEditorTabsRef, WorkstreamEditorTabsProps>(
-  function WorkstreamEditorTabs({ workstreamId, workspacePath, basePath, isActive = true, onSwitchToAgentMode, onOpenSessionInChat, onTabDoubleClick, onBeforeMove }, ref) {
+  function WorkstreamEditorTabs({ workstreamId, workspacePath, basePath, isActive = true, ownsTabNavigation, onSwitchToAgentMode, onOpenSessionInChat, onTabDoubleClick, onBeforeMove }, ref) {
     const innerRef = useRef<WorkstreamEditorTabsRef>(null);
     // Use basePath if provided, otherwise fall back to workspacePath
     const effectiveBasePath = basePath || workspacePath;
@@ -443,13 +545,14 @@ export const WorkstreamEditorTabs = forwardRef<WorkstreamEditorTabsRef, Workstre
     }), []);
 
     return (
-      <TabsProvider workspacePath={effectiveBasePath} disablePersistence>
+      <TabsProvider workspacePath={effectiveBasePath} disablePersistence onTabClose={closeWorkstreamTab}>
         <WorkstreamEditorTabsInner
           ref={innerRef}
           workstreamId={workstreamId}
           workspacePath={workspacePath}
           basePath={effectiveBasePath}
           isActive={isActive}
+          ownsTabNavigation={ownsTabNavigation}
           onSwitchToAgentMode={onSwitchToAgentMode}
           onOpenSessionInChat={onOpenSessionInChat}
           onTabDoubleClick={onTabDoubleClick}
@@ -461,3 +564,8 @@ export const WorkstreamEditorTabs = forwardRef<WorkstreamEditorTabsRef, Workstre
 );
 
 WorkstreamEditorTabs.displayName = 'WorkstreamEditorTabs';
+
+function closeWorkstreamTab(tab: { filePath: string }) {
+  const call = parseMcpAppTabId(tab.filePath);
+  if (call) closeMcpAppTab(call);
+}

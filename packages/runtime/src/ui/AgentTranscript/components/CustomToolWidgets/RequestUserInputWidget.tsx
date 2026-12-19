@@ -12,7 +12,8 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAtom, useAtomValue } from 'jotai';
+import { useAtom, useAtomValue, useStore } from 'jotai';
+import { questionSubmissionAtom, retireQuestionSubmission, runQuestionSubmission, settledQuestionSubmissionAtom } from './questionSubmission';
 
 import { ReorderList } from './shared/ReorderList';
 
@@ -46,6 +47,7 @@ import {
 } from 'lexical';
 
 import type { CustomToolWidgetProps } from './index';
+import { questionStateKey, useRegisterQuestionWidget } from './questionWidgetMounts';
 import { interactiveWidgetHostAtom } from '../../../../store/atoms/interactiveWidgetHost';
 import {
   clearRequestUserInputDraft,
@@ -748,23 +750,21 @@ function FieldCard({
 
 export const RequestUserInputWidget: React.FC<CustomToolWidgetProps> = ({ message, sessionId, superseded }) => {
   const toolCall = message.toolCall;
-  const promptId = toolCall?.providerToolCallId || '';
-
-  if (!toolCall || !promptId) {
-    if (toolCall && !promptId) {
-      console.warn('[RequestUserInputWidget] missing providerToolCallId; skipping render');
-    }
-    return null;
-  }
+  // Every hook below runs on every render, with or without an id (#2126); see
+  // AskUserQuestionWidget for why the last id is kept across a gap.
+  const lastPromptIdRef = useRef('');
+  if (toolCall?.providerToolCallId) lastPromptIdRef.current = toolCall.providerToolCallId;
+  const promptId = toolCall?.providerToolCallId || lastPromptIdRef.current;
+  const stateKey = questionStateKey(sessionId, promptId);
 
   const host = useAtomValue(interactiveWidgetHostAtom(sessionId));
-  const args = parseArgs(toolCall.arguments);
+  const args = useMemo(() => parseArgs(toolCall?.arguments), [toolCall?.arguments]);
 
-  const rawResult = toolCall.result;
+  const rawResult = toolCall?.result;
   // An errored result is never read for answers (#1577); see erroredQuestionOutcome.
   const errored = useMemo(
     () => erroredQuestionOutcome(toolCall),
-    [toolCall.isError, toolCall.status, rawResult],
+    [toolCall?.isError, toolCall?.status, rawResult],
   );
   const parsedResult = useMemo(() => {
     if (!errored) return parseRequestUserInputResult(rawResult);
@@ -778,8 +778,9 @@ export const RequestUserInputWidget: React.FC<CustomToolWidgetProps> = ({ messag
   const isSkipped = parsedResult?.reason === 'superseded' || (parsedResult === null && !isBlocked && superseded === true);
   const isCompleted = parsedResult !== null || isSkipped || isBlocked;
   const isPending = !isCompleted;
+  useRegisterQuestionWidget(sessionId, promptId, isPending);
 
-  const [draft, setDraft] = useAtom(requestUserInputDraftAtom(promptId));
+  const [draft, setDraft] = useAtom(requestUserInputDraftAtom(stateKey));
 
   // Prime the draft once per prompt KEY. Tracking which key was primed (not a
   // bare "primed once" boolean) keeps this key-aware: if the atom key changes
@@ -805,9 +806,16 @@ export const RequestUserInputWidget: React.FC<CustomToolWidgetProps> = ({ messag
     [setDraft],
   );
 
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [hasResponded, setHasResponded] = useState(false);
-  const [localResult, setLocalResult] = useState<{ answers: Record<string, RequestUserInputAnswer>; cancelled?: boolean } | null>(null);
+  // Shared per tool call id, so every instance of this form agrees (#2126).
+  const jotaiStore = useStore();
+  const hasTranscriptResult = parsedResult !== null;
+  const submission = useAtomValue(hasTranscriptResult ? settledQuestionSubmissionAtom : questionSubmissionAtom(stateKey));
+  useEffect(() => {
+    if (hasTranscriptResult && stateKey) retireQuestionSubmission(stateKey);
+  }, [hasTranscriptResult, stateKey]);
+  const isSubmitting = submission.isSubmitting;
+  const localResult = submission.localResult as { answers: Record<string, RequestUserInputAnswer>; cancelled?: boolean } | null;
+  const hasResponded = localResult !== null;
 
   const allValid = useMemo(() => {
     if (!args) return false;
@@ -817,35 +825,21 @@ export const RequestUserInputWidget: React.FC<CustomToolWidgetProps> = ({ messag
   const handleSubmit = useCallback(async () => {
     if (!host || !args || hasResponded || !isPending || !allValid) return;
     const answers = draftToAnswers(args, draft);
-    setIsSubmitting(true);
-    setLocalResult({ answers });
-    setHasResponded(true);
-    try {
-      await host.requestUserInputSubmit(promptId, answers);
-      clearRequestUserInputDraft(promptId);
-    } catch (error) {
-      console.error('[RequestUserInputWidget] Failed to submit:', error);
-      setLocalResult(null);
-      setHasResponded(false);
-    } finally {
-      setIsSubmitting(false);
-    }
-  }, [host, args, draft, promptId, hasResponded, isPending, allValid]);
+    // Recorded as submitted only after main accepted it (#2126).
+    await runQuestionSubmission(jotaiStore, stateKey, { answers }, () => host.requestUserInputSubmit(promptId, answers), () => clearRequestUserInputDraft(stateKey));
+  }, [host, args, draft, promptId, stateKey, hasResponded, isPending, allValid, jotaiStore]);
 
   const handleCancel = useCallback(async () => {
     if (!host || hasResponded || !isPending) return;
-    setIsSubmitting(true);
-    setLocalResult({ answers: {}, cancelled: true });
-    setHasResponded(true);
-    try {
-      await host.requestUserInputCancel(promptId);
-      clearRequestUserInputDraft(promptId);
-    } catch (error) {
-      console.error('[RequestUserInputWidget] Failed to cancel:', error);
-    } finally {
-      setIsSubmitting(false);
+    await runQuestionSubmission(jotaiStore, stateKey, { answers: {}, cancelled: true }, () => host.requestUserInputCancel(promptId), () => clearRequestUserInputDraft(stateKey));
+  }, [host, promptId, stateKey, hasResponded, isPending, jotaiStore]);
+
+  if (!toolCall || !promptId) {
+    if (toolCall) {
+      console.warn('[RequestUserInputWidget] missing providerToolCallId; skipping render');
     }
-  }, [host, promptId, hasResponded, isPending]);
+    return null;
+  }
 
   if (!args) return null;
 
@@ -1006,6 +1000,9 @@ export const RequestUserInputWidget: React.FC<CustomToolWidgetProps> = ({ messag
           );
         })}
 
+        {submission.error && (
+          <div data-testid="request-user-input-error" className="request-user-input-error text-xs text-[var(--nim-error)] select-text">{submission.error}</div>
+        )}
         <div className="flex items-center justify-between gap-2 pt-2 border-t border-nim">
           <div
             className={`flex items-center gap-1.5 text-[0.6875rem] ${

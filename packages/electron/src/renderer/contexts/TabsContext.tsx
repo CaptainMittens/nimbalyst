@@ -13,6 +13,7 @@
  * scoped to that instance.
  */
 
+import { subscribeTabStepRequests } from '../store/listeners/tabNavigationListeners';
 import React, { createContext, useContext, useRef, useCallback, useSyncExternalStore, useMemo } from 'react';
 import { getFileName } from '../utils/pathUtils';
 import { isCollabUri } from '@nimbalyst/collab-protocol';
@@ -22,8 +23,10 @@ import {
   FEEDBACK_REQUEST_TAB_TITLE,
   isFeedbackRequestTab,
 } from '../components/FeedbackRequest/feedbackRequestTab';
+import { DocumentModelRegistry } from '../services/document-model/DocumentModelRegistry';
 import { store as jotaiStore, editorDirtyAtom, makeEditorKey } from '@nimbalyst/runtime/store';
 import { pushTabHistory, stepTabHistory, type PageScroll, type TabHistory, type TabHistoryEntry } from './tabHistory';
+import { parseMcpAppTabId } from '../../shared/mcpAppDisplay';
 
 export interface TabData {
   id: string;
@@ -51,7 +54,7 @@ export interface TabData {
    * `'personal-page'` = a local personal page in Pages mode
    * (`personal://<documentId>`), body stored in the local database.
    */
-  kind?: 'file' | 'tracker' | 'type' | 'personal-page';
+  kind?: 'file' | 'tracker' | 'type' | 'personal-page' | 'mcpApp';
   /** For tracker tabs: the tracker item id (also encoded in filePath). */
   trackerItemId?: string;
   /** For type tabs: the tracker type id (also encoded in filePath). */
@@ -91,12 +94,30 @@ export function isPersonalPageTabPath(filePath: string): boolean {
   return filePath.startsWith(PERSONAL_PAGE_TAB_PREFIX);
 }
 
+const AGENT_BROWSER_TAB_PREFIX = 'virtual://com.nimbalyst.browser/';
+
+/**
+ * Browser session id behind an agent-opened browser tab
+ * (`virtual://com.nimbalyst.browser/<tabId>?...&agent=1`), or null for any
+ * other tab. The browser editor keeps an agent tab's session alive when it
+ * unmounts, so closing the tab is what ends it.
+ */
+export function agentBrowserSessionIdForTabPath(filePath: string): string | null {
+  if (!filePath.startsWith(AGENT_BROWSER_TAB_PREFIX)) return null;
+  const q = filePath.indexOf('?');
+  if (q < 0) return null;
+  const tabId = filePath.slice(AGENT_BROWSER_TAB_PREFIX.length, q);
+  if (!tabId || new URLSearchParams(filePath.slice(q + 1)).get('agent') !== '1') return null;
+  return `browser-virtual:${tabId}`;
+}
+
 /** True when a tab represents a non-filesystem resource (virtual/collab/tracker/type/personal). */
 export function isNonFilesystemTab(filePath: string): boolean {
   return (
     filePath.startsWith('virtual://') ||
     isCollabUri(filePath) ||
     isTrackerTabPath(filePath) ||
+    !!parseMcpAppTabId(filePath) ||
     isTypeTabPath(filePath) ||
     isPersonalPageTabPath(filePath)
   );
@@ -109,6 +130,7 @@ function resolveTabDisplayName(filePath: string, displayName?: string): string {
   // A feedback request tab's last path segment is an opaque request id, so
   // getFileName would title the tab with a uuid on restore.
   if (isFeedbackRequestTab(filePath)) return requestedName || FEEDBACK_REQUEST_TAB_TITLE;
+  if (parseMcpAppTabId(filePath)) return requestedName || 'MCP App';
   if (!isCollabUri(filePath)) return requestedName || getFileName(filePath);
 
   const transportName = getFileName(filePath);
@@ -138,7 +160,7 @@ function tabFieldsForPath(filePath: string, displayName?: string): Pick<
     filePath,
     fileName,
     isVirtual: filePath.startsWith('virtual://'),
-    kind: isTracker ? 'tracker' : isType ? 'type' : isPersonalPage ? 'personal-page' : 'file',
+    kind: parseMcpAppTabId(filePath) ? 'mcpApp' : isTracker ? 'tracker' : isType ? 'type' : isPersonalPage ? 'personal-page' : 'file',
     trackerItemId: isTracker ? filePath.slice(TRACKER_TAB_PREFIX.length) : undefined,
     trackerTypeId: isType ? filePath.slice(TYPE_TAB_PREFIX.length) : undefined,
     personalDocumentId: isPersonalPage ? filePath.slice(PERSONAL_PAGE_TAB_PREFIX.length) : undefined,
@@ -366,10 +388,16 @@ export function TabsProvider({
     if (!tab) return;
 
     // Add to closed tabs history
-    store.closedTabs = [tab, ...store.closedTabs].slice(0, MAX_CLOSED_TAB_HISTORY);
+    if (tab.kind !== 'mcpApp') store.closedTabs = [tab, ...store.closedTabs].slice(0, MAX_CLOSED_TAB_HISTORY);
 
     // Call onTabClose callback
     onTabCloseRef.current?.(tab);
+
+    // Closing an agent browser tab ends its page (#2026).
+    const agentBrowserSessionId = agentBrowserSessionIdForTabPath(tab.filePath);
+    if (agentBrowserSessionId && window.electronAPI) {
+      window.electronAPI.invoke('browser-session:destroy', { sessionId: agentBrowserSessionId }).catch(() => {});
+    }
 
     // Get the index BEFORE removing from tabOrder
     const currentIndex = store.tabOrder.indexOf(tabId);
@@ -383,7 +411,10 @@ export function TabsProvider({
       window.electronAPI.invoke('stop-watching-file', tab.filePath).catch(() => {});
       // Closing drops any unsaved buffer, so clear the dirty flag in main; this
       // lets personal docs sync flush a deferred remote write (NIM-853, Layer 4).
-      window.electronAPI.send?.('editor:dirty-changed', { filePath: tab.filePath, isDirty: false });
+      const model = DocumentModelRegistry.get(tab.filePath);
+      if (!model || model.getAttachCount() < 2 || !model.isDirty()) {
+        window.electronAPI.send?.('editor:dirty-changed', { filePath: tab.filePath, isDirty: false });
+      }
     }
 
     // Update active tab if needed
@@ -506,8 +537,12 @@ export function TabsProvider({
   const navigateTab = useCallback((tabId: string, filePath: string, displayName?: string): void => {
     const tab = slotRef.current.store.tabs.get(tabId);
     if (!tab || tab.filePath === filePath) return;
+    if (tab.kind === 'mcpApp' || parseMcpAppTabId(filePath)) {
+      addTab(filePath, '', true, displayName);
+      return;
+    }
     showInTab(tab, filePath, displayName, pushTabHistory(tab.history, leavingEntry(tab)));
-  }, [leavingEntry, showInTab]);
+  }, [addTab, leavingEntry, showInTab]);
 
   // The tab steps in place even when another tab shows the same page.
   const stepTab = useCallback((tabId: string, direction: -1 | 1, isAvailable?: (entry: TabHistoryEntry) => boolean): boolean => {
@@ -978,8 +1013,12 @@ export function useTabsActions() {
  * Own the application-menu tab navigation events for one active tab context.
  * Modes stay mounted while hidden, so inactive contexts must not register.
  */
-export function useTabNavigationShortcuts(isActive: boolean): void {
+export function useTabNavigationShortcuts(isActive: boolean, ownsNavigation?: () => boolean): void {
   const context = useContext(TabsContext);
+  // Read at event time: a strip that shares a mode with another strip (Agent
+  // mode's editor and session tabs, #1671) only moves while it has focus.
+  const ownsNavigationRef = React.useRef(ownsNavigation);
+  ownsNavigationRef.current = ownsNavigation;
   if (!context) {
     throw new Error('useTabNavigationShortcuts must be used within a TabsProvider');
   }
@@ -990,6 +1029,7 @@ export function useTabNavigationShortcuts(isActive: boolean): void {
     if (!isActive) return;
 
     const navigate = (offset: -1 | 1) => {
+      if (ownsNavigationRef.current && !ownsNavigationRef.current()) return;
       const snapshot = getSnapshot();
       if (!snapshot.activeTabId || snapshot.tabOrder.length < 2) return;
 
@@ -1000,13 +1040,8 @@ export function useTabNavigationShortcuts(isActive: boolean): void {
       }
     };
 
-    const cleanupNext = window.electronAPI?.onNextTab?.(() => navigate(1));
-    const cleanupPrevious = window.electronAPI?.onPreviousTab?.(() => navigate(-1));
-
-    return () => {
-      cleanupNext?.();
-      cleanupPrevious?.();
-    };
+    // The menu events arrive through one central listener (IPC_LISTENERS.md).
+    return subscribeTabStepRequests(navigate);
   }, [getSnapshot, isActive, switchTab]);
 }
 

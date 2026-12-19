@@ -30,6 +30,8 @@
 
 import { WebContentsView, BrowserWindow, session as electronSession } from 'electron';
 import { EventEmitter } from 'events';
+import { createHash } from 'crypto';
+import { resolve as resolvePath } from 'path';
 import { logger } from '../utils/logger';
 import { ensureNimPreviewProtocolForSession } from '../protocols/nimPreviewProtocol';
 import { PAGE_INFO_SCRIPT } from './browserPageInfoScript';
@@ -41,12 +43,24 @@ export interface BrowserSessionInitOptions {
   /** Initial URL to load. May be a `nim-preview://`, `http(s)://`, or `about:blank` URL. */
   url: string;
   /**
-   * Session partition. Plain names are in-memory and isolated to this app
-   * run; use a `persist:` prefix only when the caller explicitly wants
-   * Chromium storage to survive restarts.
-   * Falls back to the in-memory `'preview'` partition if omitted.
+   * Session partition. When omitted, the session uses its project's on-disk
+   * cookie jar (see `workspacePath`), or the in-memory `'preview'` partition
+   * when no project is known. Explicit plain names stay in-memory
+   * (`browser-<name>`); explicit `persist:` prefixes are preserved as-is.
    */
   partition?: string;
+  /**
+   * Project the session belongs to. Selects the project's persistent cookie
+   * jar when `partition` is omitted, so logins survive restarts without being
+   * shared across projects.
+   */
+  workspacePath?: string;
+  /**
+   * Exact Chromium partition, used as-is. For recreating a session in the
+   * jar of one that already exists (see `getPartitionName`). Wins over
+   * `partition` and `workspacePath`.
+   */
+  partitionName?: string;
   /**
    * Agent-owned headless session. When true the view is never attached to a
    * visible window; hosting it in a hidden off-screen window keeps layout,
@@ -55,9 +69,22 @@ export interface BrowserSessionInitOptions {
    */
   headless?: boolean;
   /**
-   * Logical viewport for a headless session, in CSS pixels. Defaults to a
-   * desktop preset. Ignored for attached (editor-backed) sessions, whose size
-   * is driven by the editor placeholder's bounds.
+   * Agent-opened browser tab (`browser.open_session`). Starts parked in the
+   * off-screen host window so navigation, screenshots, and CDP input work
+   * before the user clicks the tab, re-parks when detached (e.g. tab or
+   * session switch), and is reaped after idle inactivity while not visibly
+   * attached.
+   */
+  agentOwned?: boolean;
+  /**
+   * Workspace window an agent-owned tab belongs to. The session is destroyed
+   * when that window closes, even while it is parked off-screen.
+   */
+  ownerWindow?: BrowserWindow;
+  /**
+   * Logical viewport for a headless or initially parked agent session, in CSS
+   * pixels. Defaults to a desktop preset. Once attached to an editor tab, the
+   * size is driven by the editor placeholder's bounds.
    */
   viewport?: { width: number; height: number };
 }
@@ -73,6 +100,13 @@ const DEFAULT_HEADLESS_VIEWPORT = { width: 1280, height: 800 };
  * rest of the app run. Reaping idle sessions prevents unbounded memory growth.
  */
 const HEADLESS_IDLE_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * How long a hidden agent-opened browser tab may sit unused before we reap it.
+ * Longer than headless sessions so forms/captchas survive switching away to
+ * another session; never reaped while attached to a visible window.
+ */
+export const AGENT_TAB_IDLE_TTL_MS = 60 * 60 * 1000;
 
 /** How often the reaper checks for idle headless sessions. */
 const HEADLESS_REAP_INTERVAL_MS = 60 * 1000;
@@ -112,6 +146,12 @@ interface SessionEntry {
   state: BrowserNavigationState;
   /** Agent-owned session parked in the shared off-screen host window. */
   headless: boolean;
+  /** Agent-opened browser tab that parks off-screen when detached. */
+  agentOwned: boolean;
+  /** Window whose close destroys this agent-owned session, if any. */
+  ownerWindowId: number | null;
+  /** Normalized project the session was created for, or null for none. */
+  ownerProject: string | null;
   /**
    * Set while an editor-backed view is moved into the shared off-screen host
    * window because its placeholder lies entirely outside `hostWindow` (e.g. an
@@ -127,21 +167,31 @@ interface SessionEntry {
 export interface ReapCandidate {
   sessionId: string;
   headless: boolean;
+  agentOwned?: boolean;
+  attachedToVisibleWindow?: boolean;
   lastUsedAt: number;
 }
 
 /**
  * Pure-function reaper policy. Returns the ids of headless sessions that have
- * been idle for at least `ttlMs`. Editor-backed sessions are never reaped --
- * the user owns those, and their host window is a real app window.
+ * been idle for at least `ttlMs`, plus hidden agent-opened tabs idle for at
+ * least `agentTabTtlMs`. Agent tabs currently attached to a visible window and
+ * user-owned editor tabs are never reaped.
  */
 export function selectIdleHeadlessSessions(
   candidates: ReapCandidate[],
   now: number,
   ttlMs: number,
+  agentTabTtlMs: number = AGENT_TAB_IDLE_TTL_MS,
 ): string[] {
   return candidates
-    .filter((c) => c.headless && now - c.lastUsedAt >= ttlMs)
+    .filter((c) => {
+      if (c.headless) return now - c.lastUsedAt >= ttlMs;
+      if (c.agentOwned && !c.attachedToVisibleWindow) {
+        return now - c.lastUsedAt >= agentTabTtlMs;
+      }
+      return false;
+    })
     .map((c) => c.sessionId);
 }
 
@@ -228,9 +278,59 @@ export function isAllowedBrowserUrl(url: string): boolean {
   );
 }
 
-export function resolveBrowserPartitionName(partition?: string): string {
-  const normalized = partition?.trim() || 'preview';
-  return normalized.startsWith('persist:') ? normalized : `browser-${normalized}`;
+/**
+ * The project whose cookie jar a session uses. A worktree path maps to its
+ * parent project so a worktree session shares the project's logins. A failed
+ * lookup keeps the given path: the jar is then the worktree's own, never
+ * another project's.
+ */
+export async function resolveBrowserJarProject(
+  workspacePath: string | undefined,
+  lookupWorktreeProject: (path: string) => Promise<string | null | undefined>,
+): Promise<string | undefined> {
+  const path = workspacePath?.trim();
+  if (!path) return undefined;
+  try {
+    return (await lookupWorktreeProject(path)) || path;
+  } catch (err) {
+    logger.main.warn(
+      `[BrowserSessionService] worktree lookup failed for ${path}: ${(err as Error)?.message}`,
+    );
+    return path;
+  }
+}
+
+/** Canonical form of a project path for ownership comparisons, or null for none. */
+export function normalizeBrowserProject(project: string | null | undefined): string | null {
+  const trimmed = project?.trim();
+  return trimmed ? resolvePath(trimmed) : null;
+}
+
+/** Parent project of a worktree path, or null when the path is not a worktree. */
+export async function lookupWorktreeProjectPath(path: string): Promise<string | null> {
+  const { getDatabase } = await import('../database/initialize');
+  const { createWorktreeStore } = await import('./WorktreeStore');
+  const worktree = await createWorktreeStore(getDatabase()).getByPath(path);
+  return worktree?.projectPath ?? null;
+}
+
+/**
+ * Chromium partition for a session. An explicit `partition` wins. Otherwise a
+ * session in a project gets that project's persistent jar, keyed by a hash of
+ * the resolved project path, and a session with no project gets the in-memory
+ * `browser-preview` partition it always had.
+ */
+export function resolveBrowserPartitionName(partition?: string, workspacePath?: string): string {
+  const normalized = partition?.trim();
+  if (normalized) {
+    return normalized.startsWith('persist:') ? normalized : `browser-${normalized}`;
+  }
+  const project = workspacePath?.trim();
+  if (project) {
+    const key = createHash('sha256').update(resolvePath(project)).digest('hex').slice(0, 16);
+    return `persist:browser-project-${key}`;
+  }
+  return 'browser-preview';
 }
 
 /**
@@ -360,6 +460,26 @@ export class BrowserSessionService extends EventEmitter {
     return this.sessions.has(sessionId);
   }
 
+  /** The Chromium partition (cookie jar) a live session uses, or null. */
+  public getPartitionName(sessionId: string): string | null {
+    return this.sessions.get(sessionId)?.partitionName ?? null;
+  }
+
+  /** The project a live session was created for, or null (none, or no such session). */
+  public getOwnerProject(sessionId: string): string | null {
+    return this.sessions.get(sessionId)?.ownerProject ?? null;
+  }
+
+  /** Ids of the live sessions created for `project`; with no project, those created without one. */
+  public listSessionsOwnedBy(project: string | undefined): string[] {
+    const key = normalizeBrowserProject(project);
+    return [...this.sessions.values()].filter((e) => e.ownerProject === key).map((e) => e.sessionId);
+  }
+
+  public isHeadlessSession(sessionId: string): boolean {
+    return this.sessions.get(sessionId)?.headless === true;
+  }
+
   public listSessions(): string[] {
     return [...this.sessions.keys()];
   }
@@ -372,23 +492,32 @@ export class BrowserSessionService extends EventEmitter {
   public createSession(opts: BrowserSessionInitOptions): BrowserNavigationState {
     const existing = this.sessions.get(opts.sessionId);
     if (existing) {
-      const requestedPartition = resolveBrowserPartitionName(opts.partition);
-      if (
-        existing.state.url !== opts.url ||
-        existing.partitionName !== requestedPartition
-      ) {
+      // Only an explicit partition can conflict. A remounting tab that names
+      // its project gets the live session, whose jar was chosen at creation.
+      const requestedPartition = opts.partitionName
+        ? opts.partitionName
+        : opts.partition?.trim()
+          ? resolveBrowserPartitionName(opts.partition)
+          : existing.partitionName;
+      if (existing.partitionName !== requestedPartition) {
         throw new Error(
           `Browser session ${opts.sessionId} already exists with different configuration`,
         );
       }
-      logger.main.warn(`[BrowserSessionService] Session already exists: ${opts.sessionId}`);
+      // Return the live session even when only the URL differs: an agent may
+      // have already navigated a tab before its editor component mounts (or
+      // remounts after switching sessions) and calls createSession with the
+      // tab's initial URL.
+      existing.lastUsedAt = Date.now();
+      logger.main.warn(`[BrowserSessionService] Reusing existing session: ${opts.sessionId}`);
       return { ...existing.state };
     }
     if (!isAllowedBrowserUrl(opts.url)) {
       throw new Error(`Disallowed browser URL: ${opts.url}`);
     }
 
-    const partitionName = resolveBrowserPartitionName(opts.partition);
+    const partitionName =
+      opts.partitionName || resolveBrowserPartitionName(opts.partition, opts.workspacePath);
     const ses = electronSession.fromPartition(partitionName);
     // Belt-and-suspenders with the global session-created hook: browsed web
     // content must remain microphone-denied even after Voice Mode is granted.
@@ -401,6 +530,7 @@ export class BrowserSessionService extends EventEmitter {
     // (issue #612).
     ensureNimPreviewProtocolForSession(ses);
     const headless = opts.headless === true;
+    const agentOwned = !headless && opts.agentOwned === true;
 
     const view = new WebContentsView({
       webPreferences: {
@@ -422,6 +552,9 @@ export class BrowserSessionService extends EventEmitter {
       bounds: null,
       requestedBounds: null,
       headless,
+      agentOwned,
+      ownerWindowId: null,
+      ownerProject: normalizeBrowserProject(opts.workspacePath),
       parkedIn: null,
       lastUsedAt: Date.now(),
       state: {
@@ -445,6 +578,19 @@ export class BrowserSessionService extends EventEmitter {
       const host = this.getOrCreateHeadlessHostWindow(vp);
       this.attachToWindow(opts.sessionId, host, { x: 0, y: 0, width: vp.width, height: vp.height });
       this.startHeadlessReaper();
+    } else if (agentOwned) {
+      // Park an agent-opened tab off-screen until its editor tab mounts and
+      // attaches to the real workspace window, so navigation, screenshots, and
+      // CDP input work immediately in the background.
+      const vp = opts.viewport ?? DEFAULT_HEADLESS_VIEWPORT;
+      this.parkDetachedAgentSession(entry, vp);
+      this.startHeadlessReaper();
+      if (opts.ownerWindow && !opts.ownerWindow.isDestroyed()) {
+        // A parked tab has no host window of its own, so tie its life to the
+        // workspace window that opened it.
+        entry.ownerWindowId = opts.ownerWindow.id;
+        this.installWindowCloseListener(opts.ownerWindow, opts.sessionId);
+      }
     }
 
     // Kick off the initial load. We intentionally do not await -- the renderer
@@ -502,9 +648,15 @@ export class BrowserSessionService extends EventEmitter {
       );
     }
 
+    if (entry.ownerWindowId !== null) {
+      this.removeWindowCloseListener(entry.ownerWindowId, sessionId);
+    }
     this.sessions.delete(sessionId);
     this.maybeTeardownHeadlessHost();
     logger.main.info(`[BrowserSessionService] Destroyed session ${sessionId}`);
+    // Lets the renderer close the session's tab and the MCP bridge drop its
+    // aliases, whichever path ended it (close_session, reaper, window close).
+    this.emit('session-destroyed', { sessionId });
   }
 
   // ============ ATTACH / DETACH ============
@@ -532,7 +684,9 @@ export class BrowserSessionService extends EventEmitter {
           // ignore -- detach is best-effort
         }
       }
-      this.removeWindowCloseListener(entry.hostWindow.id, sessionId);
+      if (entry.hostWindow.id !== entry.ownerWindowId) {
+        this.removeWindowCloseListener(entry.hostWindow.id, sessionId);
+      }
     }
 
     // A parked view stays off screen until setBounds sees an on-screen rect.
@@ -540,6 +694,7 @@ export class BrowserSessionService extends EventEmitter {
       hostWindow.contentView.addChildView(entry.view);
     }
     entry.hostWindow = hostWindow;
+    entry.lastUsedAt = Date.now();
     this.installWindowCloseListener(hostWindow, sessionId);
 
     this.setBounds(sessionId, bounds);
@@ -549,6 +704,7 @@ export class BrowserSessionService extends EventEmitter {
     const entry = this.sessions.get(sessionId);
     if (!entry || !entry.hostWindow) return;
     const wasParked = entry.parkedIn !== null;
+    const lastSize = entry.requestedBounds ?? entry.bounds ?? DEFAULT_HEADLESS_VIEWPORT;
     this.releaseParking(entry);
     if (!entry.hostWindow.isDestroyed()) {
       if (!wasParked) {
@@ -560,11 +716,23 @@ export class BrowserSessionService extends EventEmitter {
           );
         }
       }
-      this.removeWindowCloseListener(entry.hostWindow.id, sessionId);
+      if (entry.hostWindow.id !== entry.ownerWindowId) {
+        this.removeWindowCloseListener(entry.hostWindow.id, sessionId);
+      }
     }
     entry.hostWindow = null;
     entry.bounds = null;
     entry.requestedBounds = null;
+    if (entry.agentOwned && !entry.headless) {
+      // Keep an agent-opened tab painting off-screen while hidden or unmounted
+      // across tab/session switches so screenshots and CDP input keep working.
+      this.parkDetachedAgentSession(entry, {
+        width: Math.max(1, Math.floor(lastSize.width)),
+        height: Math.max(1, Math.floor(lastSize.height)),
+      });
+      this.startHeadlessReaper();
+      return;
+    }
     if (wasParked) this.maybeTeardownHeadlessHost();
   }
 
@@ -621,6 +789,26 @@ export class BrowserSessionService extends EventEmitter {
       entry.parkedIn = host;
     }
     entry.bounds = { x: 0, y: 0, ...size };
+    entry.view.setBounds(entry.bounds);
+  }
+
+  /** Parks a detached agent-owned tab view in the shared off-screen host window. */
+  private parkDetachedAgentSession(
+    entry: SessionEntry,
+    viewport: { width: number; height: number },
+  ): void {
+    const size = {
+      width: Math.max(1, Math.floor(viewport.width)),
+      height: Math.max(1, Math.floor(viewport.height)),
+    };
+    const host = this.getOrCreateHeadlessHostWindow(size);
+    if (entry.parkedIn !== host) {
+      if (entry.parkedIn) this.releaseParking(entry);
+      host.contentView.addChildView(entry.view);
+      entry.parkedIn = host;
+    }
+    entry.bounds = { x: 0, y: 0, ...size };
+    entry.requestedBounds = { x: 0, y: 0, ...size };
     entry.view.setBounds(entry.bounds);
   }
 
@@ -983,24 +1171,27 @@ export class BrowserSessionService extends EventEmitter {
     this.headlessReapTimer = null;
   }
 
-  /** Destroy headless sessions that have gone untouched for the idle TTL. */
+  /** Destroy headless sessions and hidden agent tabs that have gone untouched past their idle TTL. */
   private reapIdleHeadlessSessions(): void {
     const expired = selectIdleHeadlessSessions(
       [...this.sessions.values()].map((e) => ({
         sessionId: e.sessionId,
         headless: e.headless,
+        agentOwned: e.agentOwned,
+        attachedToVisibleWindow: e.hostWindow !== null && e.parkedIn === null,
         lastUsedAt: e.lastUsedAt,
       })),
       Date.now(),
       HEADLESS_IDLE_TTL_MS,
+      AGENT_TAB_IDLE_TTL_MS,
     );
     for (const sessionId of expired) {
       logger.main.info(
-        `[BrowserSessionService] Reaping idle headless session ${sessionId} (unused for >${HEADLESS_IDLE_TTL_MS}ms)`,
+        `[BrowserSessionService] Reaping idle agent browser session ${sessionId}`,
       );
       this.destroySession(sessionId);
     }
-    if (![...this.sessions.values()].some((e) => e.headless)) {
+    if (![...this.sessions.values()].some((e) => e.headless || e.agentOwned)) {
       this.stopHeadlessReaper();
     }
   }

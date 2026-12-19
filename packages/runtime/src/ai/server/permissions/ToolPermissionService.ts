@@ -22,6 +22,8 @@ import {
   PendingPermission,
 } from '../providers/ProviderPermissionMixin';
 import { AgentMessagesRepository } from '../../../storage/repositories/AgentMessagesRepository';
+// Callers persist an "expired" result for these two rejections (#1987); keep the messages shared.
+import { PERMISSION_ABORTED_MESSAGE, PERMISSION_TIMED_OUT_MESSAGE } from './permissionExpiry';
 import { constrainPermissionResponse, pendingPromptReason, permissionPromptHints, type PermissionPromptHints, type UserDecisionRequirement } from './permissionPromptPolicy';
 
 /**
@@ -294,7 +296,7 @@ export class ToolPermissionService {
    * @param requestId - Request ID to reject
    * @param error - Error to reject with
    */
-  rejectPermission(requestId: string, error: Error): void {
+  rejectPermission(requestId: string, error: Error): boolean {
     const pending = this.pendingPermissions.get(requestId);
     if (pending) {
       pending.reject(error);
@@ -303,7 +305,9 @@ export class ToolPermissionService {
         requestId,
         error: error.message,
       });
+      return true;
     }
+    return false;
   }
 
   /**
@@ -314,7 +318,7 @@ export class ToolPermissionService {
   rejectAllPending(): void {
     const count = this.pendingPermissions.size;
     for (const [requestId, pending] of this.pendingPermissions) {
-      pending.reject(new Error('Request aborted'));
+      pending.reject(new Error(PERMISSION_ABORTED_MESSAGE));
     }
     this.pendingPermissions.clear();
     if (count > 0) {
@@ -428,6 +432,9 @@ export class ToolPermissionService {
     signal: AbortSignal;
     /** Name of the teammate requesting permission (undefined for lead agent) */
     teammateName?: string;
+    /** The SDK is handling an app action without a model turn. */
+    controlOnly?: boolean;
+    beginApprovalWait?: () => (() => void) | undefined;
     /**
      * The caller already decided the user must answer. 'escalated' skips the bypass-all
      * shortcut (#1740); 'hook-ask' also skips the allow-edits shortcut and every remembered
@@ -450,6 +457,7 @@ export class ToolPermissionService {
       warnings = [],
       signal,
       teammateName,
+      controlOnly,
       requiresUserDecision,
     } = options;
 
@@ -510,6 +518,7 @@ export class ToolPermissionService {
     }
 
     const rawCommand = toolName === 'Bash' ? toolInput?.command || '' : toolDescription;
+    if (signal?.aborted) throw new Error(PERMISSION_ABORTED_MESSAGE);
 
     this.securityLogger('[ToolPermissionService] Requesting tool permission', {
       requestId,
@@ -567,11 +576,13 @@ export class ToolPermissionService {
       if (signal) {
         signal.addEventListener('abort', () => {
           this.pendingPermissions.delete(requestId);
-          reject(new Error('Request aborted'));
+          reject(new Error(PERMISSION_ABORTED_MESSAGE));
         }, { once: true });
       }
     });
 
+    // Pause a checked app action only now that a human decision is needed.
+    const endApprovalWait = options.beginApprovalWait?.();
     // Emit pending event for UI
     this.emit('toolPermission:pending', {
       requestId,
@@ -579,6 +590,7 @@ export class ToolPermissionService {
       workspacePath,
       request,
       teammateName,
+      ...(controlOnly && { controlOnly }),
       timestamp: Date.now(),
     });
 
@@ -591,7 +603,7 @@ export class ToolPermissionService {
       // Wait for user response
       // A person's "always" on a harness ask is stored as "once".
       const response = constrainPermissionResponse(
-        await responsePromise,
+        await responsePromise.finally(endApprovalWait),
         harnessAsked ? { ...options, suppressAlwaysAllowRule: true } : options,
       );
 
@@ -646,6 +658,7 @@ export class ToolPermissionService {
         requestId,
         sessionId,
         response,
+        ...(controlOnly && { controlOnly }),
         timestamp: Date.now(),
       });
 
@@ -656,6 +669,7 @@ export class ToolPermissionService {
         requestId,
         sessionId,
         response: { decision: 'deny', scope: 'once' },
+        ...(controlOnly && { controlOnly }),
         timestamp: Date.now(),
       });
       this.securityLogger('[ToolPermissionService] Permission request failed', {
@@ -828,7 +842,7 @@ export class ToolPermissionService {
     // Polling timed out - reject the pending promise
     const pending = this.pendingPermissions.get(requestId);
     if (pending) {
-      pending.reject(new Error('Permission request timed out'));
+      pending.reject(new Error(PERMISSION_TIMED_OUT_MESSAGE));
       this.pendingPermissions.delete(requestId);
     }
   }

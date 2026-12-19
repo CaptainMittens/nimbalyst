@@ -26,6 +26,7 @@ import {
   getEditorTransformers,
 } from '../editor';
 import { applyExternalMarkdown } from '../editor/applyExternalMarkdown';
+import { $restoreLoadedLineEndings } from '../editor/markdown/FrontmatterUtils';
 import type { EditorHost } from '../extensions/editorHost';
 import { $getRoot, $setSelection } from 'lexical';
 import { createLexicalDictationTarget } from './lexicalDictationTarget';
@@ -42,6 +43,7 @@ export interface MarkdownEditorConfig {
 
   /** Show the toolbar */
   showToolbar?: boolean;
+  forceFloatingToolbar?: boolean;
 
   /** Document header element to render at top of scroll area */
   documentHeader?: React.ReactNode;
@@ -265,7 +267,13 @@ export function MarkdownEditor({
       }
 
       try {
-        const content = getContentFnRef.current();
+        const exported = getContentFnRef.current();
+        // A file loaded with CRLF throughout is saved with CRLF throughout
+        // (#1971); the in-memory export stays LF for diffs and agent reads.
+        const editor = editorRef.current;
+        const content = editor
+          ? editor.getEditorState().read(() => $restoreLoadedLineEndings(exported))
+          : exported;
         lastWrittenContentRef.current = content;
         await host.saveContent(content);
       } catch (error) {
@@ -366,6 +374,7 @@ export function MarkdownEditor({
       theme: (config.theme ?? host.theme) as ConfigTheme,
       editable: config.editable,
       showToolbar: config.showToolbar,
+      forceFloatingToolbar: config.forceFloatingToolbar,
       showTreeView: config.showTreeView,
       documentHeader: config.documentHeader,
       showCitationSourcesLine: config.showCitationSourcesLine,
@@ -427,6 +436,7 @@ export function MarkdownEditor({
       config.theme,
       config.editable,
       config.showToolbar,
+      config.forceFloatingToolbar,
       config.showTreeView,
       config.documentHeader,
       config.showCitationSourcesLine,

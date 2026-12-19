@@ -1,58 +1,65 @@
-## November 27th, 2026 Release
-
-This release covers everything since v0.83.0.
-
 ### New Features
 
-- Switch branches from the Git panel, including remote-only branches, and create new branches.
-- Workstreams: a named folder in the session list that groups peer sessions.
-- Phase toggles in the agent session list can hide sessions by phase, such as Complete (#1639, contributed by @neemanjabu).
-- Collapse all and Expand all buttons in the agent session list close or open every parent session and workstream at once (#1969, contributed by @Yogitmeister).
-- Remote MCP servers that need OAuth are now signed in by Nimbalyst itself, so they no longer need Node.js or the `mcp-remote` helper. Existing sign-ins are imported once.
-- Claude and Codex usage popovers show how much of each window has elapsed next to its reset time, plus a "Limit ratio" line while the window is running (#1975, contributed by @Yogitmeister).
-- `nim wiki publish` copies a local wiki into a team project for review, with a Commenter role (requires the updated sync server).
-- Run Manager (alpha, developer mode): a Runs panel that starts, stops and restarts a project's dev servers from named commands in `.nimbalyst/run.json`.
-- Databases too large to migrate to SQLite automatically now get a one-time prompt at launch with the size, the disk space needed and progress.
-- New Codex sessions default to GPT-6.2 Sol, and GPT-6.2 Sol and GPT-6.2 Astra are listed in the Codex model picker. The picker also lists models reported by the bundled Codex CLI.
+- GPT-6.3 Astra is available in Codex and OpenAI sessions for accounts with access, and the Codex effort picker uses the reasoning levels each model reports.
+- Sign in to Claude from the start page, the composer and a transcript's sign-in prompt, without a terminal. The composer and model picker say when the selected agent is not signed in.
+- A Year in Review report under Window > Year in Review summarizes your agent activity over the last 12 months or a calendar year, with a contribution grid, model breakdown, achievements and a shareable animated GIF studio. In December and January an empty session can show a tip that opens it.
+- OpenAI-compatible endpoints as a chat provider: add any number of named endpoints in Settings, each with a base URL, an optional API key, and models read from the endpoint or entered by hand (#1568).
+- Settings > Storage shows how much space each database and backup uses, lets you preview and remove older prompt images, set when they expire, choose how many database backups to keep, and compact the database while keeping your conversations.
+- Agent browser sessions open as tabs in the session's editor tab strip, in the background unless the agent asks for the foreground. In-app browser logins persist across restarts (#1728, contributed by @klaasvk).
+- A `nimbalyst://open?path=<file>&line=<n>` link opens a file in one of your recent projects at the given line (#1353, contributed by @dkushnikov), and a `nimbalyst://session/<id>` link opens that AI session in its project's window.
+- A setting under Agent Features chooses what Enter does while an agent is working: queue the message (default), interrupt and send, or send it into the running turn (#1978).
+- Mermaid diagrams in agent messages render as diagrams, with a toggle to the source and an "Open larger" view. Mermaid blocks in Markdown files also get "Open larger" (#1904, #1919).
+- "Fork from here" on your own messages in a Claude Agent session opens a new session with the history before that message and the message in its composer to edit and send (#2117).
+- Session list: an Unread toggle next to Archived, Mark as unread in the session menu, and a Manual sort that keeps the order you set by dragging (#1307, #1201, #2028).
+- Individual application shortcuts can be turned off in Help > Keyboard Shortcuts, with Restore defaults (#1677).
+- In Agent Features settings, choose Manual child session reporting to receive only deliberate messages from child sessions. Automatic reporting stays on by default (#1513, #1861, #1985, contributed by @Yogitmeister).
+- Two Agent Features settings limit how many child sessions one agent can run at once (default 4) and create in total (default 50) (#1931).
+- The Actions menu offers "Review with <agent>" for each other installed agent, starting a background review session.
+- Agents can archive, unarchive, pin and unpin sessions, change phase and tags for up to 500 sessions in one call, list the enabled AI models, and start a session by model name (#2102, #1898).
+- Claude Agent sessions show when an API request is being retried, with the attempt number and delay (#1911). A "Show Time on Every Message" option is under Settings > Agent Features (off by default).
 
 ### Improvements
 
-- Session title search in the sidebar matches sessions nested under a parent and matches non-Latin titles regardless of case (#2007, #2006, contributed by @egsok).
-- A child session's update message shows as a card with its modified files collapsed (#2001, contributed by @egsok).
-- In Claude Agent sessions, the approval prompt for a shell command shows the agent's one-line description of it, and the prompt for starting a sub-agent shows its task (#1791, contributed by @Sergio-3).
-- Jump to question goes to the newest open question, and the automatic jump runs once instead of each time the pane is shown (#1867, contributed by @Knifiel).
-- Commit proposals can name a folder, which expands to its changed files for review.
-- New worktrees start from the remote's default branch instead of the main checkout's branch.
-- Existing databases up to 3 GiB (previously 1 GiB) migrate to SQLite automatically, and Settings > Database is shown to every install still on PGLite.
-- Queued messages delivered in one turn each open with the time they were queued and who sent them (#1964, contributed by @Yogitmeister).
-- The open menu bar island can be resized by dragging its edges.
-- The chat picker lists parent sessions that have their own conversation (#1737, contributed by @AnthonyLenglet).
-- `tracker_get` reports archive state and comments (#1225, contributed by @Gerauddasp).
-- A lead session that is waiting on your answer is no longer woken by the idle wake (#1557, contributed by @stephane-camhaji-sx).
-- Nimbalyst runs on Electron 45 and requires macOS 13 Ventura or later. Macs on macOS 12 can keep using 0.84.2.
+- Claude and Codex usage rings show how much of the current window has elapsed when reset timing is available (#2106, #1511, contributed by @Yogitmeister).
+- Right-click a session in a workstream tab or the sidebar and choose Remove from workstream to move it to the project root (#1049, contributed by @Yogitmeister).
+- Session search finds hyphenated names and keeps quoted phrases together when punctuation follows the closing quote (#2138, contributed by @Yogitmeister).
+- First run no longer asks for role or email, and opening a folder for the first time shows a trust notice instead of a blocking prompt. A project with no saved layout opens in Agent mode.
+- New installs default to Claude Opus instead of the explicit 1M-context Opus; an existing default is kept.
+- Tips are revised: new installs get a tip in the first session, and each empty session shows a different one.
+- Loading the session list and switching to a child session no longer wait on Git status (#2093, contributed by @egsok).
+- On Linux, Nimbalyst can start Git in a separate process during shell change tracking and status refreshes to reduce pauses in the editor (#2048, contributed by @Knifiel).
+- The Codex model menu lists the models the installed Codex CLI reports, and the Gemini model menu lists your account's models without starting a session first (#1895).
+- Stop also stops the session's queued prompts and cancels its scheduled wakeups. The stopped prompts can be put back into the composer (#1744).
+- `tracker_create` and `tracker_update` refuse a status the item's type does not define and reply with the valid statuses (#2099).
+- The legacy OpenAI Codex (ACP) provider is deprecated. Sessions already using it keep working; new sessions use OpenAI Codex. If you depend on it, please open an issue.
 
 ### Fixed
 
-- Launching Nimbalyst while it is already running no longer starts a second copy that shows a window for about five seconds and then disappears. The existing window comes back, or the Project Manager opens, even when only a hidden background window is left (#1188, #1189, #1992, contributed by @Knifiel).
-- On Windows and Linux, closing the Project Manager with no project open and no other window visible now quits the app (#1189, contributed by @Knifiel).
-- If the database worker crashes again right after a restart, Nimbalyst tries again instead of leaving database actions failing (#1994, contributed by @Knifiel). When the worker exits unexpectedly it is restarted automatically, and agent messages not yet written are held and written afterwards (#1988).
-- Deleting a session now reaches your other devices even if its transcript was not open, sync was disconnected, or the app restarted before the delete was sent (#1901, contributed by @CaptainMittens).
-- An answer to a permission prompt or question given on another device, such as your phone, reaches the waiting desktop session in sessions with more than 50 messages (#2009, contributed by @CaptainMittens).
-- The @-mention file picker lists all recent files, and a file opened in a side-rail project is recorded under the project on screen (#303, contributed by @CaptainMittens).
-- When a project has more files than the operating system can watch, the file watcher retries after 1, 5, 15, then 30 minutes instead of re-scanning as often as every second (#2014, contributed by @Knifiel).
-- While an agent reply streams, scrolling up keeps you where you scrolled instead of pulling you back to the bottom. With many sessions busy, an agent transcript no longer loses earlier messages or goes blank while the session reloads (#1758, #1962, #1963, contributed by @Knifiel).
-- Cancel is shown on a running session when you open it, and no longer hides during a newer turn or shows after completion (#1970, contributed by @Yogitmeister).
-- A signed-out team tracker item shows its body right away instead of showing "Connecting..." for about 15 seconds (#1914, contributed by @Ben-Vollrath).
-- Gemini models no longer disappear from the model picker when settings carry an outdated list of Gemini model IDs (#2016, contributed by @klaasvk).
-- The Gemini usage chip shows usage before the first Gemini request when the Antigravity IDE's language server is already running (#2018, contributed by @klaasvk).
-- Headings in `ai-actions.md` written in non-Latin scripts stay separate actions instead of being dropped as duplicates (#1565, contributed by @SAY-5).
-- An empty workstream shows as a selected workstream row (#1807, contributed by @Yogitmeister).
-- The new tracker item popup keeps its title field on screen when many items are waiting to publish (#1935, contributed by @hmmmzaDev).
-- A local HTML file an agent works with no longer appears as a box over the top-left of the window (#1923, contributed by @erwamartin).
-- Desktop personal sync encrypts with a different crypto API, avoiding a runtime bug that could abort the app with no crash report (#1979).
-- On Windows, Import earlier sessions no longer fails with "Invalid external session cursor" for session files whose ID is above 2^53 (#1989).
-- Files a Claude Code session changes through a Bash command, such as a python heredoc or `sed -i`, are listed in its edited files even when the command never names the path.
-- Automations in every open project run on schedule and start their session in the project containing the automation file.
-- Reopen Closed Tab (Cmd+Shift+T) in Wiki mode reopens Local wiki pages, item pages and type pages.
-- With auto-commit on, commit proposals into another worktree of the session's repository, and from a subfolder of a checkout, are committed automatically.
-- Deleting tracker items shows an error when a delete fails instead of failing silently.
+- Archiving a worktree shows a "Checking for unsaved work" notice when the check takes more than a second, and the New Worktree dialog gives up on an unreachable remote after 15 seconds instead of spending over a minute (#282, contributed by @CaptainMittens).
+- Clicking an `@path` file mention in an agent reply opens that file instead of a path that does not exist (#354, contributed by @CaptainMittens).
+- An agent passing an object under `customFields` to the tracker create or update tool sets those fields one at a time. On update this no longer replaces the item's stored comments and other custom fields (#2166, contributed by @CaptainMittens).
+- A file link in an agent transcript or a page link ending in `#heading` opens the document scrolled to that heading (#2084, contributed by @anhnt256).
+- Extensions that are off by default, such as Memory and Crew, do not start their background processes in open workspaces, and the Memory index skips repository copies under `.claude/worktrees` (#2121, #2122, contributed by @douglasg14b).
+- The Gemini model menu for Antigravity lists every Google model your account is entitled to, not only Flash (#2068, contributed by @jrparish).
+- Claude Code: a background task result that arrives while a turn is running waits for that turn instead of starting a second one beside it, and a result that lands mid-turn is answered once (#2079, #2125, #1943, contributed by @Knifiel).
+- Claude Code: a background command that produces no output for a while is kept running until it finishes (#1355, contributed by @egsok).
+- Claude Code: Send waits for the interrupt to be acknowledged before the next prompt starts, and ends the turn after 5 seconds if the interrupt is rejected or never acknowledged (#1739, contributed by @Yogitmeister).
+- Stop works while a question is waiting for an answer, and a question from a session whose process has ended is cancelled instead of left waiting (#1010, contributed by @Yogitmeister).
+- Desktop project doc sync skips undecryptable updates instead of applying placeholder paths or empty text (#2108, contributed by @Knifiel).
+- The Windows window and taskbar icon load from the packaged icon (#1772, contributed by @Yogitmeister).
+- The Planning phase badge in the session list is blue (#2061, contributed by @sweetld).
+- A malformed notification click or a closed window no longer throws an error in the main process (#1777, contributed by @pujitha24).
+- A permission request that timed out or whose turn ended shows as expired with no buttons instead of staying answerable after a reload (#1987).
+- Saving a Markdown file from the rich editor writes its YAML frontmatter back as loaded unless a field is edited, and a file with CRLF line endings keeps them (#1971, #1829).
+- Zooming a Project Canvas out no longer saves an empty drawing over a `.excalidraw` card's file. When the file changed on disk, your edits are saved beside it as a `.nimbalyst-discarded-*` copy (#2131).
+- Shared tracker items sync when an older comment has no saved text, and session search and database maintenance recover from damaged search indexes (#2110).
+- A scheduled automation that came due while the computer was asleep runs within about 30 seconds of waking (#2114, #1645).
+- The first agent session started in a git worktree gets its project's extension tools (#2081).
+- Edited or disabled Core instructions apply to Codex, OpenCode, Copilot, Cursor, Grok and Gemini sessions, not only Claude (#2098).
+- LM Studio sessions send tool results back to the model and continue after the first tool call (#1951).
+- OpenCode sessions, model discovery and roles work with the OpenCode 2.x CLI, checked against 2.5.1 (#2029).
+- A question an agent asks is drawn as a form even when its transcript row is hidden inside a collapsed subagent, and a failed submission leaves the form answerable with your draft (#2126).
+- Dollar amounts in chat replies, such as "$5 and $10", render as text instead of inline math (#1385).
+- On AZERTY and other layouts that need Shift for digits, Cmd/Ctrl+1-9 switches tabs and projects (#1431).
+- Cmd+D duplicates the selection in an Excalidraw drawing instead of switching mode (#1677). View > Next Tab and Previous Tab switch session tabs in Agent mode (#1671).
+- Windows: the main process no longer opens directory handles in project file sync or external session discovery, which a crash dump for 0xC0000005 exits pointed at. Whether this stops those exits is not yet confirmed (#2124, #2058).

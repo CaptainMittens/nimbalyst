@@ -1,6 +1,7 @@
 import { getPatternDisplayName } from '../../types';
 import { buildToolDescription, generateToolPattern, getCommandDescription } from '../../permissions/toolPermissionHelpers';
-import { constrainPermissionResponse, isHookAsk, needsPersonAnswer, permissionPromptHints, type PermissionPromptHints, type UserDecisionRequirement } from '../../permissions/permissionPromptPolicy';
+import { constrainPermissionResponse, isHookAsk, needsPersonAnswer, MCP_APP_CONTROL_PERMISSION_PREFIX, permissionPromptHints, type PermissionPromptHints, type UserDecisionRequirement } from '../../permissions/permissionPromptPolicy';
+import { createPermissionExpiredMessage, permissionExpiryReason } from '../../permissions/permissionExpiry';
 import { hasShellChainingOperators, splitOnShellOperators, stripHeredocs } from '../../permissions/BashCommandAnalyzer';
 
 export type ToolAuthorizationDecision = {
@@ -57,6 +58,7 @@ interface ServicePermissionParams {
    * the harness gate asked, so only a person answers and "Always allow" is off.
    */
   requiresUserDecision?: UserDecisionRequirement;
+  controlOnly?: boolean;
 }
 
 export const COMPOUND_PART_WARNING = 'This is part of a compound command - each part is checked separately';
@@ -248,10 +250,12 @@ export async function handleToolPermissionWithService(
 ): Promise<ToolAuthorizationDecision> {
   const { toolName, input, options, sessionId, requiresUserDecision } = params;
 
+  // Set once the prompt card is in the transcript, so an expiry can close it.
+  let loggedRequestId: string | undefined;
   try {
     const pattern = generateToolPattern(toolName, input);
     const call: PermissionCall = {
-      requestId: `tool-${sessionId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      requestId: `${params.controlOnly ? MCP_APP_CONTROL_PERMISSION_PREFIX : ''}tool-${sessionId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       pattern,
       patternDisplayName: getPatternDisplayName(pattern),
       toolDescription: buildToolDescription(toolName, input),
@@ -270,6 +274,7 @@ export async function handleToolPermissionWithService(
     });
 
     await postPermissionCard(deps, params, call, hints);
+    loggedRequestId = call.requestId;
     const response = await requestFromService(deps, params, call, hints, userDecision);
 
     if (response.decision === 'allow') {
@@ -285,6 +290,7 @@ export async function handleToolPermissionWithService(
       toolName,
       error: error instanceof Error ? error.message : 'Unknown error',
     });
+    await persistExpiredPermission(deps, sessionId, loggedRequestId, error);
     return {
       behavior: 'deny',
       message: error instanceof Error ? error.message : 'Permission request cancelled'
@@ -322,6 +328,8 @@ interface FallbackPermissionParams {
   harnessed?: boolean;
   /** Why a person must answer this call, if known. 'hook-ask' and 'harness-ask' skip every saved approval. */
   requiresUserDecision?: UserDecisionRequirement;
+  controlOnly?: boolean;
+  beginApprovalWait?: () => (() => void) | undefined;
 }
 
 /**
@@ -360,7 +368,7 @@ export async function handleToolPermissionFallback(
     return { behavior: 'allow', updatedInput: input };
   }
 
-  const requestId = `tool-${sessionId || 'unknown'}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const requestId = `${params.controlOnly ? MCP_APP_CONTROL_PERMISSION_PREFIX : ''}tool-${sessionId || 'unknown'}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const toolDescription = buildToolDescription(toolName, input);
   const isDestructive = ['Write', 'Edit', 'MultiEdit', 'Bash'].includes(toolName);
   const rawCommand = toolName === 'Bash' ? input?.command || '' : toolDescription;
@@ -440,6 +448,7 @@ export async function handleToolPermissionFallback(
     deps.pollForPermissionResponse(sessionId, requestId, options.signal).catch(() => {});
   }
 
+  const endApprovalWait = params.beginApprovalWait?.();
   deps.emit('toolPermission:pending', {
     requestId,
     sessionId,
@@ -449,7 +458,7 @@ export async function handleToolPermissionFallback(
   });
 
   try {
-    const response = constrainPermissionResponse(await responsePromise, options);
+    const response = constrainPermissionResponse(await responsePromise.finally(endApprovalWait), options);
 
     deps.logSecurity('[canUseTool] User response received (fallback):', {
       toolName,
@@ -506,9 +515,34 @@ export async function handleToolPermissionFallback(
       toolName,
       error: error instanceof Error ? error.message : 'Unknown error',
     });
+    await persistExpiredPermission(deps, sessionId, sessionId ? requestId : undefined, error);
     return {
       behavior: 'deny',
       message: error instanceof Error ? error.message : 'Permission request cancelled'
     };
+  }
+}
+
+/**
+ * Close the prompt card of a request that timed out or whose turn was aborted
+ * with a terminal "expired" result, so after reload or resume it is not shown
+ * as answerable and does not count as pending (#1987). Best effort: the tool
+ * call is already denied either way.
+ */
+async function persistExpiredPermission(
+  deps: { logAgentMessage: (sessionId: string, content: string) => Promise<void>; logSecurity: (message: string, data?: Record<string, unknown>) => void },
+  sessionId: string | undefined,
+  requestId: string | undefined,
+  error: unknown,
+): Promise<void> {
+  const reason = permissionExpiryReason(error);
+  if (!sessionId || !requestId || !reason) return;
+  try {
+    await deps.logAgentMessage(sessionId, createPermissionExpiredMessage(requestId, reason));
+  } catch (persistError) {
+    deps.logSecurity('[canUseTool] Failed to persist expired permission result:', {
+      requestId,
+      error: persistError instanceof Error ? persistError.message : 'Unknown error',
+    });
   }
 }

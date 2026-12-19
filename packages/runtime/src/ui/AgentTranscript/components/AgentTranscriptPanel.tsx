@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import type { SessionData } from '../../../ai/server/types';
+import type { SessionData, TranscriptViewMessage } from '../../../ai/server/types';
 import type { ToolCallDiffLoadResult } from '../../../ai/server/transcript';
 import type { TranscriptSettings, PromptMarker, FileEditSummary } from '../types';
 import { RichTranscriptView } from './RichTranscriptView';
@@ -9,6 +9,8 @@ import { FileEditsSidebar } from './FileEditsSidebar';
 import { FloatingTranscriptActions } from './FloatingTranscriptActions';
 import { buildPromptMarkers } from '../utils/promptMarkers';
 import { MaterialSymbol } from '../../icons/MaterialSymbol';
+import type { PendingQuestionPrompt } from './CustomToolWidgets/PendingQuestionFallback';
+import type { ApiRetryInfo } from '../../../ai/server/providers/claudeCode/apiRetry';
 
 interface Todo {
   status: 'pending' | 'in_progress' | 'completed';
@@ -41,8 +43,13 @@ interface AgentTranscriptPanelProps {
   sessionData: SessionData;
   todos?: Todo[];
   isProcessing?: boolean; // Whether the session is currently processing a request
+  ownsExtensionToolTurn?: boolean;
   /** When true, session is waiting for user input — suppresses the "Thinking..." indicator */
   hasPendingInteractivePrompt?: boolean;
+  /** Prompts main is waiting on; see RichTranscriptView (#2126). */
+  pendingQuestionPrompts?: readonly PendingQuestionPrompt[];
+  /** An API retry the current turn is waiting on (#1911). */
+  apiRetry?: ApiRetryInfo | null;
   onSettingsChange?: (settings: TranscriptSettings) => void;
   showSettings?: boolean;
   initialSettings?: TranscriptSettings;
@@ -50,6 +57,8 @@ interface AgentTranscriptPanelProps {
   onFileClick?: (filePath: string, location?: TranscriptFileLocation) => void;
   /** Optional: Navigate to a session by ID (for @@session reference links) */
   onOpenSession?: (sessionId: string) => void;
+  /** Stable; "Fork from here" on user messages, for providers that support it (#2117). */
+  onForkFromMessage?: (message: TranscriptViewMessage) => void;
   hideSidebar?: boolean;  // Hide the prompts/files sidebar
   /** Show floating actions (prompts menu, archive) even when sidebar is hidden. Defaults to !hideSidebar */
   showFloatingActions?: boolean;
@@ -133,6 +142,12 @@ interface AgentTranscriptPanelProps {
 /** Stable default so an omitted `fileEdits` prop doesn't churn memo identities. */
 const EMPTY_FILE_EDITS: FileEditSummary[] = [];
 
+function forkHistorySignature(history: TranscriptViewMessage[] | undefined): string {
+  if (!history || history.length === 0) return '';
+  const divider = history.filter(message => message.forkDivider).map(message => `${message.forkDivider!.sessionId}:${message.forkDivider!.title ?? ''}`);
+  return `${history.length}:${history[0].id}:${history[history.length - 1].id}:${divider.join('|')}`;
+}
+
 const AgentTranscriptPanelComponent = React.forwardRef<
   { scrollToMessage: (index: number) => void; scrollToTop: () => void },
   AgentTranscriptPanelProps
@@ -141,12 +156,16 @@ const AgentTranscriptPanelComponent = React.forwardRef<
   sessionData,
   todos = [],
   isProcessing,
+  ownsExtensionToolTurn,
   hasPendingInteractivePrompt,
+  pendingQuestionPrompts,
+  apiRetry,
   onSettingsChange,
   showSettings,
   initialSettings,
   onFileClick,
   onOpenSession,
+  onForkFromMessage,
   hideSidebar = false,
   showFloatingActions,
   workspacePath: workspacePathProp,
@@ -286,8 +305,13 @@ const AgentTranscriptPanelComponent = React.forwardRef<
           sessionId={sessionId}
           sessionStatus={sessionData.metadata?.sessionStatus as string}
           isProcessing={isProcessing}
+          ownsExtensionToolTurn={ownsExtensionToolTurn}
           hasPendingInteractivePrompt={hasPendingInteractivePrompt}
+          pendingQuestionPrompts={pendingQuestionPrompts}
+          apiRetry={apiRetry}
           messages={sessionData.messages}
+          forkHistory={sessionData.forkHistory}
+          onForkFromMessage={onForkFromMessage}
           provider={sessionData.provider}
           settings={initialSettings}
           onSettingsChange={onSettingsChange}
@@ -443,11 +467,28 @@ export const AgentTranscriptPanel = React.memo(
       });
       return false;
     }
+    if (prevProps.ownsExtensionToolTurn !== nextProps.ownsExtensionToolTurn) return false;
     if (prevProps.hasPendingInteractivePrompt !== nextProps.hasPendingInteractivePrompt) {
       logPanelMemoDiff(nextProps.sessionId, 'hasPendingInteractivePrompt', {
         prev: prevProps.hasPendingInteractivePrompt,
         next: nextProps.hasPendingInteractivePrompt,
       });
+      return false;
+    }
+    // Display options from settings: the object is rebuilt every render, so compare fields.
+    if (
+      prevProps.initialSettings?.showToolCalls !== nextProps.initialSettings?.showToolCalls ||
+      prevProps.initialSettings?.showMessageTimes !== nextProps.initialSettings?.showMessageTimes
+    ) {
+      logPanelMemoDiff(nextProps.sessionId, 'initialSettings');
+      return false;
+    }
+    if (prevProps.apiRetry !== nextProps.apiRetry) {
+      logPanelMemoDiff(nextProps.sessionId, 'apiRetry');
+      return false;
+    }
+    if (prevProps.pendingQuestionPrompts !== nextProps.pendingQuestionPrompts) {
+      logPanelMemoDiff(nextProps.sessionId, 'pendingQuestionPrompts');
       return false;
     }
 
@@ -522,6 +563,17 @@ export const AgentTranscriptPanel = React.memo(
         prevUpdatedAt: prevData.updatedAt,
         nextUpdatedAt: nextData.updatedAt,
       });
+      return false;
+    }
+
+    // A fork's ancestor rows arrive as a new array on every reload; they only
+    // change when the ancestry or a fork point does (#2117).
+    if (forkHistorySignature(prevData.forkHistory) !== forkHistorySignature(nextData.forkHistory)) {
+      logPanelMemoDiff(nextProps.sessionId, 'sessionData.forkHistory');
+      return false;
+    }
+    if (prevProps.onForkFromMessage !== nextProps.onForkFromMessage) {
+      logPanelMemoDiff(nextProps.sessionId, 'onForkFromMessage');
       return false;
     }
 

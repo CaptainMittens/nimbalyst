@@ -1,3 +1,5 @@
+import { extensionToolAnswerText, type ExtensionToolInteraction } from './parsers/extensionToolRows';
+
 /**
  * TranscriptProjector -- pure function that reads canonical transcript events
  * and produces UI view models.
@@ -69,6 +71,15 @@ export interface TranscriptViewMessage {
   promptActor?: UserMessagePayload['promptActor'];
   /** user_message only: automated origin such as `interactive-question`. */
   promptOrigin?: string;
+  extensionWidget?: UserMessagePayload['extensionWidget'];
+  extensionPanel?: UserMessagePayload['extensionPanel'];
+  mcpApp?: UserMessagePayload['mcpApp'];
+  /** user_message only: id of the prompt's `ai_agent_messages` input row (in memory, #2117). */
+  rawMessageId?: number;
+  /** Set on rows read from an ancestor session into a fork's transcript: that session's id. */
+  inheritedFrom?: string;
+  /** A divider row after an ancestor's rows in a fork: the ancestor the session was forked from. */
+  forkDivider?: { sessionId: string; title?: string };
   /**
    * user_message only: shown before main persisted it. A send that then fails
    * leaves this row behind, so it must not close open questions.
@@ -76,6 +87,7 @@ export interface TranscriptViewMessage {
   optimistic?: boolean;
   toolCall?: {
     toolName: string;
+    rawReference?: ToolCallPayload['rawReference'];
     toolDisplayName: string;
     status: 'running' | 'completed' | 'error';
     description: string | null;
@@ -90,6 +102,7 @@ export interface TranscriptViewMessage {
     changes?: Array<{ path: string; patch: string }>;
     fileDiffs?: ToolCallDiffResult[];
     providerToolCallId: string | null;
+    extensionInteraction?: ExtensionToolInteraction;
     progress: Array<{
       elapsedSeconds: number;
       progressContent: string;
@@ -257,6 +270,10 @@ function projectEvent(
       }
       if (p.promptActor) base.promptActor = p.promptActor;
       if (p.promptOrigin) base.promptOrigin = p.promptOrigin;
+      if (p.extensionWidget) base.extensionWidget = p.extensionWidget;
+      if (p.extensionPanel) base.extensionPanel = p.extensionPanel;
+      if (p.mcpApp) base.mcpApp = p.mcpApp;
+      if (p.rawMessageId) base.rawMessageId = p.rawMessageId;
       break;
     }
     case 'assistant_message': {
@@ -282,6 +299,8 @@ function projectEvent(
     }
     case 'tool_call': {
       const p = event.payload as unknown as ToolCallPayload;
+      const extensionInteraction = event.payload.extensionInteraction as ExtensionToolInteraction | undefined;
+      const answer = extensionInteraction?.answer;
       const progressEvents = progressByParent.get(event.id) ?? [];
       // #1341: the harness's "moved to the background" acknowledgement is not
       // an answer. Every interactive widget reads pending vs answered off this
@@ -292,19 +311,21 @@ function projectEvent(
         isInteractiveWidgetTool(p.toolName) && isBackgroundedToolAck(p.result);
       base.toolCall = {
         toolName: p.toolName,
+        ...(p.rawReference && { rawReference: p.rawReference }),
         toolDisplayName: p.toolDisplayName,
-        status: isStrandedPromptAck ? 'running' : p.status,
+        status: answer ? 'completed' : isStrandedPromptAck ? 'running' : p.status,
         description: p.description,
         arguments: p.arguments,
         targetFilePath: p.targetFilePath,
         mcpServer: p.mcpServer,
         mcpTool: p.mcpTool,
-        result: isStrandedPromptAck ? undefined : p.result,
-        isError: p.isError,
+        result: answer ? extensionToolAnswerText(answer) : isStrandedPromptAck ? undefined : p.result,
+        isError: answer ? false : p.isError,
         exitCode: p.exitCode,
         durationMs: p.durationMs,
         changes: p.changes,
         providerToolCallId: event.providerToolCallId,
+        ...(extensionInteraction && { extensionInteraction }),
         progress: progressEvents.map((pe) => {
           const pp = pe.payload as unknown as ToolProgressPayload;
           return {

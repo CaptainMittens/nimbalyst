@@ -28,7 +28,12 @@
  * truth. The heartbeat is what keeps "dimmed" meaning "your Mac is gone".
  */
 
-import { isFleetActive, type FleetActivityPayload, type FleetActivityRow } from './fleetActivity';
+import {
+  isFleetActive,
+  type FleetActivityPayload,
+  type FleetActivityRow,
+  type FleetActivityRowState,
+} from './fleetActivity';
 
 /** Coalescing window for an ordinary transition -- a session starting or finishing. */
 export const FLEET_PUBLISH_DEBOUNCE_MS = 8_000;
@@ -95,6 +100,10 @@ export function fleetActivityChanged(
  * starting, a session finishing, a count going down -- is ambient, and ambient
  * news can wait out the long window.
  */
+function isUrgentRowState(state: FleetActivityRowState): boolean {
+  return state === 'approval' || state === 'decision' || state === 'failed';
+}
+
 export function isUrgentFleetChange(
   prev: FleetActivityPayload | null,
   next: FleetActivityPayload,
@@ -103,9 +112,9 @@ export function isUrgentFleetChange(
   if (!prev || !isFleetActive(prev)) return true;
 
   const before = new Set(
-    prev.rows.filter((row) => row.state !== 'stalled').map((row) => row.sessionId),
+    prev.rows.filter((row) => isUrgentRowState(row.state)).map((row) => row.sessionId),
   );
-  return next.rows.some((row) => row.state !== 'stalled' && !before.has(row.sessionId));
+  return next.rows.some((row) => isUrgentRowState(row.state) && !before.has(row.sessionId));
 }
 
 /**
@@ -149,7 +158,7 @@ export class FleetActivityPublisher {
   /** The newest payload submitted but not yet sent. */
   private pending: FleetActivityPayload | null = null;
   private pendingUrgent = false;
-  private flushTimer: NodeJS.Timeout | null = null;
+  private scheduledFlush: { timer: NodeJS.Timeout; dueAt: number } | null = null;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private stopped = false;
 
@@ -167,9 +176,9 @@ export class FleetActivityPublisher {
       // available, not a missed one.
       this.pending = null;
       this.pendingUrgent = false;
-      if (this.flushTimer) {
-        clearTimeout(this.flushTimer);
-        this.flushTimer = null;
+      if (this.scheduledFlush) {
+        clearTimeout(this.scheduledFlush.timer);
+        this.scheduledFlush = null;
       }
       return;
     }
@@ -183,9 +192,9 @@ export class FleetActivityPublisher {
   /** Every timer released. Safe to call twice. */
   stop(): void {
     this.stopped = true;
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer);
-      this.flushTimer = null;
+    if (this.scheduledFlush) {
+      clearTimeout(this.scheduledFlush.timer);
+      this.scheduledFlush = null;
     }
     if (this.heartbeatTimer) {
       clearTimeout(this.heartbeatTimer);
@@ -195,25 +204,27 @@ export class FleetActivityPublisher {
   }
 
   private scheduleFlush(): void {
+    const now = this.now();
     const delay = nextPublishDelayMs({
-      now: this.now(),
+      now,
       lastSentAt: this.lastSentAt,
       urgent: this.pendingUrgent,
     });
+    const dueAt = now + delay;
 
-    // An urgent change arriving during a long window shortens it; the reverse
-    // never lengthens one, or a steady trickle of ambient updates could hold an
-    // urgent one back indefinitely.
-    if (this.flushTimer) {
-      if (!this.pendingUrgent) return;
-      clearTimeout(this.flushTimer);
+    // A newly urgent change can move the deadline forward. Later snapshots
+    // update what we send while the earliest deadline stays in place.
+    if (this.scheduledFlush) {
+      if (this.scheduledFlush.dueAt <= dueAt) return;
+      clearTimeout(this.scheduledFlush.timer);
     }
 
-    this.flushTimer = setTimeout(() => {
-      this.flushTimer = null;
+    const timer = setTimeout(() => {
+      this.scheduledFlush = null;
       void this.flush();
     }, delay);
-    this.flushTimer.unref?.();
+    this.scheduledFlush = { timer, dueAt };
+    timer.unref?.();
   }
 
   private async flush(): Promise<void> {
@@ -254,7 +265,7 @@ export class FleetActivityPublisher {
       if (this.stopped || !this.lastSent) return;
       // A real update is already queued, and it is strictly better news than a
       // repeat. Overwriting `pending` here would drop it.
-      if (this.pending || this.flushTimer) return;
+      if (this.pending || this.scheduledFlush) return;
       // Bypasses `submit`'s change check by construction -- the whole point is
       // that nothing changed. It still goes through `flush`, so the minimum
       // interval and the next heartbeat are both maintained from one place.

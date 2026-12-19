@@ -14,23 +14,27 @@ import {
 import { setAgentFilePlacementAtom } from "../../../store/atoms/agentFilePlacement";
 import { setWorkstreamRightPanelModeAtom, workstreamRightPanelModeAtom } from "../../../store/atoms/workstreamState";
 import { revealEditorPosition } from "../../TabEditor/editorRevealCommand";
+import { DocumentContextService } from "@nimbalyst/runtime/ai/services/DocumentContextService";
+import { mcpAppTabId } from "../../../../shared/mcpAppDisplay";
 
-const { actions, tabs, openDialog } = vi.hoisted(() => ({
+const { actions, tabs, active, openDialog } = vi.hoisted(() => ({
   openDialog: vi.fn(),
   actions: {
     addTab: vi.fn(),
     switchTab: vi.fn(),
     findTabByPath: vi.fn(),
     removeTab: vi.fn(),
+    getTabState: vi.fn(),
   },
   tabs: [],
+  active: { id: null as string | null },
 }));
 vi.mock("../../../contexts/DialogContext", () => ({
   useDialog: () => ({ open: openDialog, close: vi.fn(), activeDialogs: [] }),
 }));
 vi.mock("../../../contexts/TabsContext", () => ({
   TabsProvider: ({ children }: { children: ReactNode }) => children,
-  useTabs: () => ({ tabs, activeTabId: null }),
+  useTabs: () => ({ tabs, activeTabId: active.id }),
   useTabsActions: () => actions,
   useTabNavigationShortcuts: () => {},
 }));
@@ -45,7 +49,27 @@ vi.mock("../../TabEditor/editorRevealCommand", () => ({
 }));
 afterEach(() => {
   cleanup();
+  active.id = null;
   vi.clearAllMocks();
+});
+
+it("omits MCP App tabs from typed prompt document context and keeps file context", () => {
+  const ref = createRef<WorkstreamEditorTabsRef>();
+  const view = () => <WorkstreamEditorTabs ref={ref} workstreamId="prompt" workspacePath="/project" />;
+  const contextService = new DocumentContextService();
+  const prepare = () => contextService.prepareContext(ref.current?.getActiveTab() ?? undefined, "prompt", "claude-code");
+  active.id = "app";
+  actions.getTabState.mockReturnValue({ kind: "mcpApp", filePath: mcpAppTabId({ sessionId: "prompt", callId: "call" }), content: "" });
+  const { rerender } = render(view());
+  expect(prepare().documentContext.filePath).toBeUndefined();
+  expect(prepare().userMessageAdditions.documentContextPrompt ?? "").not.toContain("ACTIVE_DOCUMENT");
+
+  active.id = "file";
+  actions.getTabState.mockReturnValue({ kind: "file", filePath: "/project/source.ts", content: "export {}" });
+  rerender(view());
+  const filePrompt = prepare();
+  expect(filePrompt.documentContext.filePath).toBe("/project/source.ts");
+  expect(filePrompt.userMessageAdditions.documentContextPrompt).toContain("<ACTIVE_DOCUMENT>/project/source.ts</ACTIVE_DOCUMENT>");
 });
 
 it("opens file quick open in the worktree and routes the selection into this viewer", () => {
@@ -131,4 +155,40 @@ it("lets the user return from the empty right-side file viewer to edited files",
   );
   fireEvent.click(screen.getByRole("button", { name: "Show edited files" }));
   expect(store.get(workstreamRightPanelModeAtom(id))).toBe("edited-files");
+});
+
+it("adds agent browser tabs in the background without revealing, and focuses/reveals on foreground", () => {
+  initWorkstreamState("/project");
+  const store = createStore();
+  const id = "agent-browser-ws";
+  const bgUri =
+    "virtual://com.nimbalyst.browser/agent-42?url=https%3A%2F%2Fexample.com&title=Test&agent=1&session=agent-browser-ws";
+  const fgUri = `${bgUri}&foreground=1`;
+  render(
+    <Provider store={store}>
+      <WorkstreamEditorTabs workstreamId={id} workspacePath="/project" basePath="/project" />
+    </Provider>
+  );
+
+  const bgEvent = new CustomEvent("nimbalyst:workstream-open-browser", {
+    detail: { workstreamId: id, filePath: bgUri, foreground: false },
+    cancelable: true,
+  });
+  act(() => {
+    window.dispatchEvent(bgEvent);
+  });
+  expect(bgEvent.defaultPrevented).toBe(true);
+  expect(actions.addTab).toHaveBeenCalledWith(bgUri, "", false);
+  expect(store.get(workstreamStateAtom(id)).layoutMode).toBe("transcript");
+
+  const fgEvent = new CustomEvent("nimbalyst:workstream-open-browser", {
+    detail: { workstreamId: id, filePath: fgUri, foreground: true },
+    cancelable: true,
+  });
+  act(() => {
+    window.dispatchEvent(fgEvent);
+  });
+  expect(fgEvent.defaultPrevented).toBe(true);
+  expect(actions.addTab).toHaveBeenCalledWith(fgUri, "", true);
+  expect(store.get(workstreamStateAtom(id)).layoutMode).toBe("split");
 });

@@ -27,6 +27,7 @@ import { store } from '@nimbalyst/runtime/store';
 import {
   sessionProcessingAtom,
   sessionProcessingStateAtom,
+  sessionHostTurnIdAtom,
   pruneClosedSessionDataAtom,
   sessionDataReleaseListenersAtom,
   reloadSessionDataAtom,
@@ -38,6 +39,8 @@ import {
   sessionLastReadAtom,
   sessionHasPendingInteractivePromptAtom,
   sessionPendingPromptsAtom,
+  promptsAtTurnEndAtom,
+  refreshPendingPromptsAtom,
   sessionRegistryAtom,
   sessionChildrenAtom,
   sessionStoreAtom,
@@ -49,6 +52,7 @@ import {
   type PendingPrompt,
 } from './atoms/sessions';
 import { windowFocusedAtom } from './atoms/windowFocus';
+import { sessionApiRetryAtom } from './atoms/apiRetry';
 import { workstreamActiveChildAtom, workstreamStateAtom } from './atoms/workstreamState';
 import { triggerWorktreeRefreshAtom } from './atoms/gitOperations';
 import { activeWorkspacePathAtom, multiProjectModeAtom, openProjectsAtom } from './atoms/openProjects';
@@ -337,6 +341,7 @@ export function initSessionStateListeners(): () => void {
       type === 'session:error' ||
       type === 'session:interrupted';
     if (isTerminalEvent) {
+      store.set(sessionHostTurnIdAtom(sessionId), null);
       // A session that has stopped is not editing anything, whether it stopped
       // by finishing, by erroring, or by being interrupted. This is the local
       // half of working-set expiry: a session that dies mid-edit without
@@ -345,6 +350,7 @@ export function initSessionStateListeners(): () => void {
       // away, taking every claim it carried with it.
       canvasWorkingSetRegistry.apply({ type: 'disconnect', sessionId });
       store.set(sessionProcessingAtom(sessionId), false);
+      store.set(promptsAtTurnEndAtom(sessionId), new WeakSet(store.get(sessionPendingPromptsAtom(sessionId))));
       store.set(sessionHasPendingInteractivePromptAtom(sessionId), false);
       // Also clear the workspace-scoped streaming flag. The atom looks up
       // workspacePath from `sessionActivityIndexAtom` when not provided, so
@@ -365,12 +371,24 @@ export function initSessionStateListeners(): () => void {
       sessionViewRetention.sweep();
     }
 
+    // #1911: main clears an API retry on the next chunk and when its stream
+    // loop ends. A turn can also end without that (a parked generator, an
+    // independent terminal event), so a turn boundary clears it here too and
+    // retry text never carries into the next turn.
+    if (isTerminalEvent || type === 'session:started') {
+      store.set(sessionApiRetryAtom(sessionId), null);
+    }
+
     if (!ownedWorkspacePath) {
       return;
     }
 
     const resolvedWorkspacePath = ownedWorkspacePath;
     const turnBoundaryTimestamp = typeof event.timestamp === 'number' ? event.timestamp : Date.now();
+
+    if (type === 'session:started' || type === 'session:streaming') {
+      store.set(sessionHostTurnIdAtom(sessionId), event.hostTurnId ?? null);
+    }
 
     switch (type) {
       // Session is actively running
@@ -886,10 +904,8 @@ export function initSessionStateListeners(): () => void {
    */
   const handleToolPermissionResolved = (data: { sessionId: string; requestId: string }) => {
     const { sessionId, requestId } = data;
-    if (!sessionId) return;
-    store.set(sessionHasPendingInteractivePromptAtom(sessionId), false);
-    const current = store.get(sessionPendingPromptsAtom(sessionId));
-    store.set(sessionPendingPromptsAtom(sessionId), current.filter(p => p.promptId !== requestId));
+    if (!sessionId || !requestId) return;
+    store.set(refreshPendingPromptsAtom, sessionId, requestId);
   };
 
   /**

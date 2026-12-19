@@ -23,11 +23,156 @@ import { createStore, Provider as JotaiProvider } from 'jotai';
 import type { TranscriptViewMessage } from '../../../../ai/server/transcript/TranscriptProjector';
 import type { CustomToolWidgetProps } from '../CustomToolWidgets/index';
 import type { InteractiveWidgetHost } from '../CustomToolWidgets/InteractiveWidgetHost';
+import type { ExtensionToolWidgetProps } from '@nimbalyst/extension-sdk';
+import { adaptExtensionToolWidget } from '../../contributions/ExtensionToolWidgetAdapter';
+import { ExtensionToolFallbackFooter, ExtensionToolWidgetContext, ExtensionToolWidgetProvider } from '../../contributions/ExtensionToolWidgetContext';
+import { clearTranscriptToolWidgets, setTranscriptToolWidgets } from '../../contributions/TranscriptToolWidgetContributions';
 import { exitPlanModeDenialReason } from '../../../../ai/exitPlanModeDeferral';
 import { store as globalStore } from '../../../../store/store';
+import { extensionToolWaitsRevisionAtom } from '../../../../store/atoms/extensionToolWaits';
 import { setInteractiveWidgetHost } from '../../../../store/atoms/interactiveWidgetHost';
 
 const { render, screen, fireEvent, waitFor } = rtl;
+
+function interactiveFixture() {
+  const extensionId = 'example.forms';
+  const toolName = 'mcp__nimbalyst-forms__forms_choose';
+  const sessionId = 'fixture-interactive';
+  const identity = { version: 1 as const, extensionId, toolName, callId: 'call-form', waitId: 'wait-form' };
+  const message = makeToolMessage(toolName);
+  message.toolCall!.providerToolCallId = identity.callId;
+  message.toolCall!.extensionInteraction = { identity, presented: { label: 'Approval' } };
+  return { extensionId, toolName, sessionId, identity, message };
+}
+
+it('keeps confirmed answer actions during repeated ownership checks and equivalent transcript reparses', async () => {
+  const { extensionId, toolName, sessionId, identity, message } = interactiveFixture();
+  const firstCheck = Promise.withResolvers<boolean>();
+  const delayedCheck = Promise.withResolvers<boolean>();
+  const invoke = vi.fn().mockReturnValueOnce(firstCheck.promise).mockReturnValue(delayedCheck.promise);
+  vi.stubGlobal('electronAPI', { invoke });
+  const Widget = adaptExtensionToolWidget(({ host }) => <button disabled={!host.submit || !host.cancel}>Respond</button>, extensionId);
+  const source = `extension:${extensionId}`;
+  setTranscriptToolWidgets(source, { [toolName]: Widget });
+  const card = (toolMessage: TranscriptViewMessage) => <Wrapper>
+    <ExtensionToolWidgetProvider sessionId={sessionId}>
+      <Widget message={toolMessage} sessionId={sessionId} isExpanded onToggle={() => {}} />
+    </ExtensionToolWidgetProvider>
+  </Wrapper>;
+  const button = () => screen.getByRole('button', { name: 'Respond' }) as HTMLButtonElement;
+  try {
+    const { rerender } = render(card(message));
+    await rtl.act(async () => { firstCheck.resolve(true); });
+    expect(button().disabled).toBe(false);
+    rtl.act(() => window.dispatchEvent(new Event('focus')));
+    expect(button().disabled).toBe(false);
+    const copied = { ...message, toolCall: { ...message.toolCall!, extensionInteraction: { ...message.toolCall!.extensionInteraction!, identity: { ...identity } } } };
+    rerender(card(copied));
+    rtl.act(() => window.dispatchEvent(new Event('focus')));
+    expect(button().disabled).toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(4);
+    await rtl.act(async () => { delayedCheck.resolve(false); });
+    expect(button().disabled).toBe(true);
+  } finally {
+    rtl.act(() => clearTranscriptToolWidgets(source));
+    vi.unstubAllGlobals();
+  }
+});
+
+it('offers an independent Cancel when the extension widget crashes or the row is absent', async () => {
+  const { extensionId, toolName, sessionId, identity, message } = interactiveFixture();
+  const testStore = createStore();
+  let waits: Array<typeof identity> = [];
+  const invoke = vi.fn(async (channel: string) => {
+    if (channel === 'mcp:extension-tool-awaiting') return true;
+    if (channel === 'mcp:extension-tool-waits') return waits;
+    return { accepted: true };
+  });
+  vi.stubGlobal('electronAPI', { invoke });
+  const { TranscriptToolCard } = await import('../TranscriptToolCard');
+  const source = `extension:${extensionId}`;
+  setTranscriptToolWidgets(source, { [toolName]: adaptExtensionToolWidget(() => { throw new Error('interactive widget crashed'); }, extensionId) });
+  const transcript = (mounted: boolean) => <JotaiProvider store={testStore}>
+    <ExtensionToolWidgetProvider sessionId={sessionId}>
+      {mounted && <TranscriptToolCard toolMsg={message} toolIndex={0} depth={0} isExpanded superseded={false}
+        shared={{ sessionId, onToggleTool: () => {} }} />}
+      <ExtensionToolFallbackFooter />
+    </ExtensionToolWidgetProvider>
+  </JotaiProvider>;
+  try {
+    const { rerender } = render(transcript(true));
+    const card = await screen.findByText('Waiting for input');
+    const cancel = rtl.within(card.closest('.rich-transcript-tool-card')! as HTMLElement).getByRole('button', { name: 'Cancel' });
+    await waitFor(() => expect((cancel as HTMLButtonElement).disabled).toBe(false));
+    rerender(transcript(false));
+    waits = [identity];
+    rtl.act(() => testStore.set(extensionToolWaitsRevisionAtom('other-session'), 1));
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'mcp:extension-tool-waits')).toHaveLength(1);
+    rtl.act(() => testStore.set(extensionToolWaitsRevisionAtom(sessionId), 1));
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('mcp:extension-tool-cancel', sessionId, identity, undefined));
+  } finally {
+    rtl.act(() => clearTranscriptToolWidgets(source));
+    vi.unstubAllGlobals();
+  }
+});
+
+it('rejects both SDK answers when main refuses the action', async () => {
+  const { extensionId, sessionId, message } = interactiveFixture();
+  vi.stubGlobal('electronAPI', { invoke: vi.fn(async (channel: string) =>
+    channel === 'mcp:extension-tool-awaiting' ? true : { accepted: false }) });
+  const observed = vi.fn<(props: ExtensionToolWidgetProps) => null>(() => null);
+  const Widget = adaptExtensionToolWidget(observed, extensionId);
+  try {
+    render(<Wrapper><ExtensionToolWidgetContext.Provider value={{ sessionId, ownsWindow: true }}>
+      <Widget message={message} sessionId={sessionId} isExpanded onToggle={() => {}} />
+    </ExtensionToolWidgetContext.Provider></Wrapper>);
+    await waitFor(() => expect(observed.mock.lastCall?.[0].host.submit).toBeTypeOf('function'));
+    const { host } = observed.mock.lastCall![0];
+    await expect(host.submit!('stale')).rejects.toThrow('no longer accepting input');
+    await expect(host.cancel!()).rejects.toThrow('no longer accepting input');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(['nimtc|call-form|0|1', 'extension-wait:wait-form'])('revalidates and routes a remounted interactive widget with transcript key %s', async providerToolCallId => {
+  const extensionId = 'example.forms';
+  const toolName = 'mcp__nimbalyst-forms__forms_choose';
+  const sessionId = 'fixture-interactive';
+  const identity = { version: 1 as const, extensionId, toolName, callId: 'call-form', waitId: 'wait-form' };
+  const invoke = vi.fn(async (channel: string, ..._args: unknown[]) => channel === 'mcp:extension-tool-awaiting' ? true : { accepted: true });
+  vi.stubGlobal('electronAPI', { invoke });
+  const Widget = adaptExtensionToolWidget(({ host, toolCall }) => (
+    <button onClick={() => { void host.submit?.({ approved: true }); }} disabled={!host.submit}>
+      {toolCall.status} {toolCall.id}
+    </button>
+  ), extensionId);
+  const message = makeToolMessage(toolName);
+  message.toolCall!.providerToolCallId = providerToolCallId;
+  message.toolCall!.extensionInteraction = { identity, presented: { label: 'Approval' } };
+  const card = () => <Wrapper>
+    <ExtensionToolWidgetContext.Provider value={{ sessionId, ownsWindow: false }}>
+      <Widget message={message} sessionId={sessionId} isExpanded fallback={null} onToggle={() => {}} />
+    </ExtensionToolWidgetContext.Provider>
+  </Wrapper>;
+  try {
+    const initial = render(card());
+    const approve = () => screen.getByRole('button', { name: 'awaiting-input call-form' }) as HTMLButtonElement;
+    expect(approve().disabled).toBe(true);
+    await waitFor(() => expect(approve().disabled).toBe(false));
+    initial.unmount();
+    render(card());
+    await waitFor(() => expect(approve().disabled).toBe(false));
+    fireEvent.click(approve());
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'mcp:extension-tool-awaiting')).toEqual([
+      ['mcp:extension-tool-awaiting', sessionId, identity], ['mcp:extension-tool-awaiting', sessionId, identity],
+    ]);
+    expect(invoke).toHaveBeenLastCalledWith('mcp:extension-tool-submit', sessionId, identity, { approved: true });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 // Mock clipboard
 vi.mock('../../../../utils/clipboard', () => ({
@@ -2203,6 +2348,114 @@ describe('ToolCallChanges', () => {
 // ============================================================================
 // UpdateSessionMetaWidget Tests
 // ============================================================================
+
+describe('extension transcript tool widgets', () => {
+  const source = 'extension:com.example.fixture';
+  const name = 'mcp__nimbalyst-fixture__fixture_inspect';
+
+  it('renders the ordinary tool arguments and result after an extension widget crashes', async () => {
+    const { TranscriptToolCard } = await import('../TranscriptToolCard');
+    const crash = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const widget = adaptExtensionToolWidget(() => { throw new Error('fixture widget crashed'); });
+    setTranscriptToolWidgets(source, { [name]: widget });
+    try {
+      render(<Wrapper><TranscriptToolCard
+        toolMsg={makeToolMessage(name, { item: 'fixture input' }, 'fixture tool result')}
+        toolIndex={0}
+        depth={0}
+        isExpanded
+        superseded={false}
+        shared={{ sessionId: 'fixture', onToggleTool: () => {} }}
+      /></Wrapper>);
+
+      expect((await screen.findByText('fixture tool result')).textContent).toBe('fixture tool result');
+      expect(screen.getByText('fixture input').textContent).toBe('fixture input');
+      expect(crash).toHaveBeenCalledWith(
+        expect.stringContaining(`Widget "${name}" crashed`),
+        expect.objectContaining({ error: 'fixture widget crashed' }),
+      );
+    } finally {
+      rtl.act(() => clearTranscriptToolWidgets(source));
+      crash.mockRestore();
+    }
+  });
+
+  it('passes stable call data and opens files from historical cards', async () => {
+    const { TranscriptToolCard } = await import('../TranscriptToolCard');
+    const seen = vi.fn<(props: ExtensionToolWidgetProps) => null>(() => null);
+    const extensionId = 'com.example.fixture';
+    const widget = adaptExtensionToolWidget(seen, extensionId);
+    const tool = makeToolMessage(name, { item: 'fixture input' }, undefined, { sequence: 10 });
+    tool.toolCall!.rawReference = { messageId: 123, ordinal: 1 };
+    const store = createStore();
+    const openFile = vi.fn(async () => undefined);
+    const sessionId = 'fixture-local';
+    const onToggleTool = vi.fn();
+    const card = (message: TranscriptViewMessage) => (
+      <JotaiProvider store={store}>
+        <TranscriptToolCard toolMsg={message} toolIndex={0} depth={0} isExpanded={false} superseded={false}
+          shared={{ sessionId, workspacePath: '/fixture', onToggleTool }} />
+      </JotaiProvider>
+    );
+    const { interactiveWidgetHostAtom } = await import('../../../../store/atoms/interactiveWidgetHost');
+    const invoke = vi.fn().mockResolvedValue({ queuedPromptId: 'local-widget-prompt' });
+    vi.stubGlobal('electronAPI', { invoke });
+    setTranscriptToolWidgets(source, { [name]: widget });
+    try {
+      const { rerender } = render(card(tool));
+      expect(seen.mock.lastCall?.[0].isLive).toBe(false);
+      const local = { openFile };
+      await rtl.act(async () => store.set(interactiveWidgetHostAtom(sessionId), local as unknown as InteractiveWidgetHost));
+      const live = seen.mock.lastCall![0];
+      expect(live).toMatchObject({
+        sessionId,
+        workspacePath: '/fixture',
+        isLive: false,
+        isExpanded: false,
+        toolCall: { id: tool.toolCall?.providerToolCallId, arguments: { item: 'fixture input' }, status: 'running' },
+      });
+      live.onToggle();
+      expect(onToggleTool).toHaveBeenCalledWith(tool.toolCall?.providerToolCallId);
+      live.host.openFile('/fixture/file.md');
+      expect(openFile).toHaveBeenCalledWith('/fixture/file.md');
+      expect(live.host.submit).toBeUndefined();
+      expect(live.host.cancel).toBeUndefined();
+
+      rerender(card({ ...tool, toolCall: { ...tool.toolCall!, status: 'error', result: 'fixture failed', isError: true } }));
+      expect(seen.mock.lastCall?.[0]).toMatchObject({
+        isLive: false,
+        toolCall: { status: 'error', result: 'fixture failed', isError: true },
+      });
+      await expect(seen.mock.lastCall![0].host.sendMessage('next')).resolves.toEqual({ queuedPromptId: 'local-widget-prompt' });
+      expect(invoke).toHaveBeenCalledWith('ai:queueExtensionWidgetMessage', sessionId, {
+        rawReference: { messageId: 123, ordinal: 1 }, extensionId, workspacePath: '/fixture',
+      }, 'next');
+    } finally {
+      rtl.act(() => clearTranscriptToolWidgets(source));
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('uses the ordinary card when the extension adapter itself throws', async () => {
+    const { TranscriptToolCard } = await import('../TranscriptToolCard');
+    const crash = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    setTranscriptToolWidgets(source, { [name]: () => { throw new Error('adapter failed'); } });
+    try {
+      render(<Wrapper><TranscriptToolCard
+        toolMsg={makeToolMessage(name, {}, 'adapter fallback result')}
+        toolIndex={0}
+        depth={0}
+        isExpanded
+        superseded={false}
+        shared={{ sessionId: 'fixture', onToggleTool: () => {} }}
+      /></Wrapper>);
+      expect((await screen.findByText('adapter fallback result')).textContent).toBe('adapter fallback result');
+    } finally {
+      rtl.act(() => clearTranscriptToolWidgets(source));
+      crash.mockRestore();
+    }
+  });
+});
 
 describe('saved Gemini tool widgets', () => {
   async function renderCard(name: string, text: string, args: Record<string, unknown> = {}) {

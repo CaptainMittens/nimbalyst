@@ -7,6 +7,11 @@ import { ModelSelector } from '../ModelSelector';
 import { AIInputControls } from '../AIInputControls';
 import { isOpenModelPickerShortcut } from '../AIInput';
 import { advancedSettingsAtom } from '../../../store/atoms/appSettings';
+import { settingAtom } from '../../../store/atoms/settingAtomFamily';
+import { modelCatalogChangeAtom } from '../../../store/atoms/modelCatalogAtoms';
+import { store } from '@nimbalyst/runtime/store';
+import { sessionStoreAtom } from '../../../store/atoms/sessions';
+import { initSessionListListeners } from '../../../store/listeners/sessionListListeners';
 
 vi.mock('@nimbalyst/runtime/ui/icons/MaterialSymbol', () => ({
   MaterialSymbol: () => null,
@@ -30,8 +35,7 @@ vi.mock('../ContextUsageDisplay', () => ({ ContextUsageDisplay: () => null }));
 
 afterEach(() => cleanup());
 
-function renderModelSelector(ui: React.ReactElement, showDirectChatProviders = false) {
-  const testStore = createStore();
+function renderModelSelector(ui: React.ReactElement, showDirectChatProviders = false, testStore = createStore()) {
   testStore.set(advancedSettingsAtom, {
     ...testStore.get(advancedSettingsAtom),
     showDirectChatProviders,
@@ -44,6 +48,77 @@ function renderModelSelector(ui: React.ReactElement, showDirectChatProviders = f
     ),
   };
 }
+
+it('keeps Codex speed per session, follows other windows, and hides it on unsupported models', async () => {
+  const aiGetModels = vi.fn().mockResolvedValue({ success: true, grouped: {
+    'openai-codex': [
+      { id: 'openai-codex:a', provider: 'openai-codex', name: 'A', supportsCodexFast: true },
+      { id: 'openai-codex:b', provider: 'openai-codex', name: 'B' },
+    ],
+  } });
+  let broadcast!: (sessionId: string, updates: Record<string, unknown>) => void;
+  const on = (channel: string, handler: typeof broadcast) => {
+    if (channel === 'sessions:session-updated') broadcast = handler;
+    return () => {};
+  };
+  const invoke = vi.fn(async (channel: string, id: string, updates: Record<string, unknown>) => {
+    if (channel === 'sessions:update-session-metadata') broadcast(id, updates);
+    return { success: true };
+  });
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels, on, invoke } });
+  const dispose = initSessionListListeners();
+  const picker = (sessionId: string, model = 'a') => (
+    <ModelSelector sessionId={sessionId} currentModel={`openai-codex:${model}`} onModelChange={() => {}} />
+  );
+  const label = 'Codex speed for this session';
+  const speed = () => screen.getByLabelText<HTMLSelectElement>(label);
+  for (const id of ['one', 'two']) {
+    store.set(sessionStoreAtom(id), {
+      id, provider: 'openai-codex', messages: [], createdAt: 1, updatedAt: 1, metadata: { tags: ['work'] },
+    });
+  }
+  try {
+    const view = renderModelSelector(picker('one'), true, store);
+    await screen.findByLabelText(label);
+    expect(speed().value).toBe('');
+    fireEvent.change(speed(), { target: { value: 'priority' } });
+    await waitFor(() => expect(speed().value).toBe('priority'));
+    expect(invoke).toHaveBeenCalledWith('sessions:update-session-metadata', 'one', { codexServiceTier: 'priority' });
+    view.rerender(picker('two'));
+    expect(speed().value).toBe('');
+    act(() => broadcast('two', { codexServiceTier: 'default' }));
+    expect(speed().value).toBe('default');
+    // A hidden model is absent from the picker but the full catalog may
+    // still apply its saved speed. Only resetting to Config is safe here.
+    view.rerender(picker('two', 'hidden'));
+    expect(speed().selectedOptions[0].textContent).toBe('Standard (saved)');
+    expect(Array.from(speed().options).filter(option => !option.disabled).map(option => option.value)).toEqual(['']);
+    view.rerender(picker('one', 'b'));
+    expect(screen.queryByLabelText(label)).toBeNull();
+    view.rerender(picker('one'));
+    expect(speed().value).toBe('priority');
+    invoke.mockResolvedValueOnce({ success: false });
+    fireEvent.change(speed(), { target: { value: 'default' } });
+    await screen.findByRole('alert');
+    expect(speed().value).toBe('priority');
+    fireEvent.change(speed(), { target: { value: '' } });
+    await waitFor(() => expect(speed().value).toBe(''));
+    expect(store.get(sessionStoreAtom('one'))?.metadata).toEqual({ tags: ['work'], codexServiceTier: null });
+    expect(store.get(sessionStoreAtom('two'))?.metadata?.codexServiceTier).toBe('default');
+    view.rerender(picker('one', 'hidden'));
+    expect(screen.queryByLabelText(label)).toBeNull();
+    act(() => broadcast('one', { codexServiceTier: 'priority' }));
+    expect(speed().selectedOptions[0].textContent).toBe('Fast (saved)');
+    expect(speed().selectedOptions[0].disabled).toBe(true);
+    fireEvent.change(speed(), { target: { value: '' } });
+    await waitFor(() => expect(screen.queryByLabelText(label)).toBeNull());
+    expect(invoke).toHaveBeenLastCalledWith('sessions:update-session-metadata', 'one', { codexServiceTier: null });
+  } finally {
+    dispose();
+    cleanup();
+    for (const id of ['one', 'two']) store.set(sessionStoreAtom(id), null);
+  }
+});
 
 describe('AI model picker keyboard controls', () => {
   it('recognizes Cmd/Ctrl+Shift+M as the model-picker shortcut', () => {
@@ -75,6 +150,28 @@ describe('AI model picker keyboard controls', () => {
     fireEvent.click(screen.getByTestId('model-picker'));
     expect(await screen.findByRole('button', { name: 'Haiku' })).toBeTruthy();
     expect(screen.queryByText('Loading models...')).toBeNull();
+  });
+
+  // Endpoint changes are broadcast to every window as a settings change; a
+  // mounted picker must reload rather than keep a stale endpoint list (#1568).
+  it('reloads the catalog when the OpenAI-compatible endpoint list changes', async () => {
+    const aiGetModels = vi.fn().mockResolvedValue({ success: true, grouped: {} });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels } });
+    const testStore = createStore();
+    render(
+      <Provider store={testStore}>
+        <ModelSelector currentModel="claude:haiku" onModelChange={() => {}} />
+      </Provider>,
+    );
+    await waitFor(() => expect(aiGetModels).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      await testStore.set(settingAtom('ai.openAICompatible.endpoints'), [
+        { id: 'ep_1', name: 'Local', baseUrl: 'http://127.0.0.1:8000', manualModelIds: [] },
+      ]);
+    });
+
+    await waitFor(() => expect(aiGetModels).toHaveBeenCalledTimes(2));
   });
 
   it('opens from the input shortcut, then changes models with ArrowDown and Enter', async () => {
@@ -436,5 +533,81 @@ describe('AI input menu handoff', () => {
     for (const key of 'te') fireEvent.keyDown(reopenedPanel, { key });
     await act(async () => { fireEvent.keyDown(reopenedPanel, { key: 'Enter' }); });
     expect(onInsert).toHaveBeenLastCalledWith('Write regression tests', { effort: undefined, model: undefined });
+  });
+});
+
+// #1895: a mounted picker must show what main would answer when the menu
+// opens, and re-read when main announces a provider's catalog changed.
+describe('model picker catalog freshness (#1895)', () => {
+  const catalog = (name: string) => ({
+    success: true,
+    grouped: { 'antigravity-gemini-agent': [{ id: `antigravity-gemini-agent:${name}`, name, provider: 'antigravity-gemini-agent' }] },
+  });
+
+  it('re-reads the catalog when the menu opens', async () => {
+    const aiGetModels = vi.fn().mockResolvedValue(catalog('Gemini Flash (Antigravity CLI)'));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels } });
+
+    renderModelSelector(<ModelSelector currentModel="antigravity-gemini-agent:agy/gemini-flash" onModelChange={() => {}} />, true);
+    await waitFor(() => expect(aiGetModels).toHaveBeenCalledTimes(1));
+    expect(aiGetModels.mock.calls[0]).toEqual([]);
+
+    fireEvent.click(screen.getByTestId('model-picker'));
+    await waitFor(() => expect(aiGetModels).toHaveBeenCalledTimes(2));
+    // The re-read keeps the list on screen rather than a loading row.
+    expect(screen.queryByText('Loading models...')).toBeNull();
+  });
+
+  it('updates an open menu in place once when main announces a catalog change', async () => {
+    const aiGetModels = vi.fn().mockResolvedValue(catalog('Gemini Flash (Antigravity CLI)'));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels } });
+    const testStore = createStore();
+
+    renderModelSelector(<ModelSelector currentModel="antigravity-gemini-agent:agy/gemini-flash" onModelChange={() => {}} />, true, testStore);
+    fireEvent.click(screen.getByTestId('model-picker'));
+    await screen.findByRole('button', { name: 'Gemini Flash (Antigravity CLI)' });
+    const callsBefore = aiGetModels.mock.calls.length;
+
+    aiGetModels.mockResolvedValue(catalog('Gemini 4 Carbon'));
+    act(() => {
+      testStore.set(modelCatalogChangeAtom, { version: 1, provider: 'antigravity-gemini-agent' });
+    });
+
+    expect(await screen.findByRole('button', { name: 'Gemini 4 Carbon' })).toBeTruthy();
+    expect(screen.getByRole('menu')).toBeTruthy();
+    expect(aiGetModels.mock.calls.length).toBe(callsBefore + 1);
+  });
+
+  it('keeps the highlighted option when an open menu refreshes', async () => {
+    const two = {
+      success: true,
+      grouped: { 'antigravity-gemini-agent': [
+        { id: 'antigravity-gemini-agent:agy/gemini-flash', name: 'Gemini Flash', provider: 'antigravity-gemini-agent' },
+        { id: 'antigravity-gemini-agent:gemini-4-neon', name: 'Gemini 4 Neon', provider: 'antigravity-gemini-agent' },
+      ] },
+    };
+    const aiGetModels = vi.fn().mockResolvedValue(two);
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels } });
+    const testStore = createStore();
+
+    renderModelSelector(<ModelSelector currentModel="antigravity-gemini-agent:agy/gemini-flash" onModelChange={() => {}} />, true, testStore);
+    fireEvent.click(screen.getByTestId('model-picker'));
+    const flash = await screen.findByRole('button', { name: 'Gemini Flash' });
+    await waitFor(() => expect(document.activeElement).toBe(flash));
+    fireEvent.keyDown(flash, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Gemini 4 Neon' }));
+
+    aiGetModels.mockResolvedValue({
+      success: true,
+      grouped: { 'antigravity-gemini-agent': [
+        ...two.grouped['antigravity-gemini-agent'],
+        { id: 'antigravity-gemini-agent:gemini-4-carbon', name: 'Gemini 4 Carbon', provider: 'antigravity-gemini-agent' },
+      ] },
+    });
+    act(() => {
+      testStore.set(modelCatalogChangeAtom, { version: 1, provider: 'antigravity-gemini-agent' });
+    });
+    await screen.findByRole('button', { name: 'Gemini 4 Carbon' });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Gemini 4 Neon' }));
   });
 });

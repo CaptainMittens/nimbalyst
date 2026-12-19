@@ -26,9 +26,9 @@ import deepEqual from 'fast-deep-equal';
 import { captureTranscriptMessages, preserveTranscriptMessageIdentity, reconcileTranscriptMessages, warnOnDuplicateUserPrompt } from '../transcriptReconciliation';
 import { sessionLaunchCountsAtom } from './sessionLaunchCounts';
 import { sessionListMetadata } from './sessionListMetadata';
-import { isWorkstreamContainer } from './sessionListFilter';
+import { isWorkstreamContainer, unreadSessionIdsInScope, type SessionListScope } from './sessionListFilter';
 import { workstreamStateAtom, setWorkstreamActiveChildAtom } from './workstreamState';
-import { clearSessionUnreadAtom } from './sessionActivity';
+import { clearSessionUnreadAtom, markSessionUnreadAtom } from './sessionActivity';
 import { aiInputHistoryAtom } from './aiInputUndo';
 
 // SessionMeta is imported from @nimbalyst/runtime (canonical type).
@@ -102,6 +102,9 @@ export const sessionListAtom = atom<SessionInfo[]>([]);
  * whether new messages should mark a session as unread.
  */
 export const activeSessionIdAtom = atom<string | null>(null);
+
+/** Last host turn observed in this window. A processing flag alone cannot identify it. */
+export const sessionHostTurnIdAtom = atomFamily((_sessionId: string) => atom<string | null>(null));
 
 /**
  * Per-session processing state.
@@ -377,27 +380,70 @@ export function isInteractivePromptTool(toolName: string): boolean {
  * answerable (see #1341 and `isStrandedPromptAck` in TranscriptProjector).
  */
 export function hasUnansweredInteractivePrompt(
-  messages: Array<{ type?: string; interactivePrompt?: { status?: string }; toolCall?: { toolName?: string; result?: unknown } }>
+  messages: Array<{
+    type?: string;
+    createdAt?: Date;
+    interactivePrompt?: { status?: string; promptType?: string; requestId?: string };
+    toolCall?: { toolName?: string; result?: unknown; arguments?: Record<string, unknown>; providerToolCallId?: string | null };
+  }>,
+  resolvedPermissions: readonly string[] = [],
+  livePromptAt = 0,
 ): boolean {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
     // Everything before the last user message was superseded by it.
-    if (msg.type === 'user_message') return false;
+    if (msg.type === 'user_message') {
+      return !!msg.createdAt && livePromptAt > new Date(msg.createdAt).getTime();
+    }
+    // A canonical permission can also carry a synthetic ToolPermission call.
+    // Skip the entire row, and use the same fallback ID as ToolPermissionWidget.
+    const requestId = msg.interactivePrompt?.promptType === 'permission_request'
+      ? msg.interactivePrompt.requestId
+      : msg.toolCall?.toolName && stripMcpPrefix(msg.toolCall.toolName) === 'ToolPermission'
+        ? msg.toolCall.arguments?.requestId || msg.toolCall.providerToolCallId
+        : undefined;
+    if (typeof requestId === 'string' && resolvedPermissions.includes(requestId)) continue;
     // Interactive prompts projected from canonical events
     if (msg.type === 'interactive_prompt' && msg.interactivePrompt?.status === 'pending') return true;
     // Interactive tools stored as tool_calls (from TranscriptTransformer)
     if (msg.toolCall?.toolName && isInteractivePromptTool(msg.toolCall.toolName) && !msg.toolCall.result) return true;
   }
-  return false;
+  return livePromptAt > 0;
 }
+
+// A resolve event can beat the transcript update by several refreshes.
+// Keep a bounded history per session across transcript remounts.
+const recentPermissionAnswersAtom = atomFamily((_sessionId: string) => atom<string[]>([]));
+
+// Only the badge disregards earlier live events. Voice mode still uses the
+// original prompt list, and the transcript can still show durable questions.
+export const promptsAtTurnEndAtom = atomFamily((_sessionId: string) =>
+  atom<WeakSet<PendingPrompt> | null>(null)
+);
 
 export const refreshPendingPromptsAtom = atom(
   null,
-  (get, set, sessionId: string) => {
-    // Pending prompts are now rendered from canonical transcript events via widgets.
-    // Update the unified pending interactive prompt state from session messages.
+  (get, set, sessionId: string, resolvedPermissionId?: string) => {
+    const answers = recentPermissionAnswersAtom(sessionId);
+    const pending = sessionPendingPromptsAtom(sessionId);
+    if (resolvedPermissionId) {
+      set(answers, ids => [...ids.filter(id => id !== resolvedPermissionId).slice(-63), resolvedPermissionId]);
+      set(pending, prompts => prompts.filter(p =>
+        p.promptType !== 'permission_request' || p.promptId !== resolvedPermissionId
+      ));
+    }
+    const badge = sessionHasPendingInteractivePromptAtom(sessionId);
     const messages = get(sessionMessagesAtom(sessionId));
-    set(sessionHasPendingInteractivePromptAtom(sessionId), hasUnansweredInteractivePrompt(messages));
+    const resolved = get(answers);
+    // A parallel prompt can arrive via IPC before its row. Do not resurrect
+    // an abandoned prompt after a terminal event or a newer user message.
+    const prompts = get(pending);
+    const latest = prompts[prompts.length - 1];
+    const livePromptAt = latest && get(badge) && !get(promptsAtTurnEndAtom(sessionId))?.has(latest)
+      && (resolved.length || prompts.some(p => p.promptType === 'permission_request'))
+      ? latest.createdAt
+      : undefined;
+    set(badge, hasUnansweredInteractivePrompt(messages, resolved, livePromptAt));
   }
 );
 
@@ -1209,7 +1255,7 @@ export const loadSessionChildrenAtom = atom(
         'sessions:list-children',
         parentSessionId,
         workspacePath,
-        { includeArchived: false }
+        { includeArchived: false, includeUncommittedCounts: false }
       );
       // console.log('[loadSessionChildrenAtom] IPC result:', result);
       // The window may have switched projects while this was in flight.
@@ -1224,7 +1270,9 @@ export const loadSessionChildrenAtom = atom(
         const registry = new Map(get(sessionRegistryAtom));
         for (const child of result.children) {
           set(sessionParentIdAtom(child.id), child.parentSessionId ?? null);
-          registry.set(child.id, { ...registry.get(child.id), ...sessionListMetadata(child, workspacePath) });
+          const metadata = sessionListMetadata(child, workspacePath);
+          if (!metadata.remoteHostDeviceId) metadata.uncommittedCount = registry.get(child.id)?.uncommittedCount ?? 0;
+          registry.set(child.id, { ...registry.get(child.id), ...metadata });
         }
         set(sessionRegistryAtom, registry);
 
@@ -1906,8 +1954,12 @@ export const cleanupSessionAtom = atom(null, (get, set, sessionId: string) => {
   sessionArchivedAtom.remove(sessionId);
   sessionProcessingAtom.remove(sessionId);
   sessionProcessingStateAtom.remove(sessionId);
+  sessionHostTurnIdAtom.remove(sessionId);
   sessionUnreadAtom.remove(sessionId);
   sessionPendingPromptAtom.remove(sessionId);
+  sessionPendingPromptsAtom.remove(sessionId);
+  promptsAtTurnEndAtom.remove(sessionId);
+  recentPermissionAnswersAtom.remove(sessionId);
   sessionHasPendingInteractivePromptAtom.remove(sessionId);
   sessionLastReadAtom.remove(sessionId);
   sessionDraftInputAtom.remove(sessionId);
@@ -1929,6 +1981,22 @@ export const cleanupSessionAtom = atom(null, (get, set, sessionId: string) => {
 export const totalUnreadCountAtom = atom((get) => {
   const sessions = get(sessionListAtom);
   return sessions.filter((s) => get(sessionUnreadAtom(s.id))).length;
+});
+
+/**
+ * Derived: unread session ids in one session list's scope (#1307). The key is a
+ * JSON-encoded `SessionListScope`. Returns the previous array while the set is
+ * unchanged, so the list re-renders only when an unread flag in scope flips.
+ */
+export const sessionListUnreadIdsAtom = atomFamily((scopeKey: string) => {
+  const scope = JSON.parse(scopeKey) as SessionListScope;
+  let previous: string[] = [];
+  return atom((get) => {
+    const next = unreadSessionIdsInScope(get(sessionRegistryAtom), scope, (id) => get(sessionUnreadAtom(id)));
+    if (next.length === previous.length && next.every((id, i) => id === previous[i])) return previous;
+    previous = next;
+    return next;
+  });
 });
 
 /**
@@ -1985,6 +2053,28 @@ export const markSessionReadAtom = atom(null, (get, set, sessionId: string) => {
 export const markSessionsReadAtom = atom(null, (get, set, sessionIds: string[]) => {
   for (const sessionId of new Set(sessionIds)) {
     set(markSessionReadAtom, sessionId);
+  }
+});
+
+/**
+ * Mark sessions as unread by hand (#1201). Sets the same state new output sets
+ * in the background (sessionStateListeners `markBackgroundSessionUnread`), so the
+ * dot, the workspace activity and the phone all show it; opening clears it.
+ */
+export const markSessionsUnreadAtom = atom(null, (get, set, sessionIds: string[]) => {
+  const registry = get(sessionRegistryAtom);
+  for (const sessionId of new Set(sessionIds)) {
+    const sessionType = registry.get(sessionId)?.sessionType;
+    // Containers have no conversation of their own to read.
+    if (sessionType === 'workstream' || sessionType === 'blitz') continue;
+    set(sessionUnreadAtom(sessionId), true);
+    const workspacePath = registry.get(sessionId)?.workspaceId;
+    if (workspacePath) set(markSessionUnreadAtom, { sessionId, workspacePath });
+    window.electronAPI?.invoke('ai:updateSessionMetadata', sessionId, {
+      metadata: { hasUnread: true },
+    }).catch((err: Error) => {
+      console.error('[sessions] Failed to persist unread state:', err);
+    });
   }
 });
 
@@ -2075,6 +2165,17 @@ export const sessionListLoadingAtom = atom<boolean>(false);
 export const sessionListWorkspaceAtom = atom<string | null>(null);
 
 /**
+ * The project whose session list the registry last loaded successfully.
+ * `sessionListLoadingAtom` is false before the first load and after a failed
+ * one, so "the registry is empty" alone does not mean the project has no
+ * sessions; this does, together with an empty registry.
+ */
+export const sessionListLoadedWorkspaceAtom = atom<string | null>(null);
+
+/** True when the registry holds no sessions. */
+export const sessionRegistryEmptyAtom = atom((get) => get(sessionRegistryAtom).size === 0);
+
+/**
  * Show archived sessions toggle.
  */
 export const showArchivedSessionsAtom = atom<boolean>(false);
@@ -2087,6 +2188,28 @@ export const showArchivedSessionsAtom = atom<boolean>(false);
  *   This avoids race conditions when the atom is updated but not yet committed.
  */
 let sessionListRefreshVersion = 0;
+let countsRequestVersion = 0;
+
+export const refreshSessionCountsAtom = atom(null, async (get, set, workspacePath: string) => {
+  if (get(sessionListWorkspaceAtom) !== workspacePath) return;
+  const version = ++countsRequestVersion;
+  try {
+    const result = await window.electronAPI.invoke('sessions:get-uncommitted-counts', workspacePath);
+    if (!result?.success || !result.counts || version !== countsRequestVersion ||
+        get(sessionListWorkspaceAtom) !== workspacePath) return;
+    const current = get(sessionRegistryAtom);
+    let updated: Map<string, SessionMeta> | undefined;
+    for (const [id, session] of current) {
+      const count = result.counts[id] ?? 0;
+      if (session.remoteHostDeviceId || session.uncommittedCount === count) continue;
+      updated ??= new Map(current);
+      updated.set(id, { ...session, uncommittedCount: count });
+    }
+    if (updated) set(sessionRegistryAtom, updated);
+  } catch (error) {
+    console.error('[sessions] Failed to refresh uncommitted counts:', error);
+  }
+});
 
 export const refreshSessionListAtom = atom(
   null,
@@ -2103,6 +2226,7 @@ export const refreshSessionListAtom = atom(
       set(sessionListLoadingAtom, true);
       const result = await window.electronAPI.invoke('sessions:list', workspacePath, {
         includeArchived: showArchived,
+        includeUncommittedCounts: false,
       });
 
       if (get(sessionListWorkspaceAtom) !== workspacePath || refreshVersion !== sessionListRefreshVersion) return;
@@ -2110,8 +2234,11 @@ export const refreshSessionListAtom = atom(
       if (result.success && Array.isArray(result.sessions)) {
         // Map IPC results directly into registry (single pass, no intermediate type)
         const registry = new Map<string, SessionMeta>();
+        const previous = get(sessionRegistryAtom);
         for (const s of result.sessions) {
-          registry.set(s.id, sessionListMetadata(s, workspacePath));
+          const metadata = sessionListMetadata(s, workspacePath);
+          if (!metadata.remoteHostDeviceId) metadata.uncommittedCount = previous.get(s.id)?.uncommittedCount ?? 0;
+          registry.set(s.id, metadata);
 
           // Initialize unread state from database metadata (for cross-device sync)
           if (s.hasUnread) {
@@ -2127,6 +2254,10 @@ export const refreshSessionListAtom = atom(
 
         set(sessionRegistryAtom, registry);
         set(sessionLaunchCountsAtom, result.launchedSessionCounts ?? {});
+        set(sessionListLoadedWorkspaceAtom, workspacePath);
+
+        // Navigation only needs the hierarchy. Update badges once Git finishes.
+        void set(refreshSessionCountsAtom, workspacePath);
       }
     } catch (error) {
       console.error('[sessions] Failed to refresh session list:', error);

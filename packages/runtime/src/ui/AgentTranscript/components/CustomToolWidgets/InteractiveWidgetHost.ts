@@ -397,6 +397,9 @@ export interface InteractiveWidgetHost {
    */
   openFile(filePath: string): Promise<void>;
 
+  /** Whether this window is the renderer that executes this project's extension tools. */
+  ownsExtensionToolWindow?(): Promise<boolean>;
+
   /**
    * Open a page an agent edited: a shared page (`collab://`), a typed page
    * (`tracker://<itemId>` or `collab://tracker-content/<itemId>`) or a Personal
@@ -487,3 +490,16 @@ export const noopInteractiveWidgetHost: InteractiveWidgetHost = {
     console.warn('[InteractiveWidgetHost] No host available for trackEvent');
   },
 };
+
+/**
+ * What a host does with main's answer result (#2126). A host method resolves
+ * only when main accepted the answer, or when the prompt was already answered
+ * elsewhere (the form then shows as answered). Any other failure throws, so
+ * the widget returns to answerable with the user's draft and shows the error.
+ */
+export function throwUnlessAnswerAccepted(result: unknown): void {
+  const r = result as { success?: boolean; alreadyAnswered?: boolean; error?: string } | null | undefined;
+  if (r && r.success === false && r.alreadyAnswered !== true) {
+    throw new Error(r.error || 'The answer could not be saved.');
+  }
+}

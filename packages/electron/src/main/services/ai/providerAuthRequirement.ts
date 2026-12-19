@@ -61,7 +61,7 @@ export function resolveProviderAuthRequirement(
 
     // Each of these authenticates through its own CLI or app login
     // (`codex auth login`, `copilot auth login`, `grok login`,
-    // `cursor-agent login`, the Antigravity app). No API key, and deliberately
+    // `cursor-agent login`, `agy login`). No API key, and deliberately
     // no env-var fallback -- see the standing rule in CLAUDE.md.
     case 'openai-codex':
     case 'openai-codex-acp':
@@ -74,6 +74,11 @@ export function resolveProviderAuthRequirement(
 
     case 'lmstudio':
       // Needs only a base URL, but the provider signature still takes a key.
+      return { ...NEEDS_NO_KEY, placeholderApiKey: 'not-required' };
+
+    case 'openai-compatible':
+      // Each endpoint's optional key is read by the provider from the
+      // credential vault through its endpoint source, not passed here.
       return { ...NEEDS_NO_KEY, placeholderApiKey: 'not-required' };
 
     default: {

@@ -9,7 +9,7 @@
  * - git:status-changed → sessionGitStatusAtom, workspaceUncommittedFilesAtom, worktreeChangedFilesAtom
  * - history:pending-count-changed → sessionPendingReviewFilesAtom
  *
- * Call initFileStateListeners() once in App.tsx on mount.
+ * Pending reviews are also visible in Files mode. Subscribe at app startup.
  */
 
 import { store } from '@nimbalyst/runtime/store';
@@ -231,7 +231,6 @@ export function initFileStateListeners(workspacePath: string): () => void {
   const cleanups: Array<() => void> = [];
   const enrichDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const gitStatusDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const pendingCountDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const sessionFilesFetchTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const SESSION_FILES_FETCH_DEBOUNCE_MS = 250;
   const invalidateFileLinks = createFileSessionLinksInvalidator(key => {
@@ -245,7 +244,6 @@ export function initFileStateListeners(workspacePath: string): () => void {
   // collapse into a single trailing git:get-file-status call per session.
   const sessionGitStatusRefresh = createPerKeyDebouncer(250);
   const GIT_STATUS_DEBOUNCE_MS = 300;
-  const PENDING_COUNT_DEBOUNCE_MS = 250;
 
   // Load all uncommitted files for workspace immediately
   (async () => {
@@ -303,8 +301,12 @@ export function initFileStateListeners(workspacePath: string): () => void {
           // per file edit (see the note below on session-files:updated volume),
           // so coalesce the refresh per session instead of running a full
           // git:get-file-status over the session's edited-file list every time.
+          //
+          // `fresh`: an edit moves no git ref or index, so no change event
+          // invalidated main's shared status snapshot. Without it this refresh
+          // could be answered from a snapshot taken before the edit (#1729).
           sessionGitStatusRefresh.schedule(sessionId, () => {
-            void refreshSessionGitStatus(sessionId);
+            void refreshSessionGitStatus(sessionId, { fresh: true });
           });
 
           // Pending-review state refreshes separately via the debounced
@@ -379,7 +381,9 @@ export function initFileStateListeners(workspacePath: string): () => void {
             store.set(workspaceUncommittedFilesAtom(refreshPath), uncommittedResult.files);
           }
 
-          // 2. Refresh git status for ALL sessions in this workspace
+          // 2. Refresh git status for ALL sessions in this workspace. Main
+          // serves every session's list from one `git status` per repository
+          // for this change event (#1729), so this fan-out costs no spawns.
           const sessionsInWorkspace = Array.from(sessionWorkspaceRegistry.entries())
             .filter(([, wsPath]) => wsPath === refreshPath)
             .map(([sessionId]) => sessionId);
@@ -408,60 +412,43 @@ export function initFileStateListeners(workspacePath: string): () => void {
     })
   );
 
-  // =========================================================================
-  // Pending Review Changed
-  // =========================================================================
-
-  cleanups.push(
-    window.electronAPI.on('history:pending-count-changed', (data: { workspacePath: string; count: number }) => {
-      // Only refresh sessions in the workspace whose pending count actually changed.
-      // The previous fan-out across all registered sessions caused a 200+ call
-      // pile-up when AI sessions tagged many files in succession (each createTag
-      // emits one broadcast).
-      const eventWorkspacePath = data?.workspacePath;
-      if (!eventWorkspacePath) return;
-
-      // Debounce per workspace so a burst of createTag emissions coalesces into
-      // a single refresh pass (mirrors GIT_STATUS_DEBOUNCE_MS behavior).
-      const existingTimer = pendingCountDebounceTimers.get(eventWorkspacePath);
-      if (existingTimer) clearTimeout(existingTimer);
-
-      pendingCountDebounceTimers.set(eventWorkspacePath, setTimeout(async () => {
-        pendingCountDebounceTimers.delete(eventWorkspacePath);
-
-        const sessionsInWorkspace = Array.from(sessionWorkspaceRegistry.entries())
-          .filter(([, wsPath]) => wsPath === eventWorkspacePath)
-          .map(([sessionId]) => sessionId);
-
-        await Promise.all(
-          sessionsInWorkspace.map(async (sessionId) => {
-            try {
-              const pendingFiles: string[] = await window.electronAPI.invoke(
-                'history:get-pending-files-for-session',
-                eventWorkspacePath,
-                sessionId
-              );
-              store.set(setSessionPendingReviewFilesAtom, { sessionId, pendingFiles });
-            } catch (error) {
-              console.error('[fileStateListeners] Failed to fetch pending files for session:', sessionId, error);
-            }
-          })
-        );
-      }, PENDING_COUNT_DEBOUNCE_MS));
-    })
-  );
-
   return () => {
     cleanups.forEach(cleanup => cleanup?.());
     enrichDebounceTimers.forEach(timer => clearTimeout(timer));
     enrichDebounceTimers.clear();
     gitStatusDebounceTimers.forEach(timer => clearTimeout(timer));
     gitStatusDebounceTimers.clear();
-    pendingCountDebounceTimers.forEach(timer => clearTimeout(timer));
-    pendingCountDebounceTimers.clear();
     sessionFilesFetchTimers.forEach(timer => clearTimeout(timer));
     sessionFilesFetchTimers.clear();
     sessionGitStatusRefresh.cancelAll();
+  };
+}
+
+/** The transcript banner is live even if Agent mode has never mounted. */
+export function initPendingReviewListeners(): () => void {
+  const refresh = createPerKeyDebouncer(250);
+  const unsubscribe = window.electronAPI?.on?.('history:pending-count-changed', (data: { workspacePath: string }) => {
+    const workspacePath = data?.workspacePath;
+    if (!workspacePath) return;
+    const key = workspacePath.toLowerCase();
+    refresh.schedule(key, () => {
+      // A case variant is a refresh hint only. Query the registered root so
+      // distinct directories on case-sensitive volumes never share results.
+      for (const [sessionId, registered] of sessionWorkspaceRegistry) {
+        if (registered.toLowerCase() !== key) continue;
+        void window.electronAPI.invoke('history:get-pending-files-for-session', registered, sessionId)
+          .then((pendingFiles: string[]) => {
+            if (sessionWorkspaceRegistry.get(sessionId) === registered) {
+              store.set(setSessionPendingReviewFilesAtom, { sessionId, pendingFiles });
+            }
+          })
+          .catch(() => console.error('[fileStateListeners] Failed to fetch pending files for session:', sessionId));
+      }
+    });
+  });
+  return () => {
+    unsubscribe?.();
+    refresh.cancelAll();
   };
 }
 
@@ -545,8 +532,11 @@ async function enrichEditsWithToolCallMatches(
 
 /**
  * Refresh git status for a specific session's files.
+ *
+ * Pass `fresh` when reacting to a working-tree edit rather than a
+ * `git:status-changed` event; see `GetFileStatusOptions` in main.
  */
-async function refreshSessionGitStatus(sessionId: string): Promise<void> {
+async function refreshSessionGitStatus(sessionId: string, options?: { fresh: boolean }): Promise<void> {
   const workspacePath = sessionWorkspaceRegistry.get(sessionId);
   if (!workspacePath) return;
 
@@ -560,7 +550,7 @@ async function refreshSessionGitStatus(sessionId: string): Promise<void> {
       return relativePath !== null ? relativePath : f.filePath;
     });
 
-    const result = await window.electronAPI.invoke('git:get-file-status', workspacePath, filePaths);
+    const result = await window.electronAPI.invoke('git:get-file-status', workspacePath, filePaths, options);
     if (result.success && result.status) {
       store.set(sessionGitStatusAtom(sessionId), result.status);
     }

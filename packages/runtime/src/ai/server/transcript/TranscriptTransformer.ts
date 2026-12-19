@@ -32,7 +32,7 @@ import type {
   ParseContext,
   CanonicalEventDescriptor,
 } from './parsers/IRawMessageParser';
-import { processDescriptor as processDescriptorShared, stampPromptSource } from './processDescriptor';
+import { processDescriptor as processDescriptorShared, stampDescriptorSources } from './processDescriptor';
 
 // ---------------------------------------------------------------------------
 // Dependencies (injected via interfaces)
@@ -356,8 +356,8 @@ export class TranscriptTransformer {
         return false;
       },
       hasSubagent: (id: string) => subagentEventIds.has(id),
-      findByProviderToolCallId: (id: string) =>
-        this.transcriptStore.findByProviderToolCallId(id, sessionId),
+      findByProviderToolCallId: (id, order) =>
+        this.transcriptStore.findByProviderToolCallId(id, sessionId, order),
       findActiveToolCallByRawProviderId: (rawId: string) =>
         this.transcriptStore.findActiveToolCallByRawProviderId(rawId, sessionId),
     };
@@ -370,8 +370,8 @@ export class TranscriptTransformer {
         for (const msg of page) {
           try {
             const descriptors = await parser.parseMessage(msg, context);
+            stampDescriptorSources(descriptors, msg);
             for (const desc of descriptors) {
-              stampPromptSource(desc, msg);
               const event = await this.processDescriptor(
                 writer,
                 sessionId,
@@ -684,8 +684,8 @@ export class TranscriptTransformer {
       sessionId,
       hasToolCall: (id: string) => toolEventIds.has(id),
       hasSubagent: (id: string) => subagentEventIds.has(id),
-      findByProviderToolCallId: (id: string) =>
-        targetStore.findByProviderToolCallId(id, sessionId),
+      findByProviderToolCallId: (id, order) =>
+        targetStore.findByProviderToolCallId(id, sessionId, order),
       findActiveToolCallByRawProviderId: (rawId: string) =>
         targetStore.findActiveToolCallByRawProviderId(rawId, sessionId),
     };
@@ -696,8 +696,8 @@ export class TranscriptTransformer {
       for (const msg of page) {
         try {
           const descriptors = await parser.parseMessage(msg, context);
+          stampDescriptorSources(descriptors, msg);
           for (const desc of descriptors) {
-            stampPromptSource(desc, msg);
             const event = await this.processDescriptor(writer, sessionId, desc, toolEventIds, subagentEventIds, targetStore);
             if (event) {
               eventsWritten++;

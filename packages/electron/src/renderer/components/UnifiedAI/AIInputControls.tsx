@@ -16,6 +16,7 @@ type MenuName = 'model' | 'effort' | 'actions';
 interface AIInputControlsProps
   extends Pick<
     AIInputProps,
+    | 'sessionId'
     | 'onModeChange'
     | 'provider'
     | 'mode'
@@ -46,6 +47,7 @@ interface AIInputControlsProps
 }
 
 export function AIInputControls({
+  sessionId,
   onModeChange,
   provider,
   mode,
@@ -139,6 +141,7 @@ export function AIInputControls({
         <span style={{ display: 'inline-flex' }}>
           <ModelSelector
             {...menuProps('model')}
+            sessionId={sessionId}
             currentModel={currentModel || ''}
             onModelChange={(modelId) => {
               onModelChange?.(modelId);
@@ -195,6 +198,8 @@ export function AIInputControls({
               workspacePath={workspacePath}
               onInsert={onActionInsert}
               onLaunchNewSession={onLaunchActionInNewSession}
+              sessionProvider={currentProvider ?? provider}
+              sessionHasMessages={sessionHasMessages}
             />
           </span>
         </HelpTooltip>

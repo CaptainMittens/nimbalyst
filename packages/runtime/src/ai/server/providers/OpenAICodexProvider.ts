@@ -5,6 +5,7 @@ import os from 'os';
 import crypto from 'crypto';
 import OpenAI from 'openai';
 import { BaseAgentProvider } from './BaseAgentProvider';
+import type { SteerTurnResult } from '../AIProvider';
 import { buildUserMessageAddition } from './documentContextUtils';
 import { describeUnusableWorkspacePath } from './workspacePreconditions';
 import { DEFAULT_MODELS } from '../../modelConstants';
@@ -23,7 +24,7 @@ import {
 import { AgentCapabilities, BUILTIN_AGENT_CAPABILITIES } from '../agentCapabilities';
 import type { FileChangeFidelity } from '../providerFileTracking';
 import { CodexSDKProtocol } from '../protocols/CodexSDKProtocol';
-import { CodexAppServerProtocol, type CodexAppServerHostBindings } from '../protocols/CodexAppServerProtocol';
+import { CodexAppServerProtocol, type CodexAppServerHostBindings, type CodexAppServerMessage } from '../protocols/CodexAppServerProtocol';
 import {setCodexShellTrackingHost} from '../protocols/codexAppServer/shellTracking';
 import { AgentProtocol, ProtocolEvent, ProtocolSession } from '../protocols/ProtocolInterface';
 import { isNonRenderingAppServerItemStarted } from '../transcript/parsers/CodexAppServerRawParser';
@@ -75,7 +76,9 @@ export type CodexTransport = 'sdk' | 'app-server';
  * separate API key (e.g. ChatGPT-account auth flows through `~/.codex/auth.json`).
  */
 export interface CodexProtocol extends AgentProtocol {
+  sendMessage(session: ProtocolSession, message: CodexAppServerMessage): AsyncIterable<ProtocolEvent>;
   setApiKey?(apiKey: string): void;
+  steerCurrentTurn?(session: ProtocolSession, text: string): Promise<SteerTurnResult>;
 }
 
 interface ProtocolSessionIdleScheduler {
@@ -152,6 +155,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
     // catalog lists a 272k default context window for all of them except
     // 6.1 Terra and 6.2 Sol, which default to 500k.
     { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', contextWindow: 500000, maxTokens: 128000 },
+    { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', contextWindow: 272000, maxTokens: 128000 },
     { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', contextWindow: 272000, maxTokens: 128000 },
     { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', contextWindow: 272000, maxTokens: 128000 },
     { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', contextWindow: 500000, maxTokens: 128000 },
@@ -621,8 +625,14 @@ export class OpenAICodexProvider extends BaseAgentProvider {
       OpenAICodexProvider.getModelsFromSdk(apiKey, deps),
       OpenAICodexProvider.getModelsFromOpenAI(apiKey),
     ]);
-    return OpenAICodexProvider.mergeCatalogModels(
-      catalogModels,
+    // #1895: the menu is what the installed codex reports. The built-in list
+    // is only the fallback for when its model/list is unavailable.
+    const visibleCatalog = catalogModels.filter((model) => !model.hidden);
+    if (visibleCatalog.length > 0) {
+      return OpenAICodexProvider.modelsFromCatalog(visibleCatalog, sdkModels, apiModels);
+    }
+    return OpenAICodexProvider.withUnknownDiscoveredModels(
+      sdkModels,
       OpenAICodexProvider.getPreferredModels(sdkModels, apiModels),
     );
   }
@@ -654,23 +664,55 @@ export class OpenAICodexProvider extends BaseAgentProvider {
   }
 
   /**
-   * Add catalog models the built-in list does not know yet, ahead of the
-   * built-in list, so a model shipped in a newer codex is selectable without
-   * a Nimbalyst release. Hidden catalog entries stay hidden. Built-in models
-   * absent from the catalog are kept: codex hides older models from its
-   * picker but still runs them, and existing sessions may use them.
+   * The codex model/list catalog in codex's own order (#1891, #1895). Hidden
+   * entries are already filtered out by the caller, matching codex's picker.
+   * Context window and output limits come from other discovery sources or the
+   * built-in list when they know the model; the catalog does not report them.
    */
-  static mergeCatalogModels(catalogModels: CodexCatalogModel[], builtInModels: AIModel[]): AIModel[] {
+  static modelsFromCatalog(catalogModels: CodexCatalogModel[], ...metadataSources: AIModel[][]): AIModel[] {
+    const appServer = OpenAICodexProvider.codexTransportResolver?.() !== 'sdk';
+    const metadataById = new Map<string, AIModel>();
+    for (const source of metadataSources) {
+      for (const model of source) {
+        const rawId = OpenAICodexProvider.toRawModelId(model.id);
+        if (rawId && !metadataById.has(rawId)) metadataById.set(rawId, model);
+      }
+    }
+    const seen = new Set<string>();
+    const models: AIModel[] = [];
+    for (const catalogModel of catalogModels) {
+      if (seen.has(catalogModel.id)) continue;
+      seen.add(catalogModel.id);
+      const discovered = metadataById.get(catalogModel.id);
+      const builtIn = OpenAICodexProvider.FALLBACK_MODELS_BY_ID.get(catalogModel.id);
+      const contextWindow = discovered?.contextWindow ?? builtIn?.contextWindow;
+      const maxTokens = discovered?.maxTokens ?? builtIn?.maxTokens;
+      models.push({
+        id: ModelIdentifier.create('openai-codex', catalogModel.id).combined,
+        name: catalogModel.displayName || discovered?.name || builtIn?.name || catalogModel.id,
+        ...(catalogModel.effortLevels ? { effortLevels: catalogModel.effortLevels } : {}),
+        ...(appServer && catalogModel.supportsCodexFast ? { supportsCodexFast: true } : {}),
+        provider: 'openai-codex' as AIProviderType,
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+      });
+    }
+    return models;
+  }
+
+  /**
+   * Fallback roster plus any SDK-reported model the built-in list does not
+   * know, ahead of it, so a model the installed codex reports is never
+   * dropped for missing from the built-in list (#1895).
+   */
+  private static withUnknownDiscoveredModels(discoveredModels: AIModel[], builtInModels: AIModel[]): AIModel[] {
     const known = new Set(builtInModels.map((model) => OpenAICodexProvider.toRawModelId(model.id)));
     const extras: AIModel[] = [];
-    for (const catalogModel of catalogModels) {
-      if (catalogModel.hidden || known.has(catalogModel.id)) continue;
-      known.add(catalogModel.id);
-      extras.push({
-        id: ModelIdentifier.create('openai-codex', catalogModel.id).combined,
-        name: catalogModel.displayName || catalogModel.id,
-        provider: 'openai-codex' as AIProviderType,
-      });
+    for (const model of discoveredModels) {
+      const rawId = OpenAICodexProvider.toRawModelId(model.id);
+      if (!rawId || known.has(rawId)) continue;
+      known.add(rawId);
+      extras.push({ ...model, id: ModelIdentifier.create('openai-codex', rawId).combined, provider: 'openai-codex' as AIProviderType });
     }
     return [...extras, ...builtInModels];
   }
@@ -1099,6 +1141,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
       documentContext, isMetaAgent, workflowPreset, model: this.config?.model ?? undefined,
       sessionDirective: await this.getSessionDirective(sessionId),
       hasOutOfBandNaming: this.isNamedOutOfBand(sessionId, documentContext),
+      coreInstructions: await this.getSessionCoreInstructions(sessionId),
     });
     const { userMessageAddition, messageWithContext } = buildUserMessageAddition(message, documentContext);
     const unsupportedAttachmentHints = attachments?.filter(
@@ -1390,6 +1433,9 @@ export class OpenAICodexProvider extends BaseAgentProvider {
       // Send message using protocol -- adapter parses all events
       for await (const event of this.protocol.sendMessage(session, {
         content: prompt,
+        ...(this.transport === 'app-server' && documentContext?.codexServiceTier && {
+          serviceTierForTurn: documentContext.codexServiceTier,
+        }),
         attachments,
         sessionId,
         mode: documentContext?.mode || 'agent',
@@ -3169,6 +3215,20 @@ export class OpenAICodexProvider extends BaseAgentProvider {
     await this.protocol.compactSession(session);
   }
 
+  async steerCurrentTurn(sessionId: string, message: string): Promise<SteerTurnResult> {
+    const session = this.liveProtocolSessions.get(sessionId);
+    if (!session || this.transport !== 'app-server' || !this.protocol.steerCurrentTurn) {
+      return { delivered: false };
+    }
+    const result = await this.protocol.steerCurrentTurn(session, message);
+    if (result.delivered) {
+      // A persistence failure after acceptance must also preserve the draft.
+      await this.logAgentMessage(sessionId, this.getProviderName(), 'input', JSON.stringify({ prompt: message }),
+        { deliveredMidTurn: true }, false, undefined, true);
+    }
+    return result;
+  }
+
   /** Whether this provider's active transport can compact in-place. */
   supportsCompaction(): boolean {
     return typeof this.protocol.compactSession === 'function';
@@ -3182,6 +3242,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
   getAgentCapabilities(): AgentCapabilities {
     return {
       ...BUILTIN_AGENT_CAPABILITIES['openai-codex'],
+      midTurnInput: this.transport === 'app-server' && typeof this.protocol.steerCurrentTurn === 'function',
       compaction: this.supportsCompaction() ? 'rpc' : 'unsupported',
     };
   }

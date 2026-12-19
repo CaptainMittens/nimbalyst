@@ -1,3 +1,5 @@
+import type { ExtensionPanelPromptSource, ExtensionWidgetPromptSource, McpAppPromptSource, PromptActor } from '../types';
+
 /**
  * Canonical Transcript Event Types
  *
@@ -32,8 +34,16 @@ export interface UserMessagePayload {
    * `promptProvenance.actor` / `promptOrigin`. Absent on rows written before
    * provenance existed and on queued prompts that were never classified.
    */
-  promptActor?: 'human' | 'agent' | 'system';
+  promptActor?: PromptActor;
   promptOrigin?: string;
+  extensionWidget?: Pick<ExtensionWidgetPromptSource, 'extensionId' | 'toolCallId'>;
+  extensionPanel?: Pick<ExtensionPanelPromptSource, 'extensionId' | 'panelId'>;
+  mcpApp?: Pick<McpAppPromptSource, 'serverName' | 'toolCallId'>;
+  /**
+   * In memory only: the `ai_agent_messages` row id of the prompt's input row.
+   * A fork from this message uses it as its boundary (#2117).
+   */
+  rawMessageId?: number;
   attachments?: Array<{
     id: string;
     filename: string;
@@ -41,6 +51,8 @@ export interface UserMessagePayload {
     mimeType: string;
     size: number;
     type: string;
+    /** Set when prompt image retention removed this image's saved bytes. */
+    imageBytesRemovedAt?: string;
   }>;
 }
 
@@ -114,8 +126,15 @@ export interface SystemMessagePayload {
   attachmentDetection?: 'reactive' | 'preflight';
 }
 
+/** A tool call's location in the persisted input/output log. */
+export interface ToolCallRawReference {
+  messageId: number;
+  ordinal: number;
+}
+
 export interface ToolCallPayload {
   toolName: string;
+  rawReference?: ToolCallRawReference;
   toolDisplayName: string;
   status: 'running' | 'completed' | 'error';
   description: string | null;
@@ -305,6 +324,7 @@ export interface ITranscriptEventStore {
   findByProviderToolCallId(
     providerToolCallId: string,
     sessionId: string,
+    order?: 'oldest' | 'latest',
   ): Promise<TranscriptEvent | null>;
   /**
    * Find the most recent active (running/pending) tool_call event whose

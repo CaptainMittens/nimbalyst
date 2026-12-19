@@ -21,6 +21,7 @@ import {
   type UpdateAnalyticsState,
 } from './autoUpdaterUtils';
 import { installAtomFeedFilter } from './electronUpdaterPatch';
+import { markInstallingUpdate } from '../window/windowState';
 import { createWindowsSignatureVerifier } from './windowsSignatureVerifier';
 import {
   chooseInstallMode,
@@ -497,6 +498,7 @@ export class AutoUpdaterService {
         if (analyticsShutdown !== 'complete') log.warn('Analytics shutdown before install:', analyticsShutdown);
         await this.closeDatabaseBeforeQuit();
         AutoUpdaterService.isUpdating = true;
+        markInstallingUpdate();
         app.removeAllListeners('before-quit');
         app.removeAllListeners('window-all-closed');
 
@@ -509,6 +511,7 @@ export class AutoUpdaterService {
       } catch (error) {
         log.error('Failed to quit and install:', error);
         AutoUpdaterService.isUpdating = true;
+        markInstallingUpdate();
         app.removeAllListeners('before-quit');
         app.removeAllListeners('window-all-closed');
         app.relaunch();

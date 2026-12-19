@@ -27,6 +27,7 @@
  */
 
 import React, { useState, useCallback, useMemo } from 'react';
+import { focusPermissionDeny } from '../focusPermissionDeny';
 import { useAtomValue } from 'jotai';
 import type { CustomToolWidgetProps } from './index';
 import { interactiveWidgetHostAtom, getInteractiveWidgetHost } from '../../../../store/atoms/interactiveWidgetHost';
@@ -142,6 +143,8 @@ export const ToolPermissionWidget: React.FC<CustomToolWidgetProps> = ({
           decision: parsed.decision as 'allow' | 'deny',
           scope: parsed.scope as PermissionScope,
           cancelled: parsed.cancelled || false,
+          // Timed out or the turn ended before anyone answered (#1987).
+          expired: parsed.expired === true,
         };
       } catch {
         // Try to infer from string
@@ -272,22 +275,27 @@ export const ToolPermissionWidget: React.FC<CustomToolWidgetProps> = ({
   // Determine display state
   const displayResult = localResult || completedState;
   const displayCancelled = displayResult?.cancelled || false;
+  const displayExpired = (displayResult && 'expired' in displayResult && displayResult.expired === true) || false;
 
   // Show completed state
   if (displayResult || hasResponded) {
-    const statusText = displayCancelled
+    const statusText = displayExpired
+      ? 'Permission Request Expired'
+      : displayCancelled
       ? 'Permission Cancelled'
       : displayResult?.decision === 'allow'
         ? 'Permission Granted'
         : 'Permission Denied';
 
-    const statusColor = displayCancelled
+    const statusColor = displayCancelled || displayExpired
       ? 'text-nim-muted'
       : displayResult?.decision === 'allow'
         ? 'text-nim-success'
         : 'text-nim-error';
 
-    const scopeText = displayResult?.scope === 'always-all'
+    const scopeText = displayExpired
+      ? 'Expired'
+      : displayResult?.scope === 'always-all'
       ? 'All Domains'
       : displayResult?.scope === 'always'
         ? 'Always'
@@ -298,7 +306,7 @@ export const ToolPermissionWidget: React.FC<CustomToolWidgetProps> = ({
     return (
       <div
         data-testid="tool-permission-widget"
-        data-state={displayResult?.decision === 'allow' ? 'granted' : 'denied'}
+        data-state={displayExpired ? 'expired' : displayResult?.decision === 'allow' ? 'granted' : 'denied'}
         className="tool-permission-widget rounded-lg bg-nim-secondary border border-nim overflow-hidden opacity-85"
       >
         <div className="flex items-center gap-2 py-3 px-4 bg-nim-tertiary">
@@ -496,7 +504,7 @@ export const ToolPermissionWidget: React.FC<CustomToolWidgetProps> = ({
           <button
             type="button"
             data-testid="tool-permission-deny"
-            autoFocus={args.defaultToNo === true}
+            ref={args.defaultToNo === true ? button => focusPermissionDeny(button, requestId) : undefined}
             onClick={handleDeny}
             disabled={isSubmitting}
             className="px-3 py-1.5 rounded-md text-[11px] font-medium cursor-pointer border border-nim bg-nim-tertiary text-nim whitespace-nowrap transition-all duration-150 hover:bg-nim-hover disabled:opacity-50 disabled:cursor-not-allowed"

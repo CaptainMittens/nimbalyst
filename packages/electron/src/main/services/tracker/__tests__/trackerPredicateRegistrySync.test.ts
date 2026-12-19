@@ -116,8 +116,8 @@ describe('predicate registry on the team schema lane (NIM-6653)', () => {
   afterEach(() => {
     for (const peer of peers.splice(0)) peer.engine.destroy();
     for (const fn of unregister.splice(0)) fn();
-    // A destroyed engine can still finish a write into tmp, and the delete then
-    // fails with ENOTEMPTY on a loaded machine. maxRetries makes Node try again.
+    // A destroyed engine can still be finishing a write into tmp; under full-suite
+    // load that made rmSync fail with ENOTEMPTY. Node retries that error itself.
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 

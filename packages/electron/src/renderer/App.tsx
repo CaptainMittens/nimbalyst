@@ -47,15 +47,18 @@ import {
 import { ConfirmDialog } from './components/ConfirmDialog/ConfirmDialog';
 import { GlobalHistoryDialog } from './components/HistoryDialog';
 // NOTE: DiscordInvitation, KeyboardShortcutsDialog, ApiKeyDialog now managed by DialogProvider
-// NOTE: WindowsClaudeCodeWarning now managed by DialogProvider
 // NOTE: ErrorDialog now managed by DialogProvider
 import { ErrorToastContainer } from './components/ErrorToast/ErrorToast';
 import { ExtensionPermissionPrompt } from './components/ExtensionPermissions/ExtensionPermissionPrompt';
 import { errorNotificationService } from './services/ErrorNotificationService';
 // NOTE: ProjectSelectionDialog now managed by DialogProvider
-// NOTE: Project-window UnifiedOnboarding is managed by DialogProvider.
-import { WorkspaceManagerOnboarding } from './components/WorkspaceManager/WorkspaceManagerOnboarding';
+import { EmptyWindowApp } from './components/WorkspaceManager/EmptyWindowApp';
+
+// The empty window (no project yet) loads with `?mode=empty` and shows the
+// start page. Main reloads it into the project when one is chosen.
+const isEmptyWindow = new URLSearchParams(window.location.search).get('mode') === 'empty';
 import { AIUsageReport } from './components/AIUsageReport';
+import { YearInReview } from './components/YearInReview';
 import { DatabaseBrowser } from './components/DatabaseBrowser/DatabaseBrowser';
 import { DeveloperDashboard } from './components/DeveloperDashboard/DeveloperDashboard';
 import {
@@ -70,13 +73,24 @@ import { DocumentModelRegistry } from './services/document-model/DocumentModelRe
 import {
   addWorkstreamFileAtom,
   addWorkstreamTrackerAtom,
+  mcpAppResource,
+  openWorkstreamResourceAtom,
   workstreamStateAtom,
 } from './store/atoms/workstreamState';
 import {
   addSessionFullAtom,
+  selectedActiveSessionIdAtom,
   setSelectedWorkstreamAtom,
   initSessionList,
 } from './store/atoms/sessions';
+import { sessionTreeRootId } from './components/AgenticCoding/sessionTreeModel';
+import { MCP_APP_TAB_NAVIGATE, MCP_APP_TAB_OPEN, type McpAppCall, type McpAppTabOpenDetail } from '../shared/mcpAppDisplay';
+import { moveMcpAppToTab } from './services/mcpAppDisplays';
+import {
+  initAgentBrowserTabListeners,
+  parseAgentBrowserTabPath,
+  routeAgentBrowserTab,
+} from './utils/agentBrowserTab';
 import { dispatchCreateNewSession, openWorktreeSessionActionAtom } from './store/actions/sessionHistoryActions';
 import { openSessionInOwningProject } from './store/actions/sessionNotificationNavigation';
 import { NavigationGutter } from './components/NavigationGutter';
@@ -121,12 +135,14 @@ import { initAiCommandListeners } from './store/listeners/aiCommandListeners';
 import { initAppCommandListeners } from './store/listeners/appCommandListeners';
 import { initClaudeUsageListeners } from './store/listeners/claudeUsageListeners';
 import { initPromptSuggestionListeners } from './store/listeners/promptSuggestionListeners';
+import { initApiRetryListeners } from './store/listeners/apiRetryListeners';
 import { initClaudeCliTerminalListeners } from './store/listeners/claudeCliTerminalListeners';
 import { initWindowFocusListeners } from './store/listeners/windowFocusListeners';
 import { initRailProjectListeners } from './store/listeners/railProjectListeners';
 import { initProjectMoveListeners } from './store/listeners/projectMoveListeners';
 import { initCodexUsageListeners } from './store/listeners/codexUsageListeners';
 import { initGeminiUsageListeners } from './store/listeners/geminiUsageListeners';
+import { initModelCatalogListeners } from './store/listeners/modelCatalogListeners';
 import { initFileOpenListeners } from './store/listeners/fileOpenListeners';
 import { initFileChangeListeners } from './store/listeners/fileChangeListeners';
 import { initMcpListeners } from './store/listeners/mcpListeners';
@@ -220,6 +236,7 @@ import { registerCodeExcerptHost } from './plugins/registerCodeExcerptHost';
 import { registerTransclusionHost } from './plugins/registerTransclusionHost';
 import { registerActionButtonHost } from './plugins/registerActionButtonHost';
 import { registerPageKnowledgePlugin } from './plugins/registerPageKnowledgePlugin';
+import { registerRunSheetHost } from './plugins/registerRunSheetHost';
 import { registerExtensionSystem, setExtensionWorkspacePath } from './plugins/registerExtensionSystem';
 import { SettingsView } from './components/Settings/SettingsView';
 import type { SettingsCategory } from './components/Settings/SettingsSidebar';
@@ -247,7 +264,14 @@ import {
 } from './extensions/panels';
 import { registerBuiltinCustomEditors } from './components/CustomEditors/registerBuiltinCustomEditors';
 import { setStorageBackend, getExtensionEditorAPI } from '@nimbalyst/runtime';
-import { store, editorDirtyAtom, makeEditorKey } from '@nimbalyst/runtime/store';
+import { store } from '@nimbalyst/runtime/store';
+import {
+  hasUnsavedWindowChanges,
+  listWindowEditorTabs,
+  runUnsavedCloseFlow,
+  saveDirtyWindowTabs,
+} from './utils/windowEditedState';
+import { useCloseRequestOnce } from './hooks/useCloseRequestOnce';
 import { extensionPanelAIContextAtom } from './store/atoms/extensionPanels';
 import { setDiffTreeGroupByDirectoryAtom, setAgentFileScopeModeAtom, hydrateFileGutterCollapsedAtom } from './store/atoms/projectState';
 import {
@@ -299,11 +323,6 @@ import {
   toggleExpandedTabRequestAtom,
   trackerQuickCreateRequestAtom,
 } from './store/atoms/appCommands';
-import { isCollabUri } from '@nimbalyst/collab-protocol';
-import {
-  collabConnectionStatusAtom,
-  hasCollabUnsyncedChanges,
-} from './store/atoms/collabEditor';
 import {
   initTrackerPanelLayout,
   toggleTrackerSidebarCollapsedAtom,
@@ -363,6 +382,7 @@ if (!pluginsRegistered) {
   registerCodeExcerptHost(); // Repo reads and open-at-line for code excerpts
   registerActionButtonHost(); // Start-session and new-item buttons in pages
   registerPageKnowledgePlugin(); // Marks list source, citation jumps, mark author
+  registerRunSheetHost(); // Live session state in run sheets; answers are written to the file
   pluginsRegistered = true;
 }
 
@@ -370,7 +390,7 @@ export default function App() {
   // if (import.meta.env.DEV) console.log('[App] render');
 
    // IMPORTANT: This state must be declared before the useEffect that uses it
-  // and before any conditional early returns (workspace-manager, usage-report, etc.)
+  // and before any conditional early returns (empty, usage-report, etc.)
   const [extensionsReady, setExtensionsReady] = useState(false);
 
   // Initialize dialog system (must run early, before any dialogs are opened)
@@ -421,8 +441,9 @@ export default function App() {
   useEffect(() => {
     // Multi-project rail state — fire-and-forget so legacy single-project
     // startup is not blocked by IPC. The rail consumers re-render when the
-    // atoms hydrate.
-    initOpenProjects();
+    // atoms hydrate. The start page has no rail: running this there would
+    // restore and re-save the rail with no project to own it.
+    if (!isEmptyWindow) initOpenProjects();
     initWorkspaceStatePruner();
 
     // Extension-contributed agent provider ids are registered with
@@ -435,14 +456,17 @@ export default function App() {
     const cleanupAppCommands = initAppCommandListeners();
     const cleanupClaude = initClaudeUsageListeners();
     const cleanupPromptSuggestion = initPromptSuggestionListeners();
+    const cleanupApiRetry = initApiRetryListeners();
     const cleanupClaudeCliTerminal = initClaudeCliTerminalListeners();
     const cleanupWindowFocus = initWindowFocusListeners();
     const cleanupRailProjects = initRailProjectListeners();
     const cleanupProjectMoves = initProjectMoveListeners();
     const cleanupCodex = initCodexUsageListeners();
     const cleanupGemini = initGeminiUsageListeners();
+    const cleanupModelCatalog = initModelCatalogListeners();
     const cleanupFileOpen = initFileOpenListeners();
     const cleanupFileChange = initFileChangeListeners();
+    const cleanupAgentBrowserTabs = initAgentBrowserTabListeners();
     const cleanupMcp = initMcpListeners();
     const cleanupMenuCommand = initMenuCommandListeners();
     const cleanupNotification = initNotificationListeners();
@@ -495,14 +519,17 @@ export default function App() {
       cleanupAppCommands?.();
       cleanupClaude?.();
       cleanupPromptSuggestion?.();
+      cleanupApiRetry?.();
       cleanupClaudeCliTerminal?.();
       cleanupWindowFocus?.();
       cleanupRailProjects?.();
       cleanupProjectMoves?.();
       cleanupCodex?.();
       cleanupGemini?.();
+      cleanupModelCatalog?.();
       cleanupFileOpen();
       cleanupFileChange?.();
+      cleanupAgentBrowserTabs();
       cleanupMcp?.();
       cleanupMenuCommand?.();
       cleanupNotification?.();
@@ -587,19 +614,8 @@ export default function App() {
   // Document context hook needs to be after tabs - will declare after special window modes
 
   // Handle special window modes
-  if (windowMode === 'workspace-manager') {
-    // Set window title for Workspace Manager
-    React.useEffect(() => {
-      if (window.electronAPI) {
-        window.electronAPI.setTitle('Project Manager - Nimbalyst');
-      }
-    }, []);
-    return (
-      <WorkspaceManagerOnboarding
-        showOnboarding={urlParams.get('onboarding') === '1'}
-        safeMode={urlParams.get('safeMode') === '1'}
-      />
-    );
+  if (windowMode === 'empty') {
+    return <EmptyWindowApp />;
   }
 
   if (windowMode === 'usage-report') {
@@ -610,6 +626,15 @@ export default function App() {
       }
     }, []);
     return <AIUsageReport onClose={() => window.close()} />;
+  }
+
+  if (windowMode === 'year-in-review') {
+    React.useEffect(() => {
+      if (window.electronAPI) {
+        window.electronAPI.setTitle('Year in Review - Nimbalyst');
+      }
+    }, []);
+    return <YearInReview onClose={() => window.close()} />;
   }
 
   if (windowMode === 'database-browser') {
@@ -666,13 +691,11 @@ export default function App() {
   // NOTE: fileTree, sidebarWidth, isNewFileDialogOpen, newFileDirectory, isHistoryDialogOpen moved to EditorMode
   // NOTE: Navigation dialogs (QuickOpen, SessionQuickOpen, PromptQuickOpen, ProjectQuickOpen) are now managed by DialogProvider
   // NOTE: KeyboardShortcutsDialog, DiscordInvitation, FeedbackIntakeDialog, ApiKeyDialog are now managed by DialogProvider
-  // NOTE: WindowsClaudeCodeWarning now managed by DialogProvider via useOnboarding hook
   // Force show trust toast (when user wants to change permission mode)
   const [forceShowTrustToast, setForceShowTrustToast] = useState(false);
   const [sessionToLoad, setSessionToLoad] = useState<{ sessionId: string; workspacePath?: string } | null>(null);
   // NOTE: diffError and projectSelection are now managed by DialogProvider
 
-  // NOTE: UnifiedOnboarding state now managed by DialogProvider via useOnboarding hook
 
   // Claude commands install toast state
   // Commands toast removed - commands now provided via extension-based claude plugins
@@ -800,6 +823,9 @@ export default function App() {
     available: false,
     visible: false,
     mode: 'edited-files',
+    modes: [],
+    extensionPanels: [],
+    filesOnRight: false,
   });
   const [collabPanelState, setCollabPanelState] = useState({
     sidebarCollapsed: false,
@@ -818,7 +844,7 @@ export default function App() {
   useEffect(() => {
     setCollabPanelState({ sidebarCollapsed: false, chatCollapsed: false });
     setPrPanelState({ chatCollapsed: false });
-    setAgentPanelState({ available: false, visible: false, mode: 'edited-files' });
+    setAgentPanelState({ available: false, visible: false, mode: 'edited-files', modes: [], extensionPanels: [], filesOnRight: false });
     setGitActionByRepo({});
   }, [workspacePath]);
 
@@ -927,7 +953,7 @@ export default function App() {
   const goBack = useCallback(() => { if (!navigatePagesHistory(-1)) goBackInWindow(); }, [goBackInWindow]);
   const goForward = useCallback(() => { if (!navigatePagesHistory(1)) goForwardInWindow(); }, [goForwardInWindow]);
 
-  // Onboarding dialogs (UnifiedOnboarding, WindowsClaudeCodeWarning) - managed via DialogProvider
+  // First-run completion and platform prompts (Rosetta, migration consent)
   useOnboarding({
     workspacePath,
     workspaceMode,
@@ -1303,7 +1329,12 @@ export default function App() {
           // No 'Hidden' entry: the split button's toggle half hides the panel,
           // and the selection stays marked while hidden so re-showing restores
           // the last-used mode.
-          options: agentRightPanelOptions(agentPanelState.mode, (mode) => agentModeRef.current?.showRightPanel(mode)),
+          options: agentRightPanelOptions(
+            agentPanelState.modes,
+            agentPanelState.mode,
+            (mode) => agentModeRef.current?.showRightPanel(mode),
+            { filesOnRight: agentPanelState.filesOnRight, extensionPanels: agentPanelState.extensionPanels },
+          ),
         } : undefined,
       };
     }
@@ -1592,23 +1623,9 @@ export default function App() {
     if (!window.electronAPI?.setDocumentEdited) return;
 
     const syncWindowEditedState = () => {
-      const snapshot = tabsRef.current?.getSnapshot?.();
-      const tabs = snapshot
-        ? snapshot.tabOrder
-          .map((tabId: string) => snapshot.tabs.get(tabId))
-          .filter(Boolean)
-        : [];
-
-      const hasUnsavedOrUnsyncedTabs = tabs.some((tab: any) => {
-        if (!tab?.filePath) return false;
-        const isDirty = store.get(editorDirtyAtom(makeEditorKey(tab.filePath)));
-        if (isDirty) return true;
-        if (!isCollabUri(tab.filePath)) return false;
-        const status = store.get(collabConnectionStatusAtom(tab.filePath));
-        return hasCollabUnsyncedChanges(status);
-      });
-
-      window.electronAPI?.setDocumentEdited(hasUnsavedOrUnsyncedTabs);
+      // Every mounted editor set, not only Files mode: an Agent or Pages
+      // editor with unsaved edits keeps the window marked edited.
+      window.electronAPI?.setDocumentEdited(hasUnsavedWindowChanges());
     };
 
     syncWindowEditedState();
@@ -1727,6 +1744,31 @@ export default function App() {
     // CRITICAL: If workspacePath is null, something is very wrong
     if (!workspacePath) {
       console.error('[App.handleWorkspaceFileSelect] ERROR: workspacePath is null/undefined! Cannot open file.');
+      return;
+    }
+
+    // Agent-opened browser tabs (issue #1728) route to the calling agent's own
+    // workstream tab strip (when a session id is attached) or open in the
+    // background in Files without stealing the user's mode or active tab.
+    const agentBrowserTab = parseAgentBrowserTabPath(filePath);
+    if (agentBrowserTab) {
+      if (agentBrowserTab.agentSessionId) {
+        const registry = store.get(sessionRegistryAtom);
+        const workstreamId = registry.has(agentBrowserTab.agentSessionId)
+          ? sessionTreeRootId(agentBrowserTab.agentSessionId, registry)
+          : agentBrowserTab.agentSessionId;
+        // Main names the owning workstream and project; this is the fallback.
+        await routeAgentBrowserTab(filePath, workstreamId);
+        return;
+      }
+      if (agentBrowserTab.foreground) {
+        setActiveMode('files');
+      }
+      if (editorModeRef.current) {
+        await editorModeRef.current.selectFile(filePath, {
+          switchToTab: agentBrowserTab.foreground,
+        });
+      }
       return;
     }
 
@@ -2473,6 +2515,31 @@ export default function App() {
     }
   }, [setActiveMode]);
 
+  useEffect(() => {
+    const open = async (event: Event) => {
+      const { call, resultText } = (event as CustomEvent<{ call: McpAppCall; resultText: string | null }>).detail;
+      if (!workspacePath) return;
+      const before = store.get(selectedWorkstreamAtom(workspacePath));
+      if (activeModeStateRef.current !== 'agent' || !before || store.get(selectedActiveSessionIdAtom(before.id)) !== call.sessionId) {
+        await handleSessionQuickOpenSelect(call.sessionId);
+      }
+      const selection = store.get(selectedWorkstreamAtom(workspacePath));
+      if (store.get(activeWorkspacePathAtom) !== workspacePath || !selection ||
+          store.get(selectedActiveSessionIdAtom(selection.id)) !== call.sessionId) return;
+      const serverName = moveMcpAppToTab(call, resultText);
+      if (serverName === null) return;
+      const workstreamId = selection.id;
+      const resource = mcpAppResource(call);
+      const openTab = new CustomEvent<McpAppTabOpenDetail>(MCP_APP_TAB_OPEN, {
+        detail: { workstreamId, resourceId: resource.resourceId, serverName }, cancelable: true,
+      });
+      if (window.dispatchEvent(openTab)) store.set(openWorkstreamResourceAtom, { workstreamId, resource });
+      store.set(revealWorkstreamEditorAtom, workstreamId);
+    };
+    window.addEventListener(MCP_APP_TAB_NAVIGATE, open);
+    return () => window.removeEventListener(MCP_APP_TAB_NAVIGATE, open);
+  }, [handleSessionQuickOpenSelect, workspacePath]);
+
   // Handle PromptQuickOpen session selection - opens session and scrolls to the selected prompt
   const handlePromptQuickOpenSelect = useCallback(async (sessionId: string, messageTimestamp?: number) => {
     setActiveMode('agent');
@@ -2703,58 +2770,35 @@ export default function App() {
   // React to "confirm close (unsaved)" command. The IPC subscription lives
   // in store/listeners/appCommandListeners.ts.
   const confirmCloseUnsavedVersion = useAtomValue(confirmCloseUnsavedRequestAtom);
-  const confirmCloseUnsavedInitialRef = useRef(confirmCloseUnsavedVersion);
-  useEffect(() => {
-    if (confirmCloseUnsavedVersion === confirmCloseUnsavedInitialRef.current) return;
+  useCloseRequestOnce(confirmCloseUnsavedVersion, async () => {
     if (!window.electronAPI) return;
-
-    const handleConfirmClose = async () => {
-      console.log('[WINDOW CLOSE] Has unsaved changes');
-      const activeFilePath = currentFilePathRef.current;
-      const activeCollabStatus = activeFilePath && isCollabUri(activeFilePath)
-        ? store.get(collabConnectionStatusAtom(activeFilePath))
-        : null;
-      const activeCollabUnsynced = !!activeCollabStatus && hasCollabUnsyncedChanges(activeCollabStatus);
-
-      if (activeCollabUnsynced) {
-        const confirmed = await confirmDialog.confirm({
-          title: 'Unsynced Collaborative Changes',
-          message: activeCollabStatus === 'replaying'
-            ? 'This collaborative document is still replaying local changes to the server. Closing now may delay recovery until you reopen it.'
-            : 'This collaborative document has local changes that have not been confirmed by the server yet. Closing now will keep them queued locally, but they will not sync until you reopen the document and reconnect.',
-          confirmLabel: 'Close Anyway',
-          cancelLabel: 'Keep Editing',
-          destructive: true
+    console.log('[WINDOW CLOSE] Has unsaved changes');
+    const action = await runUnsavedCloseFlow({
+      getTabs: listWindowEditorTabs,
+      askUnsaved: async () => {
+        const choice = await confirmDialog.choose({
+          title: 'Unsaved Changes',
+          message: 'Do you want to save the changes you made? Your changes will be lost if you don\'t save them.',
+          confirmLabel: 'Save',
+          alternateLabel: 'Don\'t Save',
+          cancelLabel: 'Cancel',
+          destructive: false
         });
-
-        if (confirmed) {
-          window.electronAPI?.send?.('close-window-discard');
-        }
-        return;
-      }
-
-      const confirmed = await confirmDialog.confirm({
-        title: 'Unsaved Changes',
-        message: 'Do you want to save the changes you made? Your changes will be lost if you don\'t save them.',
-        confirmLabel: 'Save',
-        cancelLabel: 'Don\'t Save',
-        destructive: false
-      });
-
-      if (confirmed) {
-        // Save
-        if (handleSaveRef.current) {
-          await handleSaveRef.current();
-        }
-        window.electronAPI?.send?.('close-window-save');
-      } else {
-        // Discard
-        window.electronAPI?.send?.('close-window-discard');
-      }
-    };
-
-    void handleConfirmClose();
-  }, [confirmCloseUnsavedVersion, confirmDialog]);
+        return choice === 'confirm' ? 'save' : choice === 'alternate' ? 'discard' : 'cancel';
+      },
+      askUnsynced: (status) => confirmDialog.confirm({
+        title: 'Unsynced Collaborative Changes',
+        message: status === 'replaying'
+          ? 'A collaborative document is still replaying local changes to the server. Closing now may delay recovery until you reopen it.'
+          : 'A collaborative document has local changes that have not been confirmed by the server yet. Closing now will keep them queued locally, but they will not sync until you reopen the document and reconnect.',
+        confirmLabel: 'Close Anyway',
+        cancelLabel: 'Keep Editing',
+        destructive: true
+      }),
+      saveDirtyTabs: saveDirtyWindowTabs,
+    });
+    if (action) window.electronAPI?.send?.(action);
+  });
 
   // React to close-active-tab from the menu. IPC subscription lives in
   // store/listeners/appCommandListeners.ts.
@@ -3341,13 +3385,13 @@ export default function App() {
         message={confirmDialog.options.message}
         confirmLabel={confirmDialog.options.confirmLabel}
         cancelLabel={confirmDialog.options.cancelLabel}
+        alternateLabel={confirmDialog.options.alternateLabel}
         destructive={confirmDialog.options.destructive}
         onConfirm={confirmDialog.handleConfirm}
         onCancel={confirmDialog.handleCancel}
+        onAlternate={confirmDialog.handleAlternate}
       />
       {/* DiscordInvitation is now managed by DialogProvider */}
-      {/* WindowsClaudeCodeWarning is now managed by DialogProvider via useOnboarding hook */}
-      {/* UnifiedOnboarding is now managed by DialogProvider via useOnboarding hook */}
       {/* ClaudeCommandsToast removed - commands now via extension-based plugins */}
       <ErrorToastContainer />
       <DictationPendingOverlay />

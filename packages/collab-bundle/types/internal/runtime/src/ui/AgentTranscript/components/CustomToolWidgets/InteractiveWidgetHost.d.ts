@@ -292,6 +292,8 @@ export interface InteractiveWidgetHost {
      * Open a file in the editor
      */
     openFile(filePath: string): Promise<void>;
+    /** Whether this window is the renderer that executes this project's extension tools. */
+    ownsExtensionToolWindow?(): Promise<boolean>;
     /**
      * Open a page an agent edited: a shared page (`collab://`), a typed page
      * (`tracker://<itemId>` or `collab://tracker-content/<itemId>`) or a Personal
@@ -315,3 +317,10 @@ export interface InteractiveWidgetHost {
     trackEvent(eventName: string, properties?: Record<string, unknown>): void;
 }
 export declare const noopInteractiveWidgetHost: InteractiveWidgetHost;
+/**
+ * What a host does with main's answer result (#2126). A host method resolves
+ * only when main accepted the answer, or when the prompt was already answered
+ * elsewhere (the form then shows as answered). Any other failure throws, so
+ * the widget returns to answerable with the user's draft and shows the error.
+ */
+export declare function throwUnlessAnswerAccepted(result: unknown): void;

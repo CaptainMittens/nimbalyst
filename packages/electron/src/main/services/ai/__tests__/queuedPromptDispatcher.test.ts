@@ -7,9 +7,33 @@ import {
   type ClaimedQueuedPrompt,
   type QueuedPromptStoreLike,
 } from '../queuedPromptDispatcher';
-import { MAX_COALESCED_PROMPTS, mergeClaimedRun } from '../coalesceQueuedPrompts';
+import { MAX_COALESCED_PROMPTS, mergeClaimedRun, selectCoalescibleRun } from '../coalesceQueuedPrompts';
+import { attributeQueuedPrompt } from '@nimbalyst/runtime/ai/server/promptAttribution';
+import { beginSessionStop } from '../sessionStopGeneration';
+import { QUEUED_PROMPT_STOPPED_MESSAGE } from '../../PGLiteQueuedPromptsStore';
 
 describe('queuedPromptDispatcher', () => {
+  it('preserves the MCP App sender and keeps its text separate from the composer', () => {
+    const provenance = { actor: 'mcp-app', origin: 'mcp-app', serverName: 'fixture.app', toolCallId: 'tool-1' };
+    const app = { id: 'app', prompt: 'Selected blue', documentContext: { promptProvenance: provenance } };
+    const user = { id: 'user', prompt: 'My text', documentContext: { promptProvenance: { actor: 'human', origin: 'composer' } } };
+    expect(selectCoalescibleRun([user, app] as ClaimedQueuedPrompt[])).toEqual([user]);
+    expect(selectCoalescibleRun([app, user] as ClaimedQueuedPrompt[])).toEqual([app]);
+    expect(attributeQueuedPrompt(app.prompt, provenance))
+      .toBe('[Nimbalyst: Message from MCP App "fixture.app".]\nSelected blue');
+  });
+  it.each([false, true])('keeps the widget and composer apart in either FIFO order (widget first: %s)', widgetFirst => {
+    const widget = { id: 'widget', prompt: 'Selected blue', documentContext: {
+      promptProvenance: { actor: 'extension', origin: 'extension-widget', extensionId: 'com.test.colors', toolCallId: 'call-1' },
+    } };
+    const user = { id: 'user', prompt: 'My text', documentContext: {
+      promptProvenance: { actor: 'human', origin: 'composer' },
+    } };
+    const rows = (widgetFirst ? [widget, user] : [user, widget]) as ClaimedQueuedPrompt[];
+    expect(selectCoalescibleRun(rows)).toEqual([rows[0]]);
+    expect(mergeClaimedRun([rows[0]])).toEqual(rows[0]);
+    expect(mergeClaimedRun([rows[1]])).toEqual(rows[1]);
+  });
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -105,6 +129,59 @@ describe('queuedPromptDispatcher', () => {
     expect(queueStore.releaseClaim).toHaveBeenCalledExactlyOnceWith('report');
     expect(queueStore.fail).not.toHaveBeenCalled();
     expect(queueStore.complete).not.toHaveBeenCalled();
+  });
+
+  // #1744 (review V2-02): Stop marks the claimed prompt stopped while the
+  // dispatcher is awaiting. Nothing rechecked after the await, so the copied
+  // prompt was sent anyway.
+  it.each(['session start', 'sender title lookup'])('never sends a prompt Stop took during %s', async (phase) => {
+    vi.useFakeTimers();
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => { resume = resolve; });
+    let reached!: () => void;
+    const atPause = new Promise<void>((resolve) => { reached = resolve; });
+    const pause = async () => { reached(); await paused; };
+    const rows = new Map<string, { status: string }>([['p1', { status: 'pending' }]]);
+    const queueStore: QueuedPromptStoreLike = {
+      listPending: vi.fn(async () => [{
+        id: 'p1', prompt: 'queued',
+        documentContext: { promptProvenance: { actor: 'agent', origin: 'session-orchestration', originSessionId: 'parent' } },
+      } as ClaimedQueuedPrompt]),
+      claim: vi.fn(async (id) => {
+        rows.get(id)!.status = 'executing';
+        return { id, prompt: 'queued', documentContext: { promptProvenance: { actor: 'agent', origin: 'session-orchestration', originSessionId: 'parent' } } } as ClaimedQueuedPrompt;
+      }),
+      complete: vi.fn(async () => {}),
+      fail: vi.fn(async () => {}),
+    };
+    const processingSet = new SessionProcessingGuard();
+    const sendMessageHandler = vi.fn(async () => ({ content: 'ok' }));
+    const dispatch = tryClaimAndDispatchNextQueuedPrompt({
+      queueStore, processingSet, sendMessageHandler,
+      continueQueuedPromptChain: vi.fn(async () => {}),
+      logError: vi.fn(), logInfo: vi.fn(), onPromptClaimed: vi.fn(),
+      startSession: vi.fn(phase === 'session start' ? pause : async () => {}),
+      resolveSessionTitle: vi.fn(phase === 'sender title lookup' ? async () => { await pause(); return 'Parent'; } : async () => 'Parent'),
+      targetWindow: { isDestroyed: () => false, webContents: { mainFrame: {} } } as unknown as Electron.BrowserWindow,
+      sessionId: 'stop-session', workspacePath: '/workspace', source: 'drive',
+    });
+    await atPause;
+
+    // What Stop does to the session: note the stop, drop the lease, and mark
+    // the undelivered claim stopped.
+    beginSessionStop('stop-session')();
+    processingSet.delete('stop-session');
+    rows.get('p1')!.status = 'stopped';
+
+    resume();
+    await dispatch;
+    await vi.runAllTimersAsync();
+    expect(sendMessageHandler).not.toHaveBeenCalled();
+    // The row ends stopped, never completed or failed with an error. The
+    // dispatch marks its own claim stopped too, in case the claim landed after
+    // Stop's sweep (#1744).
+    expect(queueStore.complete).not.toHaveBeenCalled();
+    expect(vi.mocked(queueStore.fail).mock.calls).toEqual([['p1', QUEUED_PROMPT_STOPPED_MESSAGE]]);
   });
 
   it('starts the session before dispatching a claimed queued prompt', async () => {

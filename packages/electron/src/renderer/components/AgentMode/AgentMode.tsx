@@ -13,14 +13,25 @@
 
 import React, { forwardRef, useImperativeHandle, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { atom, useAtomValue, useSetAtom } from 'jotai';
-import { moveWorkstreamEditorAtom } from '../../store/atoms/agentFileViewer';
+import { selectAgentRightPanelModeAtom } from '../../store/atoms/agentFileViewer';
+import { agentFilePlacementAtom } from '../../store/atoms/agentFilePlacement';
+import { useWorkstreamRunSheet } from './Overview/useOverviewAutoSelect';
+import { availableAgentRightPanelModes } from './agentRightPanelOptions';
+import { extensionAgentPanelsAtom } from '../../store/atoms/extensionAgentPanels';
+import type { LoadedAgentPanel } from '@nimbalyst/runtime/extensions/ExtensionLoader';
 import { ResizablePanel } from '../AgenticCoding/ResizablePanel';
 import { SessionHistory } from '../AgenticCoding/SessionHistory';
 import { SessionKanbanBoard } from '../TrackerMode/SessionKanbanBoard';
 import { useSuperLoopInit } from '../../hooks/useSuperLoop';
 import { AgentWorkstreamPanel, type AgentWorkstreamPanelRef } from './AgentWorkstreamPanel';
 import { WorkstreamEmptyState } from '../AgenticCoding/WorkstreamEmptyState';
-import { sessionRegistryAtom, selectedActiveSessionIdAtom, workstreamSessionsAtom } from '../../store/atoms/sessions';
+import {
+  sessionRegistryAtom,
+  selectedActiveSessionIdAtom,
+  workstreamSessionsAtom,
+  sessionListLoadedWorkspaceAtom,
+  sessionRegistryEmptyAtom,
+} from '../../store/atoms/sessions';
 import {
   selectedWorkstreamAtom,
   setSelectedWorkstreamAtom,
@@ -49,7 +60,6 @@ import {
   workstreamFilesSidebarVisibleAtom,
   workstreamRightPanelModeAtom,
   toggleWorkstreamFilesSidebarAtom,
-  setWorkstreamRightPanelModeAtom,
   type AgentRightPanelMode,
 } from '../../store/atoms/workstreamState';
 import { blitzAnalysisCreatedAtom } from '../../store/atoms/blitz';
@@ -59,6 +69,7 @@ import { initFileTreeListeners } from '../../store/listeners/fileTreeListeners';
 import { initSessionListListeners } from '../../store/listeners/sessionListListeners';
 import { initSessionTranscriptListeners } from '../../store/listeners/sessionTranscriptListeners';
 import { initTrayListeners, trayNewSessionRequestAtom } from '../../store/listeners/trayListeners';
+import { subscribeTabStepRequests } from '../../store/listeners/tabNavigationListeners';
 import { initDeepLinkListeners } from '../../store/listeners/deepLinkListeners';
 import {
   requestOpenSessionAtom,
@@ -74,6 +85,7 @@ import {
   selectSessionActionAtom,
   openSessionInTabActionAtom,
   createNewSessionActionAtom,
+  openFirstSessionInEmptyProjectActionAtom,
   createNewWorktreeSessionActionAtom,
   createWorktreeSessionCoreActionAtom,
   addSessionToWorktreeActionAtom,
@@ -97,6 +109,10 @@ export interface AgentModePanelState {
   available: boolean;
   visible: boolean;
   mode: AgentRightPanelMode;
+  /** The modes the pane switcher offers, in order; the window menu lists the same. */
+  modes: AgentRightPanelMode[];
+  extensionPanels: LoadedAgentPanel[];
+  filesOnRight: boolean;
 }
 
 export interface AgentModeProps {
@@ -159,8 +175,7 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
   const selectedWorkstreamId = selectedWorkstream?.id ?? null;
   const setSelectedWorkstream = useSetAtom(setSelectedWorkstreamAtom);
   const toggleFilesSidebar = useSetAtom(toggleWorkstreamFilesSidebarAtom);
-  const setRightPanelMode = useSetAtom(setWorkstreamRightPanelModeAtom);
-  const moveEditor = useSetAtom(moveWorkstreamEditorAtom);
+  const selectRightPanelMode = useSetAtom(selectAgentRightPanelModeAtom);
   const rightPanelVisible = useAtomValue(
     workstreamFilesSidebarVisibleAtom(selectedWorkstreamId ?? '__no_workstream__'),
   );
@@ -173,16 +188,33 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
   );
   const selectedAgentRole = useAtomValue(selectedAgentRoleAtom);
   const isSelectedMetaAgent = selectedWorkstreamId !== null && selectedAgentRole === 'meta-agent';
+  const filesOnRight = useAtomValue(agentFilePlacementAtom) === 'right';
+  // The same lookup the pane reads, so the window menu offers the same modes.
+  const { lookup: runSheetLookup } = useWorkstreamRunSheet(
+    workspacePath,
+    selectedWorkstreamId && !isSelectedMetaAgent ? selectedWorkstreamId : '',
+  );
+  const extensionPanels = useAtomValue(extensionAgentPanelsAtom);
+  const rightPanelModes = useMemo(
+    () => availableAgentRightPanelModes({ selected: rightPanelMode, filesOnRight, lookup: runSheetLookup, extensionPanels }),
+    [rightPanelMode, filesOnRight, runSheetLookup, extensionPanels],
+  );
 
   useEffect(() => {
     onPanelStateChange?.({
       available: selectedWorkstreamId !== null && !isSelectedMetaAgent,
       visible: selectedWorkstreamId !== null && !isSelectedMetaAgent && rightPanelVisible,
       mode: rightPanelMode,
+      modes: rightPanelModes,
+      extensionPanels,
+      filesOnRight,
     });
   }, [
+    extensionPanels,
+    filesOnRight,
     isSelectedMetaAgent,
     onPanelStateChange,
+    rightPanelModes,
     rightPanelVisible,
     rightPanelMode,
     selectedWorkstreamId,
@@ -502,6 +534,14 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
     }
   }, [requestedSessionId, setRequestedSessionId, dispatchOpenSessionInTab]);
 
+  // View > Next Tab / Previous Tab. Editor and Collab mode register the same
+  // menu events through useTabNavigationShortcuts; Agent mode had none (#1671).
+  // The menu events arrive through one central listener (IPC_LISTENERS.md).
+  useEffect(() => {
+    if (!isActive) return;
+    return subscribeTabStepRequests((offset) => workstreamPanelRef.current?.stepTab(offset));
+  }, [isActive]);
+
   // Expose ref methods. All implementations dispatch to action atoms; the
   // setter identities returned by useSetAtom are stable, so the deps array
   // does not churn.
@@ -519,12 +559,8 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
     reopenLastClosedSession: () => {
       // TODO: Implement closed session stack
     },
-    nextTab: () => {
-      // TODO: Implement tab navigation
-    },
-    previousTab: () => {
-      // TODO: Implement tab navigation
-    },
+    nextTab: () => workstreamPanelRef.current?.stepTab(1),
+    previousTab: () => workstreamPanelRef.current?.stepTab(-1),
     toggleRightPanel: () => {
       if (selectedWorkstreamId && !isSelectedMetaAgent) {
         toggleFilesSidebar(selectedWorkstreamId);
@@ -532,14 +568,8 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
     },
     showRightPanel: (mode: AgentRightPanelMode) => {
       if (selectedWorkstreamId && !isSelectedMetaAgent) {
-        if (mode === 'file-viewer') {
-          moveEditor({ workstreamId: selectedWorkstreamId, placement: 'right' });
-          return;
-        }
-        setRightPanelMode({ workstreamId: selectedWorkstreamId, mode });
-        if (!rightPanelVisible) {
-          toggleFilesSidebar(selectedWorkstreamId);
-        }
+        // The window menu: the same pick as the pane switcher.
+        selectRightPanelMode({ workstreamId: selectedWorkstreamId, mode });
       }
     },
     toggleEditorMaximized: () => {
@@ -551,10 +581,8 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
     dispatchCreateNewWorktreeSession,
     dispatchOpenSessionInTab,
     isSelectedMetaAgent,
-    rightPanelVisible,
     selectedWorkstreamId,
-    setRightPanelMode,
-    moveEditor,
+    selectRightPanelMode,
     toggleFilesSidebar,
   ]);
 
@@ -575,6 +603,17 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
     lastQuickOpenSeenRef.current = sessionQuickOpenRequested;
     onOpenQuickSearch?.();
   }, [sessionQuickOpenRequested, onOpenQuickSearch]);
+
+  // Agent mode in a project with no sessions opens a new session. The action
+  // checks that this project's list has loaded and is empty, and runs once.
+  const openFirstSession = useSetAtom(openFirstSessionInEmptyProjectActionAtom);
+  const sessionListLoadedFor = useAtomValue(sessionListLoadedWorkspaceAtom);
+  const hasNoSessions = useAtomValue(sessionRegistryEmptyAtom);
+  const hasSelection = !!selectedWorkstream;
+  useEffect(() => {
+    if (!isActive || hasSelection || !hasNoSessions || sessionListLoadedFor !== workspacePath) return;
+    void openFirstSession(workspacePath);
+  }, [isActive, hasSelection, hasNoSessions, sessionListLoadedFor, workspacePath, openFirstSession]);
 
   // A workstream container with no visible (unarchived) sessions has nothing to
   // show; it gets its own empty state instead of the session panel.
@@ -619,6 +658,9 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
       />
     )
   ) : (
+    // No session selected. A project with no sessions does not stay here: the
+    // effect above opens a new session, so a new user lands in the ordinary
+    // session view rather than a screen of its own.
     <div className="agent-mode-empty flex flex-col items-center justify-center h-full gap-4 text-nim-muted">
       <p className="m-0 text-sm">Select a session or create a new one to get started</p>
       <button

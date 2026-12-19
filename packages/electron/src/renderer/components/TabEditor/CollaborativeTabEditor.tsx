@@ -104,8 +104,12 @@ import { useLexicalSelectionContext } from '../../hooks/useLexicalSelectionConte
 import { teamMemberDisplayName } from '../../utils/teamMemberDisplayName';
 import { SearchReplaceStateManager, isLexicalSearchEditor } from '@nimbalyst/runtime/plugins/SearchReplace';
 import { hasEditorFind, registerEditorFindHandler } from './editorFindCommand';
+import { registerHeadingRevealHandler } from './editorRevealCommand';
+import { revealMarkdownHeading } from '@nimbalyst/runtime/editor/markdown/revealMarkdownHeading';
 import { markDocViewed } from '../../hooks/useDocUnread';
 import { recordDocOpened } from '../../store/atoms/collabDiscovery';
+import { getDisabledShortcuts } from '../../keyboard/isShortcut';
+import { createCollabSaveKeyHandler } from './collabSaveShortcut';
 import { exportCollabRecoveryPlaintext, getCollabContentAdapter } from '@nimbalyst/collab-adapters';
 import { errorNotificationService } from '../../services/ErrorNotificationService';
 import { UnifiedEditorHeaderBar } from './UnifiedEditorHeaderBar';
@@ -1204,17 +1208,10 @@ export const CollaborativeTabEditor: React.FC<CollaborativeTabEditorProps> = ({
     // The parent TabEditor also wires Cmd+S via onManualSaveReady, but its
     // React handler runs on bubble and Lexical can stop propagation before
     // it fires.
-    const isMac = /Mac/i.test(navigator.userAgent);
-    const onKeyDown = (event: KeyboardEvent) => {
-      const isAppModifier = isMac ? event.metaKey : event.ctrlKey;
-      if (!isAppModifier || event.altKey || event.shiftKey || event.key.toLowerCase() !== 's') {
-        return;
-      }
-
-      event.preventDefault();
-      event.stopPropagation();
-      void runManualSave();
-    };
+    const onKeyDown = createCollabSaveKeyHandler(() => { void runManualSave(); }, {
+      isMac: /Mac/i.test(navigator.userAgent),
+      disabled: getDisabledShortcuts,
+    });
 
     root.addEventListener('keydown', onKeyDown, true);
     return () => root.removeEventListener('keydown', onKeyDown, true);
@@ -1319,6 +1316,17 @@ export const CollaborativeTabEditor: React.FC<CollaborativeTabEditorProps> = ({
       }
     });
   }, [filePath]);
+
+  // A `#heading` link to this document (#2084): scroll to the heading once
+  // its editor has it. Collab content arrives asynchronously, so the heading
+  // element may not exist yet when the request drains; the handler polls
+  // briefly and stops when this editor unmounts.
+  useEffect(() => {
+    return registerHeadingRevealHandler(filePath, (anchor) => {
+      const editor = lexicalEditorRef.current;
+      return !!editor && revealMarkdownHeading({ editor, anchor });
+    });
+  }, [filePath]);
   // Why an extension editor is (un)available. The unavailable cases are kept
   // distinct so the recipient is told which extension the document needs --
   // see collabEditorAvailability.ts.
@@ -1330,7 +1338,7 @@ export const CollaborativeTabEditor: React.FC<CollaborativeTabEditorProps> = ({
       fileExtension: activeConfig.fileExtension,
       title: activeConfig.title,
       editorId: activeConfig.editorId,
-      findRegistration: (name) => findPageEditorRegistration(name, { documentType, editorId: activeConfig.editorId }),
+      findRegistration: (name) => findPageEditorRegistration(name, { documentType, editorId: activeConfig.editorId, fileExtension: activeConfig.fileExtension }),
     });
   }, [documentType, fileName, activeConfig.editorId, activeConfig.fileExtension, activeConfig.title]);
 

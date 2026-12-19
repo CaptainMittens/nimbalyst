@@ -26,10 +26,14 @@ import type { ExitPlanModeDeferral } from '@nimbalyst/runtime/ai/exitPlanModeDef
 import { agentCapabilitiesForProviderType } from '@nimbalyst/runtime/ai/server/agentCapabilities';
 import type { ToolCallDiffLoadResult } from '@nimbalyst/runtime/ai/server/transcript';
 import { AgentTranscriptPanel } from '@nimbalyst/runtime/ui/AgentTranscript/components/AgentTranscriptPanel';
+import { McpAppToolCardContext } from '@nimbalyst/runtime/ui/AgentTranscript/contributions/McpAppToolCardContext';
+import { McpAppCard } from '../McpApps/McpAppCard';
 import type { TranscriptFileLocation } from '@nimbalyst/runtime/ui/AgentTranscript/components/MarkdownRenderer';
 import { ClaudeCliTerminalStrip } from './ClaudeCliTerminalStrip';
 import { ClaudeCliNotInstalledNotice } from './ClaudeCliNotInstalledNotice';
+import { AgyRequiredNotice } from './AgyRequiredNotice';
 import type { HunkSelection, InteractiveWidgetHost, PermissionScope } from '@nimbalyst/runtime/ui/AgentTranscript/components/CustomToolWidgets/InteractiveWidgetHost';
+import { throwUnlessAnswerAccepted } from '@nimbalyst/runtime/ui/AgentTranscript/components/CustomToolWidgets/InteractiveWidgetHost';
 import type { TodoItem } from '@nimbalyst/runtime/ui/AgentTranscript/types';
 import { isToolLikeMessage } from '@nimbalyst/runtime/ui/AgentTranscript/utils/messageTypeHelpers';
 import type { AIInputRef } from './AIInput';
@@ -51,6 +55,11 @@ import { PendingReviewBanner } from '../AIChat/PendingReviewBanner';
 import { WakeupBanner } from '../AIChat/WakeupBanner';
 import { HarnessStopBar } from '../AIChat/HarnessStopBar';
 import { HarnessCodexGapBanner } from '../AIChat/HarnessCodexGapBanner';
+import { AgentReadinessStrip } from '../AgentReadiness/AgentReadinessStrip';
+import { ensureTrustBeforeSend } from '../ProjectTrustToast/trustGate';
+import { ClaudeSignInDialogHost } from '../AgentReadiness/ClaudeSignInDialog';
+import { FIRST_SESSION_FALLBACK_MODELS, agentReadinessByIdAtom, otherReadyAgents, startClaudeSignInAtom } from '../../store/atoms/agentReadiness';
+import { LoginRequiredActionsContext, type LoginRequiredActions } from '@nimbalyst/runtime/ui/AgentTranscript/components/LoginRequiredWidget';
 import { McpLockdownBanner } from '../AIChat/McpLockdownBanner';
 import type { AIMode } from './ModeTag';
 // Note: ExitPlanMode, AskUserQuestion, and ToolPermission use inline widgets via InteractiveWidgetHost (in runtime package)
@@ -63,6 +72,7 @@ import { type SerializableDocumentContext } from '../../hooks/useDocumentContext
 import { serializeEditorContextItemsForIpc } from './editorContextSerialization';
 import { isClaudeCliTerminalSession } from './claudeCliInputRouting';
 import { expandSessionMentions } from './sessionMentions';
+import { BUSY_SEND_PLACEHOLDERS, resolveBusySendAction, steerDelivery, submitWhileBusy } from './busySendRouting';
 import { diffTreeGroupByDirectoryAtom, setDiffTreeGroupByDirectoryAtom } from '../../store/atoms/projectState';
 import { openSettingsCommandAtom } from '../../store/atoms/settingsNavigation';
 import {
@@ -112,9 +122,10 @@ import {
   clearSessionError,
   loadInitialQueuedPrompts,
 } from '../../store';
-import { streamCompletionSignalAtom } from '../../store/atoms/sessionTranscript';
+import { streamCompletionSignalAtom, sessionStoppedPromptsAtom, sessionUnconfirmedSteersAtom } from '../../store/atoms/sessionTranscript';
 import { sessionBackgroundTasksAtom } from '../../store/atoms/sessionBackgroundTasks';
-import { sessionPromptAdditionsAtom, sessionLastSubmitAtAtom, sessionDraftLocalModifiedAtAtom, nextOptimisticId } from '../../store/atoms/sessions';
+import { sessionPromptAdditionsAtom, sessionLastSubmitAtAtom, sessionDraftLocalModifiedAtAtom, sessionHostTurnIdAtom, nextOptimisticId } from '../../store/atoms/sessions';
+import { sessionApiRetryAtom } from '../../store/atoms/apiRetry';
 import { sessionViewRetention } from '../../store/sessionViewRetention';
 import { clearAIInputHistoryAtom } from '../../store/atoms/aiInputUndo';
 import {
@@ -128,6 +139,8 @@ import {
   MAX_CLI_TERMINAL_HEIGHT,
 } from '../../store/atoms/terminals';
 import { scrollToTeammateAtom, scrollToMessageAtom, requestOpenSessionAtom } from '../../store/atoms/agentMode';
+import { createNewSessionActionAtom, forkSessionFromMessageActionAtom } from '../../store/actions/sessionHistoryActions';
+import { FORK_FROM_MESSAGE_PROVIDERS } from '@nimbalyst/runtime/ai/server/forkFromMessageProviders';
 import { trackSendWallEvent } from '../../utils/sendWallAnalytics';
 import {
   bucketPromptLength,
@@ -138,16 +151,20 @@ import {
 import { setAgentModeSettingsAtom, showPromptAdditionsAtom, hasExternalEditorAtom, externalEditorNameAtom, openInExternalEditorAtom, defaultAgentModelAtom, effortDefaultsAtom, recordEffortChoiceAtom, defaultThinkingModeAtom, chatShowToolCallsAtom, developerModeAtom } from '../../store/atoms/appSettings';
 import { persistSessionMetadataUpdate, supportsEffortLevel, supportsThinkingToggle, parseEffortLevel, resolveThinkingMode, type EffortLevel, type ThinkingMode } from '../../utils/modelUtils';
 import { buildPlanImplementationPrompt, resolvePlanFilePath } from '../../utils/pathUtils';
-import { resolveTranscriptClickPath } from '../../utils/resolveTranscriptClickPath';
+import { openTranscriptFile } from '../../utils/resolveTranscriptClickPath';
 import { openAgentEditedPage } from '../../utils/agentEditedPage';
 import { saveSessionArchived } from '../../utils/saveSessionArchived';
 import { autoCommitEnabledAtom, setAutoCommitEnabledAtom } from '../../store/atoms/autoCommitAtoms';
 import { settingAtom } from '../../store/atoms/settingAtomFamily';
 import { diffPeekSizeAtom, setDiffPeekSizeAtom } from '../../store/atoms/diffPeekSizeAtoms';
 import { registerSessionWorkspace, loadInitialSessionFileState } from '../../store/listeners/fileStateListeners';
+import { openProjectsAtom } from '../../store/atoms/openProjects';
 import { sessionFileEditsAtom } from '../../store/atoms/sessionFiles';
 import { SESSION_PHASE_COLUMNS, setSessionPhaseAtom, type SessionPhase } from '../../store/atoms/sessionKanban';
 import { mergeRestoredPromptIntoDraft } from '../../../shared/restoredDraft';
+
+const activeMcpApps = { Card: McpAppCard, enabled: true };
+const archivedMcpApps = { Card: McpAppCard, enabled: false };
 
 /**
  * Detect a metadata value that's the artifact of `{...stringValue, ...}` -
@@ -414,14 +431,21 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   // Declared, not guessed: 'unsupported' hides the Compact affordance instead
   // of offering a button that silently does nothing (#1252).
   const compactionSupport = agentCapabilitiesForProviderType(provider).compaction;
+  // #1978: what Enter does while a turn runs. Defaults to queue.
+  const busySendBehavior = useAtomValue(settingAtom('ai.busySendBehavior'));
+  const providerTakesMidTurnInput = agentCapabilitiesForProviderType(provider).midTurnInput;
+  const steerIsTurnBound = agentCapabilitiesForProviderType(provider).midTurnInputTurnBound === true;
   const tokenUsage = useAtomValue(sessionTokenUsageAtom(sessionId));
   const isDataLoading = useAtomValue(sessionLoadingAtom(sessionId));
   const loadError = useAtomValue(sessionLoadErrorAtom(sessionId));
   const chatShowToolCalls = useAtomValue(chatShowToolCallsAtom);
+  const chatShowMessageTimes = useAtomValue(settingAtom('ai.chatShowMessageTimes')) as boolean;
   const [aiMode, setAiMode] = useAtom(sessionModeAtom(sessionId));
   const [currentModel, setCurrentModel] = useAtom(sessionModelAtom(sessionId));
   const [isArchived, setIsArchived] = useAtom(sessionArchivedAtom(sessionId));
   const [isProcessing, setIsProcessing] = useAtom(sessionProcessingAtom(sessionId));
+  const openProjects = useAtomValue(openProjectsAtom);
+  const ownsExtensionToolTurn = openProjects.some(project => project.path === workspacePath);
   const hasPendingInteractivePrompt = useAtomValue(sessionHasPendingInteractivePromptAtom(sessionId));
   const backgroundTasks = useAtomValue(sessionBackgroundTasksAtom(sessionId));
   const worktreeId = useAtomValue(sessionWorktreeIdAtom(sessionId));
@@ -620,11 +644,16 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   const [promptAdditions, setPromptAdditions] = useAtom(sessionPromptAdditionsAtom(sessionId));
   // Queued prompts - centralized in atom, updated by sessionTranscriptListeners
   const [queuedPrompts, setQueuedPrompts] = useAtom(sessionQueuedPromptsAtom(sessionId));
+  // Prompts a Stop took out of the queue (#1744); listed, never run.
+  const [stoppedPrompts, setStoppedPrompts] = useAtom(sessionStoppedPromptsAtom(sessionId));
+  const [unconfirmedSteers, setUnconfirmedSteers] = useAtom(sessionUnconfirmedSteersAtom(sessionId));
 
   // ============================================================
   // DB-derived pending prompts (durable across session switches/restarts)
   // ============================================================
   const pendingPrompts = useAtomValue(sessionPendingPromptsAtom(sessionId));
+  // #1911: an API retry in progress, for the waiting indicator.
+  const apiRetry = useAtomValue(sessionApiRetryAtom(sessionId));
   const refreshPendingPrompts = useSetAtom(refreshPendingPromptsAtom);
   const respondToPrompt = useSetAtom(respondToPromptAtom);
 
@@ -910,7 +939,9 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         // that opens the Codex auth section in settings; the raw error string
         // becomes the widget's fallback subtitle.
         const extra: Partial<TranscriptViewMessage> = {};
-        if (sessionError.isAuthError) extra.isAuthError = true;
+        // An agy sign-in error is not a Claude login: AgyRequiredNotice offers
+        // the Gemini sign-in, so the Claude login widget must not render.
+        if (sessionError.isAuthError && !sessionError.isAgyLoginRequired) extra.isAuthError = true;
         if (sessionError.isCodexAuthRequired) extra.isCodexAuthRequired = true;
         const errorMessage = makeOptimisticError(
           `Error: ${sessionError.message}`,
@@ -1058,8 +1089,8 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     setDraftAttachments(prev => prev.filter(a => a.id !== attachmentId));
   }, [setDraftAttachments]);
 
-  const handleQueue = useCallback(async (message: string) => {
-    if (!message.trim() || isQueueing) return;
+  const handleQueue = useCallback(async (message: string, steerDraft?: string): Promise<boolean> => {
+    if (!message.trim() || isQueueing) return false;
     setIsQueueing(true);
 
     try {
@@ -1069,7 +1100,9 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
 
       // Read attachments imperatively — we don't subscribe to keep typing
       // from re-rendering the entire transcript.
-      const currentAttachments = store.get(sessionDraftAttachmentsAtom(sessionId)) ?? [];
+      // A steer awaiting its acknowledgement had no attachments. Any added
+      // since then belong to the next draft, even if this one was refused.
+      const currentAttachments = steerDraft === undefined ? store.get(sessionDraftAttachmentsAtom(sessionId)) ?? [] : [];
 
       // Keep each submission's authorship/context and stable queue position.
       // Delete-and-recreate merging can race a claim or absorb an agent report.
@@ -1088,15 +1121,38 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       }]);
 
       setLastSubmitAt(Date.now());
+      if (steerDraft !== undefined && store.get(sessionDraftInputAtom(sessionId)) !== steerDraft) return true;
       setDraftInput('');
-      setDraftAttachments([]);
+      if (steerDraft === undefined) setDraftAttachments([]);
       clearAIInputHistory(sessionId);
+      return true;
     } catch (error) {
       console.error('[SessionTranscript] Failed to queue prompt:', error);
+      return false;
     } finally {
       setIsQueueing(false);
     }
   }, [sessionId, getEffectiveDocumentContext, setDraftInput, setDraftAttachments, setLastSubmitAt, isQueueing, clearAIInputHistory]);
+
+  // Send now: interrupt the running turn and run the queue. Shared by the
+  // queue list's Send now and the interrupt choice for Enter while busy (#1978).
+  const sendQueuedNow = useCallback(async () => {
+    try {
+      // Two-step send-now: (1) interrupt the current turn (graceful for
+      // Claude Code, hard abort for other providers via the BaseAIProvider
+      // default); (2) explicitly trigger queue processing. The natural
+      // completion-handler path also triggers it, and the server's
+      // sessionsProcessingQueue guard de-dupes, so this is safe to call.
+      // We don't rely on the isLoading auto-effect because session:completed
+      // may race or, in some edge cases, may not fire cleanly after abort.
+      await window.electronAPI.invoke('ai:interruptCurrentTurn', sessionId);
+      if (workspacePath) {
+        await window.electronAPI.invoke('ai:triggerQueueProcessing', sessionId, workspacePath, 'send-now');
+      }
+    } catch (error) {
+      console.error('[SessionTranscript] Failed to interrupt for send-now:', error);
+    }
+  }, [sessionId, workspacePath]);
 
   // What the composer looked like when this session opened. Once per session,
   // not per render: we are trying to explain why people do not act on a screen,
@@ -1125,7 +1181,10 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   const handleSend = useCallback(async () => {
     // Read draft state imperatively — we deliberately don't subscribe to
     // these atoms in SessionTranscript (see SessionAIInput).
-    const currentDraftInput = store.get(sessionDraftInputAtom(sessionId)) ?? '';
+    let currentDraftInput = store.get(sessionDraftInputAtom(sessionId)) ?? '';
+    // Capture with the draft, before any await. Looking up the current turn
+    // at IPC entry could redirect a correction to the next queued prompt.
+    const steerTarget = steerIsTurnBound ? [store.get(sessionHostTurnIdAtom(sessionId))] : [];
 
     // The send wall: this event is the denominator, so it fires before every
     // guard below, including the CLI branch that returns without ever reaching
@@ -1154,6 +1213,25 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     if (!sessionData) {
       blocked('no_session_data');
       return;
+    }
+
+    // Trust (plan section 4): a never-configured folder with its own
+    // configuration, or an agent without a checker on default-sourced trust,
+    // waits for one click in the bottom notice. The draft stays in the
+    // composer and the message goes once the user clicks. A running turn has
+    // already passed this gate.
+    if (!isLoading && workspacePath) {
+      const proceed = await ensureTrustBeforeSend(workspacePath, typeof provider === 'string' ? provider : null);
+      if (!proceed) {
+        blocked('trust_not_confirmed');
+        return;
+      }
+      // The user may have edited the draft while the notice waited.
+      currentDraftInput = store.get(sessionDraftInputAtom(sessionId)) ?? '';
+      if (!currentDraftInput.trim()) {
+        blocked('empty_draft');
+        return;
+      }
     }
 
     // claude-code-cli (subscription, NIM-806): the genuine `claude` CLI runs in
@@ -1216,8 +1294,42 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     }
 
     if (isLoading) {
-      handleQueue(currentDraftInput.trim());
-      blocked('queued_while_loading');
+      const busyMessage = currentDraftInput.trim();
+      // #1978: queue (default), interrupt and send, or steer into the running
+      // turn. Only a definite refusal is safe to queue for Codex.
+      const action = resolveBusySendAction(busySendBehavior, {
+        midTurnInput: providerTakesMidTurnInput,
+        hasAttachments: (store.get(sessionDraftAttachmentsAtom(sessionId)) ?? []).length > 0,
+      });
+      await submitWhileBusy({
+        action,
+        submitting: submittingRef,
+        steer: async () => {
+          const steerMessage = expandSessionMentions(busyMessage, store.get(sessionRegistryAtom));
+          const result = await window.electronAPI
+            .invoke('ai:steerCurrentTurn', sessionId, steerMessage, ...steerTarget)
+            .catch((error: unknown) => {
+              console.error('[SessionTranscript] Failed to steer the running turn:', error);
+              return null;
+            });
+          return steerDelivery(result, steerIsTurnBound);
+        },
+        queue: () => handleQueue(busyMessage, action === 'steer' && steerIsTurnBound ? currentDraftInput : undefined),
+        sendQueuedNow,
+        onUnconfirmed: () => {
+          // Leave the persisted draft alone. Keep the original selectable
+          // even when the user continued editing during the RPC.
+          setUnconfirmedSteers(prev => [...prev, busyMessage]);
+        },
+        onSteered: () => {
+          setLastSubmitAt(Date.now());
+          if (steerIsTurnBound && store.get(sessionDraftInputAtom(sessionId)) !== currentDraftInput) return;
+          setDraftInput('');
+          clearAIInputHistory(sessionId);
+          resetHistory(sessionId);
+        },
+        blocked,
+      });
       return;
     }
 
@@ -1389,7 +1501,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       }
       setIsProcessing(false);
     }
-  }, [sessionId, sessionData, isLoading, getEffectiveDocumentContext, aiMode, workspacePath, setDraftInput, setDraftAttachments, setLastSubmitAt, resetHistory, updateSessionStore, handleQueue, setIsProcessing, messages, sessionHasMessages, startedCliSessionId, mode, onClearSession, onClearAgentSession, clearAIInputHistory, provider, recordClaudeActivity]);
+  }, [sessionId, sessionData, isLoading, getEffectiveDocumentContext, aiMode, workspacePath, setDraftInput, setDraftAttachments, setLastSubmitAt, resetHistory, updateSessionStore, handleQueue, setIsProcessing, messages, sessionHasMessages, startedCliSessionId, mode, onClearSession, onClearAgentSession, clearAIInputHistory, provider, recordClaudeActivity, busySendBehavior, providerTakesMidTurnInput, sendQueuedNow, setUnconfirmedSteers]);
 
   // Launch a sibling session from a `launch: new-session` action prompt.
   // Builds the originating-session mention prefix here (in the renderer) so the
@@ -1462,14 +1574,26 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   }, [provider, sessionId, setIsProcessing, recordClaudeActivity]);
 
   const handleFileClick = useCallback((filePath: string, location?: TranscriptFileLocation) => {
-    const baseDir = sessionWorktreePath ?? workspacePath;
-    onFileClick?.(resolveTranscriptClickPath(filePath, baseDir), location);
+    openTranscriptFile(filePath, location, sessionWorktreePath ?? workspacePath, {
+      onFileClick,
+      openInWorkspace: (absolutePath) => {
+        window.electronAPI.invoke('workspace:open-file', { workspacePath, filePath: absolutePath })
+          .catch((error: unknown) => console.error('[SessionTranscript] Failed to open file:', absolutePath, error));
+      },
+    });
   }, [onFileClick, sessionWorktreePath, workspacePath]);
 
   const setRequestOpenSession = useSetAtom(requestOpenSessionAtom);
   const handleOpenSession = useCallback((targetSessionId: string) => {
     setRequestOpenSession(targetSessionId);
   }, [setRequestOpenSession]);
+
+  // "Fork from here" on user messages: Claude Agent sessions only (#2117).
+  const forkFromMessage = useSetAtom(forkSessionFromMessageActionAtom);
+  const canForkFromMessage = !!provider && FORK_FROM_MESSAGE_PROVIDERS.has(provider);
+  const handleForkFromMessage = useCallback((message: TranscriptViewMessage) => {
+    void forkFromMessage({ sessionId, message });
+  }, [forkFromMessage, sessionId]);
 
   const handleOpenInExternalEditor = useCallback((filePath: string) => {
     openInExternalEditor(filePath);
@@ -1578,23 +1702,21 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     }
   }, [setDraftInput]);
 
+  // A stopped prompt's row stays in the database as stopped; dismissing only
+  // takes it off the list (#1744).
+  const handleDismissStoppedPrompt = useCallback((id: string) => {
+    setStoppedPrompts(prev => prev.filter(p => p.id !== id));
+  }, [setStoppedPrompts]);
+
+  const handleEditStoppedPrompt = useCallback((id: string, prompt: string) => {
+    setStoppedPrompts(prev => prev.filter(p => p.id !== id));
+    setDraftInput(prev => prev.trim().length > 0 ? `${prev}\n\n${prompt}` : prompt);
+    inputRef.current?.focus();
+  }, [setStoppedPrompts, setDraftInput]);
+
   const handleSendNowQueuedPrompt = useCallback(async (_id: string, _prompt: string) => {
-    try {
-      // Two-step send-now: (1) interrupt the current turn (graceful for
-      // Claude Code, hard abort for other providers via the BaseAIProvider
-      // default); (2) explicitly trigger queue processing. The natural
-      // completion-handler path also triggers it, and the server's
-      // sessionsProcessingQueue guard de-dupes, so this is safe to call.
-      // We don't rely on the isLoading auto-effect because session:completed
-      // may race or, in some edge cases, may not fire cleanly after abort.
-      await window.electronAPI.invoke('ai:interruptCurrentTurn', sessionId);
-      if (workspacePath) {
-        await window.electronAPI.invoke('ai:triggerQueueProcessing', sessionId, workspacePath, 'send-now');
-      }
-    } catch (error) {
-      console.error('[SessionTranscript] Failed to interrupt for send-now:', error);
-    }
-  }, [sessionId, workspacePath]);
+    await sendQueuedNow();
+  }, [sendQueuedNow]);
 
   const handleCloseAndArchive = useCallback(async () => {
     // The helper shows an error message itself if the save fails. Stop here so the screen never says "archived" when it was not saved.
@@ -1858,25 +1980,25 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
 
       // AskUserQuestion operations
       askUserQuestionSubmit: async (questionId: string, answers: Record<string, string>) => {
-        await window.electronAPI.invoke('claude-code:answer-question', { questionId, answers, sessionId });
+        throwUnlessAnswerAccepted(await window.electronAPI.invoke('claude-code:answer-question', { questionId, answers, sessionId }));
         track('ask_user_question_answered', {
           numQuestions: Object.keys(answers).length,
         });
       },
       askUserQuestionCancel: async (questionId: string) => {
-        await window.electronAPI.invoke('claude-code:cancel-question', { questionId, sessionId });
+        throwUnlessAnswerAccepted(await window.electronAPI.invoke('claude-code:cancel-question', { questionId, sessionId }));
         track('ask_user_question_cancelled');
       },
 
       // RequestUserInput operations - durable prompt path
       requestUserInputSubmit: async (promptId: string, answers) => {
-        await window.electronAPI.invoke('messages:respond-to-prompt', {
+        throwUnlessAnswerAccepted(await window.electronAPI.invoke('messages:respond-to-prompt', {
           sessionId,
           promptId,
           promptType: 'request_user_input_request' as const,
           response: { answers, cancelled: false },
           respondedBy: 'desktop' as const,
-        });
+        }));
         // Counts of each field type, no PII.
         const fieldTypeCounts: Record<string, number> = {};
         for (const a of Object.values(answers)) {
@@ -1889,13 +2011,13 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         refreshPendingPrompts(sessionId);
       },
       requestUserInputCancel: async (promptId: string) => {
-        await window.electronAPI.invoke('messages:respond-to-prompt', {
+        throwUnlessAnswerAccepted(await window.electronAPI.invoke('messages:respond-to-prompt', {
           sessionId,
           promptId,
           promptType: 'request_user_input_request' as const,
           response: { answers: {}, cancelled: true },
           respondedBy: 'desktop' as const,
-        });
+        }));
         track('request_user_input_cancelled');
         refreshPendingPrompts(sessionId);
       },
@@ -2232,6 +2354,9 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       },
 
       // Common operations
+      ownsExtensionToolWindow: () => window.electronAPI.invoke(
+        'extensions:owns-tool-window', workspacePath, sessionWorktreePath ?? undefined,
+      ),
       openFile: async (filePath: string) => {
         if (onFileClick) {
           onFileClick(filePath);
@@ -2283,6 +2408,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       getAttachmentStagingGitignoreStatus: (...args) => liveHostRef.current!.getAttachmentStagingGitignoreStatus!(...args),
       retryAttachmentStaging: (...args) => liveHostRef.current!.retryAttachmentStaging!(...args),
       openAttachmentSettings: (...args) => liveHostRef.current!.openAttachmentSettings!(...args),
+      ownsExtensionToolWindow: () => liveHostRef.current!.ownsExtensionToolWindow!(),
       openFile: (...args) => liveHostRef.current!.openFile(...args),
       openPage: (...args) => liveHostRef.current!.openPage!(...args),
       revealCommandTerminal: (...args) => liveHostRef.current!.revealCommandTerminal!(...args),
@@ -2293,7 +2419,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     return () => {
       unregisterInteractiveWidgetHost(sessionId, proxy);
     };
-  }, [sessionId, workspacePath, worktreeId]);
+  }, [sessionId, workspacePath, worktreeId, sessionWorktreePath]);
 
   // Feature flags
   const enableSlashCommands = supportsWorkspaceSlashCommands(provider);
@@ -2309,7 +2435,9 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     return (
       <div className="rich-transcript-empty-extras w-full max-w-[640px] flex flex-col items-center gap-6">
         <InlineTipDisplay
-          onInsertPrompt={provider === 'claude-code' ? handleCommandSelect : undefined}
+          onInsertPrompt={handleCommandSelect}
+          slashCommands={provider === 'claude-code'}
+          surfaceKey={sessionId}
         />
         {provider === 'claude-code' && (
           <SlashCommandSuggestions
@@ -2556,6 +2684,26 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     transcriptTeammates,
   ]);
 
+  // Sign-in actions for the transcript's login widget. The runtime widget
+  // takes them as props (through this context) and never reads Electron atoms.
+  const startClaudeSignIn = useSetAtom(startClaudeSignInAtom);
+  const createNewSessionForAgent = useSetAtom(createNewSessionActionAtom);
+  const readinessById = useAtomValue(agentReadinessByIdAtom);
+  const loginRequiredActions = useMemo<LoginRequiredActions>(() => ({
+    onSignIn: () => { void startClaudeSignIn('transcript_login_widget'); },
+    // A started session cannot change agent, so "use another agent" opens a
+    // new session on it. Only in Agent mode, where sessions are first-class.
+    readyAgents: mode === 'agent'
+      ? otherReadyAgents(readinessById, 'claude-code')
+        .filter((agent) => FIRST_SESSION_FALLBACK_MODELS[agent.id])
+        .map((agent) => ({
+          id: agent.id,
+          label: agent.label,
+          onUse: () => { void createNewSessionForAgent({ model: FIRST_SESSION_FALLBACK_MODELS[agent.id] }); },
+        }))
+      : [],
+  }), [mode, readinessById, startClaudeSignIn, createNewSessionForAgent]);
+
   // Loading state
   if (!sessionData) {
     if (!isDataLoading && loadError) {
@@ -2595,6 +2743,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   }
 
   return (
+    <LoginRequiredActionsContext.Provider value={loginRequiredActions}>
     <div
       style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden', minHeight: 0 }}
       data-session-id={sessionId}
@@ -2605,6 +2754,11 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
           panel variant. */}
       {provider === 'claude-code-cli' && claudeCliInstalled === false && (
         <ClaudeCliNotInstalledNotice variant="banner" />
+      )}
+
+      {/* Gemini turn blocked on the Antigravity CLI: install or sign in. */}
+      {provider === 'antigravity-gemini-agent' && (
+        <AgyRequiredNotice sessionId={sessionId} workspacePath={workspacePath} />
       )}
 
       {/* Main transcript area - hidden when collapsed.
@@ -2628,20 +2782,26 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
                 : 0,
           }}
         >
+          <McpAppToolCardContext.Provider value={isArchived ? archivedMcpApps : activeMcpApps}>
           <AgentTranscriptPanel
             ref={transcriptPanelRef}
             sessionId={sessionId}
             sessionData={sessionData}
             todos={todos}
             isProcessing={isLoading}
+            ownsExtensionToolTurn={ownsExtensionToolTurn}
             hasPendingInteractivePrompt={hasPendingInteractivePrompt}
+            pendingQuestionPrompts={pendingPrompts}
+            apiRetry={apiRetry}
             onFileClick={handleFileClick}
             onOpenSession={handleOpenSession}
+            onForkFromMessage={canForkFromMessage ? handleForkFromMessage : undefined}
             hideSidebar={hideSidebar || mode === 'chat'}
             showFloatingActions={mode === 'agent'}
             workspacePath={workspacePath}
             initialSettings={{
               showToolCalls: chatShowToolCalls,
+              showMessageTimes: chatShowMessageTimes,
               compactMode: false,
               collapseTools: false,
               showThinking: true,
@@ -2680,6 +2840,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
             phaseColumns={SESSION_PHASE_COLUMNS}
             onSetPhase={handleSetPhase}
           />
+          </McpAppToolCardContext.Provider>
         </div>
       )}
 
@@ -2819,14 +2980,37 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       )}
 
       {/* Queue display */}
+      {unconfirmedSteers.length > 0 && (
+        <div role="alert" className="unconfirmed-steers px-3 py-2 text-sm text-nim-primary bg-nim-secondary">
+          Codex may have received the following text. It was not queued. Check before resending.
+          <div className="select-text whitespace-pre-wrap break-words max-h-[20vh] overflow-y-auto">
+            {unconfirmedSteers.map((text, i) => <p key={i}>{text}</p>)}
+          </div>
+          <button type="button" className="text-nim-accent" onClick={() => setUnconfirmedSteers([])}>Dismiss</button>
+        </div>
+      )}
       <PromptQueueList
         queue={queuedPrompts}
         onCancel={handleCancelQueuedPrompt}
         onEdit={handleEditQueuedPrompt}
         onSendNow={isLoading && !isClaudeCliTerminalSession(provider) ? handleSendNowQueuedPrompt : undefined}
+        stopped={stoppedPrompts}
+        onDismissStopped={handleDismissStoppedPrompt}
+        onEditStopped={handleEditStoppedPrompt}
       />
 
       {/* Note: All interactive prompts (ToolPermission, ExitPlanMode, AskUserQuestion) use inline widgets in transcript */}
+
+      {/* Agent sign-in strip: only when the selected agent is known signed
+          out (never on 'unknown'). The agent can be swapped only before the
+          session has started. */}
+      {!isArchived && (
+        <AgentReadinessStrip
+          model={typeof currentModel === 'string' ? currentModel : null}
+          surface={mode === 'chat' ? 'files_chat' : 'agent_session'}
+          onSwitchModel={sessionHasMessages ? undefined : handleModelChange}
+        />
+      )}
 
       {/* Input area — wrapped so the draftInput subscription doesn't
           re-render the entire SessionTranscript on every keystroke. */}
@@ -2847,7 +3031,11 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
           // Undefined lets AIInput build the default, which names the configured send key.
           mode === 'chat'
             ? "Ask a question. @ for files, @@ for sessions, / for commands"
-            : undefined
+            : isLoading && !isClaudeCliTerminalSession(provider)
+              && resolveBusySendAction(busySendBehavior, { midTurnInput: providerTakesMidTurnInput, hasAttachments: false }) !== 'queue'
+              // #1978: name what Enter does when the user chose something other than queueing.
+              ? BUSY_SEND_PLACEHOLDERS[resolveBusySendAction(busySendBehavior, { midTurnInput: providerTakesMidTurnInput, hasAttachments: false })]
+              : undefined
         }
         mode={aiMode as AIMode}
         onModeChange={handleAIModeChange}
@@ -2877,13 +3065,18 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         onOpenCodeRoleChange={provider === 'opencode' ? handleOpenCodeRoleChange : undefined}
         tokenUsage={tokenUsage}
         provider={provider}
-        onQueue={handleQueue}
+        onQueue={message => {
+          if (steerIsTurnBound && busySendBehavior === 'steer' && submittingRef.current) return;
+          void handleQueue(message);
+        }}
         queueCount={queuedPrompts.length}
         currentFilePath={currentFilePath}
         currentFileName={documentContext?.fileName}
         onLaunchActionInNewSession={handleLaunchActionInNewSession}
       />
+      <ClaudeSignInDialogHost />
     </div>
+    </LoginRequiredActionsContext.Provider>
   );
 });
 

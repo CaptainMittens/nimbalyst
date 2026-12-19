@@ -13,6 +13,7 @@ Maintain this when notable capabilities are added, significantly expanded, or re
 - **Excalidraw diagram editor** (`.excalidraw`) -- whiteboard-style diagramming with Mermaid import, AI tools, and real-time multi-client Share-to-Team collab
 - **DataModelLM editor** (`.prisma`) -- visual ER diagrams with relationship and layout editing and export to SQL/JSON/DBML
 - **MockupLM editor** (`.mockup.html`) -- visual HTML/CSS mockup rendering with annotation layer
+- **Dashboards (Alpha)** (`.dashboard.html`, desktop) -- open a self-contained HTML dashboard in an isolated preview or edit its source. Use **Connect dashboard** to review prepared sources together or pick individual local JSON reports. Choose which fields to share once or on a refresh schedule. Reread one report with **Refresh** or all recurring reports with **Refresh all**. A source can name a Run Manager target; with recurring access, Refresh and the schedule (only while visible) run it in the background, then reread the report. Consent is bound to the target's exact command, folder and environment, and a change needs a new review. Editing the page keeps its access; the toolbar says it changed since approval and offers **View changes**. A copied or renamed file starts disconnected. Team and Personal dashboard copies open as source on desktop, and embeds show a placeholder.
 - **PDF viewer** (`.pdf`)
 - **SQLite browser** (`.db`, `.sqlite`, `.sqlite3`, `.db3`) -- table browsing, SQL query runner, AI tools
 - **Browser** (`.html`, `.htm`, `.browser.json`) -- native Chromium `WebContentsView` (not an iframe, so frame-blocking sites load), URL bar / back-forward / reload, workspace-scoped `nim-preview://` local preview, source-mode toggle, and agentic control AI tools (navigate, click, type, evaluate, scroll, get_page_info, screenshot) over editor-backed or agent-owned headless sessions
@@ -37,7 +38,8 @@ Maintain this when notable capabilities are added, significantly expanded, or re
 - Team wiki pages in the web console render embedded editor pages (drawings, mockups, spreadsheets and the other browser editors) live at the link's width and height
 - Editor-header session history -- open the last AI session that worked on a file, choose another associated session, or start a new one
 - Shared mockup comments anchored to a spot in the design, with live pins and agent read/reply support
-- Decision blocks inside documents -- solo or collaborative voting on a decision, with the attributed outcome sealed into the markdown itself so it survives outside Nimbalyst
+- Decision blocks inside documents -- solo or collaborative voting on a decision, with the attributed outcome sealed into the markdown itself so it survives outside Nimbalyst. A block written without an `id` shows the same id on every open and that id is the one saved; unsubmitted answers on such blocks survive a reload of the view
+- Run sheet blocks -- `steps` (a checklist with optional per-step percentage estimates, expandable stages, owner, files and evidence, plus editable child steps), `findings` (review findings by round and state) and `ship` (gate, commit and deploy per repository) fences render as widgets in any markdown document. Each finding has Accept, Close and Reopen with an optional one-line reason, written into the block; format in [RUN_SHEET.md](./RUN_SHEET.md)
 - Chart blocks -- a `chart` fence (bar, line, area, pie, scatter) with inline CSV or YAML data, or a raw Vega-Lite spec, rendered interactively (tooltips, hover highlight, legend toggle, zoom/pan) in the app theme, with errors shown in the block; edited as YAML text. Desktop only for now
 - Callouts in GitHub alert syntax (`> [!NOTE]`, TIP, IMPORTANT, WARNING, CAUTION) with an optional title, which also render on GitHub
 - Column layouts save to markdown as `<div data-columns>` wrappers, and an inline table of contents block (`toc` fence, optional depth) lists the page's headings live and scrolls to them
@@ -51,13 +53,14 @@ Maintain this when notable capabilities are added, significantly expanded, or re
 
 ## AI Providers
 
-Twelve built-in provider lanes, plus any agent an extension contributes. Every lane runs on keys the user entered in Nimbalyst settings or on a CLI the user already logged into — no provider is read from the environment, and no lane is required for another to work.
+Thirteen built-in provider lanes, plus any agent an extension contributes. Every lane runs on keys the user entered in Nimbalyst settings or on a CLI the user already logged into — no provider is read from the environment, and no lane is required for another to work.
 
 **Chat**
 
 - Claude (direct Anthropic API)
 - OpenAI / ChatGPT (direct API)
 - LM Studio (local models, auto-discovered)
+- OpenAI-compatible endpoints: any number of named endpoints, each with a base URL, an optional API key sent only to that endpoint's origin, and models read from the endpoint or entered by hand
 
 **Coding agents**
 
@@ -65,14 +68,14 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Claude Code CLI (off by default; the genuine CLI driven in a terminal, with a raw-terminal drawer for its native pickers and mid-session `/model` switching)
 - Custom Claude models: models listed under `modelPicker` in Claude's user, project, or local settings appear in the Claude Code and Claude Code CLI pickers and are sent to the user's gateway by name (`behavesAs` sets context window and effort/thinking support; `replaceBuiltInOptions` hides the built-in models). CLI sessions follow a loopback `ANTHROPIC_BASE_URL` from Claude settings; non-loopback URLs are not followed
 - OpenAI Codex (SDK / app-server transport with MCP support)
-- OpenAI Codex over ACP
+- OpenAI Codex over ACP (deprecated: cannot be turned on and gets no new sessions; sessions already using it keep working)
 - GitHub Copilot CLI (ACP)
 - Grok Build (ACP)
 - Cursor Agent
-- Gemini via Google Antigravity (Connect-RPC over the user's Antigravity login; reports no usage numbers, so context and cost display as unavailable rather than guessed; Settings > Gemini signs in, switches, and signs out the Google account through the language server's own login RPCs, and picks up account changes made in the Antigravity IDE)
-- Native Gemini coding sessions via Antigravity CLI, with streamed text and tools, per-action approvals, on-demand discovery and invocation of enabled Nimbalyst, extension, and developer tools, sibling-session spawning and messaging, inline metadata and tracker results, interactive forms and commit proposals, image and document attachments, and conversation resume.
-- Gemini command and skill autocomplete for explicit workspace and extension workflows on both Gemini transports; native Antigravity CLI commands are discovered from the running session.
-- OpenCode, with slash commands, Compact, agent roles, and a model picker populated from the user's connected accounts
+- Gemini via the Antigravity CLI (`agy`): Settings > Gemini and the transcript offer "Install Antigravity CLI", which opens a terminal with Google's install command typed for the user to run (PowerShell on Windows); sign-in status and a Sign in button use `agy login`; the usage meter shows each quota group's weekly and 5-hour remaining limits from `agy usage`, read on demand at most once a minute
+- Gemini coding sessions run only on the Antigravity CLI over ACP, with streamed text and tools, per-action approvals, on-demand discovery and invocation of enabled Nimbalyst, extension, and developer tools, sibling-session spawning and messaging, coordinator sessions and read- or write-scoped child sessions, inline metadata and tracker results, interactive forms and commit proposals, image and document attachments, and conversation resume. Sessions saved or spawned with a former desktop language-server model id run on the CLI at the matching model and effort.
+- Gemini command and skill autocomplete for explicit workspace and extension workflows; native Antigravity CLI commands are discovered from the running session.
+- OpenCode (CLI 1.x and 2.x), with slash commands, Compact, agent roles, and a model picker populated from the user's connected accounts
 
 **Cross-provider behavior**
 
@@ -87,6 +90,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Session search with full-text index (Cmd+L)
 - Session pinning
 - Session branching / forking
+- Fork from here on a user message in a Claude Agent transcript: creates a session whose history ends before that message, shown from the parent session rather than copied, with the message in the new composer and a divider linking back to the parent
 - Session tags and phase tracking, with opt-in phase toggles in the session list that hide sessions by phase (all phases shown by default; applies to top-level sessions, children follow their parent)
 - Session HTML export and clipboard copy
 - Shareable session links (E2E encrypted, 1/7/30 day expiry)
@@ -94,10 +98,12 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Manual import of earlier Claude Code and Codex CLI sessions remains available with live following OFF
 - Session draft persistence (unsent input preserved)
 - Read/unread indicators, with mark-all-read actions for a workstream and the macOS menu bar sessions panel
+- Session list Unread toggle with a count, Mark as unread / Mark as read in the session menu, and a Manual sort order set by dragging rows (per workspace, persisted)
 - Auto-continue sessions after app restart
 - AI auto-naming of sessions after first turn
 - Drag-and-drop session reparenting and searchable move actions, with Undo; moves are organizational only and never make a session another session's manager or message either session
 - Session launch history links orchestrating sessions to the sessions they created
+- MCP Apps in Claude Code sessions (Claude Agent provider): when an MCP tool declares a `ui://` app resource, its tool card shows the app in a sandboxed, opaque-origin frame below the text result. The card header lists the network sources the app declared, and separately any that were blocked. An app reaches only the connect and resource domains declared in its resource CSP, and WebRTC is not available to apps. For remote (HTTP/SSE) servers, loopback, private, link-local, `.local`, `100.64.0.0/10` and unspecified addresses and plain `http`/`ws` are also refused, both in the CSP and by a request guard that checks where each declared host resolves; stdio servers keep what they declare. The app record lives in memory only: after a restart, or once the in-memory cache drops it, the card shows the text result. Codex, OpenCode, Gemini and Claude CLI terminal sessions show text only. An app can call tools on its own server whose visibility includes `app` (including tools hidden from the model). The result goes to the app only, and existing tool permissions and auto-approve apply unchanged. After the turn ends, the first call starts a background Claude Code query that replays and saves nothing, never overlaps a normal turn and closes after 10 seconds idle. An app can send up to 5 messages in a row to its session, labelled as from that app, until the user sends a prompt there. In Agent mode, Open in tab moves the app into a workstream tab named after its server, with Back to conversation; the card shows Return to tab, and closing the tab returns the app to the card. The app reloads on each move, so app-local state does not carry over. After a restart, or after the session is archived or deleted, the tab shows only the saved text result. Apps that do not set their own colors follow the light or dark theme, and apps can read Nimbalyst's theme colors through the standard style variables. An app can ask to open an http or https link, which opens in the default browser the same way transcript links do; other schemes are refused
 
 ## Workstreams
 
@@ -105,8 +111,12 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Workstream containers: a named group with a folder icon that holds peer sessions with no parent or manager among them; created from the create menu or "Move to workstream..." (one or several selected sessions), filled by moving or dragging sessions in or by starting a session while it is selected
 - Workstream editor tabs (multi-file editing per session)
 - Workstream session tabs (switch between child sessions)
-- Agent-to-agent session spawning (`/launch-new-session`, `spawn_session`, and `create_session`) places workers beneath their caller and shares the tree's files, tabs, and overview; isolated sessions and workers launched into another worktree remain separate roots managed by their caller; each spawn chooses how the worker reports back (`reporting`: none by default, final response only, or mid-run messages)
+- Agent-to-agent session spawning (`/launch-new-session`, `spawn_session`, and `create_session`) places workers beneath their caller and shares the tree's files, tabs, and overview; isolated sessions and workers launched into another worktree remain separate roots managed by their caller. Settings → Agent Features → Child Session Reporting controls automatic lifecycle updates and parent wakes. The default is Automatic. Manual requires deliberate `send_prompt` messages and preserves human plan approvals. Each spawn still chooses `reporting` (`none` by default, `final`, or `messages`). Children spawned in Manual keep manual delivery if the setting later switches to Automatic.
 - Launching sessions can select a child session's reasoning effort, and coordinating sessions can interrupt a running session to deliver an instruction immediately
+- Agent Mode shows mode choices inside the right pane, with overflow in a narrow pane. Files appears when tabs are on the right. Use the window menu to move them there.
+- Progress in Agent Mode (Planning extension) opens the coordinator’s run sheet beside the conversation in the Markdown editor. Progress and Files show run sheet edits without diff approval. They share document history, editing, conflict handling and a compact step and question strip. Answers save to the document without sending session prompts. The first confirmed sheet per workstream opens once in a visible pane still on the default Changes view.
+- `/planning:orchestrate` skill in the Planning extension: coordinates sibling sessions with file ownership, independent review and one gate per batch, and respects external tracking policies such as Beads-only projects. Progress shows the status checklist first, followed by open questions. Coordinators incorporate user edits. Projects can customize the built-in template in `.nimbalyst/templates/run-sheet.md`.
+- Child-session limits: two Agent Features settings cap how many child sessions one agent runs at once (default 4) and creates in total (default 50); a refused spawn names the setting to raise
 
 ## Session Kanban Board
 
@@ -122,14 +132,19 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Plan mode toggle (Shift+Tab)
 - Suggested next prompt for Claude Code sessions (on by default, toggle under Agent Features): shown in the empty input after a turn you started, Tab fills it in; skipped for turns started by agents or automations
 - Model-aware reasoning effort selector, including Ultra for supported Codex models
+- Per-session Codex speed in the composer for supported app-server models (Config, Standard or Fast)
 - Per-model default effort: the Claude Agent, Claude Code CLI, OpenAI Codex, and Gemini settings pages list each model with an optional default effort, applied to new sessions and when switching a session to that model; models without one start at the effort last chosen for that model
 - Model selector (per-session or per-workstream)
-- Codex model list includes models reported by the bundled codex binary's catalog (`model/list`), so a model it supports appears before Nimbalyst's built-in list is updated
+- Versionless model families in the shared picker, action prompts, action buttons and automations follow the newest enabled version for that provider. Explicit versions stay pinned.
+- Codex discovers models and supported reasoning levels from the bundled binary's catalog (`model/list`), including GPT-6.3 Astra for accounts with access. GPT-6.3 Astra is also available through the OpenAI API-key provider.
 - Context window usage display with pace tracking
 - Optional context-usage bar under each session-list row (session list menu, **Show context usage**, off by default; providers that report a context window only)
 - Files-edited sidebar with per-session scope
 - Pending review banner (approve/reject AI changes)
 - Red/green diff display per tool call
+- Mermaid fences in agent messages render as diagrams, with a source toggle and an Open larger view (also on Mermaid blocks in Markdown files)
+- Waiting indicator shows Claude Agent API retries with the attempt number and delay
+- Optional time on every chat message (**Settings → Agent Features**, **Show Time on Every Message**, off by default)
 - Approve all / reject all pending changes
 - Interactive prompts (durable, persist across restarts):
   - AskUserQuestion
@@ -143,15 +158,18 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Transcript with collapsible tool call groups
 - Click-to-copy code blocks
 - Agent file-placement preference -- open file tabs above the transcript or in the right pane
+- New sessions start with the right pane open or closed, whichever the user last chose
 - Optional MCP status chip showing the session's configured, connected, and missing servers (off by default in Agent Features settings)
 - Claude in Chrome for Claude Code sessions (off by default, toggle under Agent Features): starts the agent with the Claude in Chrome extension's browser tools so it can drive the user's own Chrome; tool calls go through the normal permission prompt; not enabled for headless explicit-only runs
 - File `@` mention in input
 - Image attachment support
 - A named file or page context indicator above the chat input, with a separate short preview of selected text, consistent across Files, Agent and Wiki modes (shared, Local and Personal pages). Selection chips show selected text, mockup annotations and extension-provided items from node-like editors such as Excalidraw; each selection chip has an × to drop it from the prompt while keeping the document context, and node-like editors can report multiple selections at once
 - Queued prompts display; messages queued while the agent works (typed by the user or sent by other sessions) are delivered together in one turn, each labeled with its author, with slash commands and differing document context kept as separate turns
+- Stop also stops the session's queued prompts (kept and listed under the queue as stopped, restorable to the composer) and cancels its scheduled wakeups, from desktop, the phone, and Claude Code CLI sessions
+- Sending while the agent works (Settings > Agent Features): Enter queues the message (default), interrupts and sends, or sends text-only messages into the running turn in Claude Agent and Codex app-server sessions. Unsupported messages go to the queue. If Codex delivery is uncertain, the text appears above the queue without an automatic retry.
 - Reports and status updates sent to an idle session can start a background turn after a batching delay while its project is open
 - Slash command typeahead
-- Action prompts dropdown in composer (reusable prompt presets defined in `nimbalyst-local/ai-actions.md`; pick to insert verbatim into the draft, with undo support)
+- Action prompts dropdown in composer (reusable prompt presets defined in `nimbalyst-local/ai-actions.md`; pick to insert verbatim into the draft, with undo support). With a second agent installed and usable, the menu also lists a built-in "Review with <agent>" per other agent, which starts a background session on that agent to review the current one; built-ins need no actions file, give way to a user action with the same heading, and can be hidden from the menu
 
 ## Multi-Agent / Teams
 
@@ -229,6 +247,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - .gitignore-aware filtering
 - New file dialog with type selection and folder picker
 - New browser tab (Cmd+Shift+B) -- opens a fileless Browser virtual tab in files mode
+- Agent browser tabs -- `browser.open_session` opens a tab in the calling session's editor tab strip, in the background by default (`foreground: true` brings it forward); closing the tab, the agent's `close_session`, closing the window, or 60 minutes idle while hidden ends the page; cookies persist on disk per project, and worktrees share their project's jar
 - Quick open (Cmd+O), with a remembered Local / Shared file filter
 - Content search across files (Cmd+Shift+F)
 - Auto-save (configurable interval)
@@ -277,6 +296,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Session transcript viewing (WebView)
 - Rich mobile transcript cards for structured prompts, memory results, and live tracker links; zoomable/copyable images and tappable file links
 - Personal document/file sync and bidirectional draft sync with the desktop
+- Run sheet Overview on the phone (iOS and Android) -- a session whose effort has a synced run sheet gets an Overview entry in its menu, found through the sessions that spawned it. The sheet renders its `steps`, `findings`, `ship` and `decision` blocks and opens answer-only: a question can be answered, which writes that one block and syncs like any other edit, and nothing else in the sheet can be changed from the phone
 - Local wiki on the phone -- a Wiki tab for projects with a Local wiki shows its page tree by title and order (Home first, conflict copies grouped, trash hidden); pages open in the document editor with links between pages followed in the app, typed pages show their type and fields read-only above the body, and table types show their rows read-only. Page bodies are editable and keep frontmatter byte for byte; fields, table rows, and creating, renaming or moving pages stay on the desktop. A wiki in a newer format opens read-only. Requires an updated desktop syncing the project
 - Team Wiki and Team Trackers on the phone -- a Team tab for projects that belong to a team opens the team's wiki and trackers from the web console inside the app, signed in automatically from the phone's account (no second sign-in; teams that require MFA or another sign-in method open in Safari instead). Pages open read-only with an Edit button for plain pages; typed pages and type tables stay read-only. Unsaved edits are flushed when leaving or backgrounding, with a warning if they have not reached the server. Console links from Mail, Messages, the transcript and `nimbalyst://console` open in the app. Online only. Requires the updated sync server
 - Compose bar with slash command typeahead; delivery warnings track desktop activity and clear when execution or fresh output arrives, while mobile edits preserve desktop-owned running status
@@ -289,7 +309,9 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Mobile session creation with project picker
 - Cancel running sessions from mobile
 - Answer interactive prompts from mobile
-- AI model picker (synced from desktop)
+- AI model picker (synced from desktop), offering the same providers and models as the desktop picker, on iOS and Android
+- Session agent, model and version labels come from the paired desktop rather than a list built into the app, on iOS and Android
+- New Session starts in the current model; New Session with Model asks for the model first and makes it the current model, on iOS and Android
 - Archive/unarchive sessions
 - Context usage display
 - Queued prompt management
@@ -346,7 +368,9 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Organization messaging opens inside the project window; a standalone organization window remains available
 - Teammate invitations can include a role, additional projects, and folders to share; accepting an invitation leads into the team's browser workspace
 - Shared projects can be opened into a chosen local folder, including projects without a Git repository
-- Pick mobile projects in bulk — the Mobile App screen lists every project as a checkbox with Select all / Deselect all, so many projects (and their document sync) change in one interaction instead of one control at a time
+- Choose which projects reach the phone — the Mobile App screen offers All projects (every project on this computer, including ones opened later, with individual projects unchecked to keep them off the phone) or Only selected projects (a checklist with Select all / Deselect all). A new setup starts on All projects; a setup that already chose projects keeps its selection and is offered the new option once. Document sync stays a per-project choice
+- Guided mobile app setup — Settings → Application → Mobile App, the first entry, walks through two steps on one page (sign in, with the reason an account is needed and what is end-to-end encrypted; connect your phone, with an App Store link and scannable code, the pairing QR code and the three things to do on the phone) and reports when the phone connects. Once a phone is paired the page becomes the management view: paired devices, projects on the phone, keep-awake (offered in the connected banner while it is off) and push notification delay. The user menu's Mobile App entry is present when signed out and opens the same steps in a dialog
+- Nothing uploads before another device exists — a desktop that turns mobile sync on sends no session list, transcripts, project configuration, notification text or Live Activity rows to the sync server until a phone, or another computer signed in to the same account, has been seen, then catches up. A setup that was already syncing before this behaviour existed keeps uploading until the server's device list shows it has no other device
 - Decision-first project sharing — Project Settings → Sharing asks one question (add to an organization you already administer, or create a new one), then confirms in plain words what will happen and who gets access; a missing git remote is explained rather than silently disabling the flow. Projects are always added from the project itself, not by name from the organization window
 - Per-personal-account mobile-sync profiles — project and document selections are retained when switching the active zero-knowledge sync account, independently of team organization selection
 - Paired-computer inventory: the execution picker filters stale offline installations without project history; device settings support reversible Hide/Restore and labels when the sync server advertises inventory support, preserving historical sessions
@@ -439,6 +463,10 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Manifest-based extension registration
 - Custom editor contribution
 - AI tool (MCP) contribution
+- Transcript tool widgets (`transcriptWidget` on an AI tool): an extension renders its own tool calls in the desktop transcript instead of the default card. A widget matches only its tool's exact advertised name and is withheld when that name is ambiguous across extensions. It falls back to the default card if it crashes. Mobile, web and OpenCode sessions show the default card
+- Interactive extension tools (`interactive` on an AI tool): the call waits for an answer from the tool's widget, with no deadline unless the tool sets `timeoutMs`. A wait settles once on submit, cancel, stop, archive, extension disable or reload, or window close; answers survive a renderer reload, and a wait left open at restart gets a cancelled result. A call whose widget is not showing can be cancelled from the transcript footer. Claude, Codex and Gemini sessions; OpenCode shows the default card
+- Widget messages (`host.sendMessage` in a transcript widget): queues a message to the session the widget is rendered in, and to no other. It is labelled as coming from that extension's widget in the queue, the transcript and exports, and the model is told it is not from the user. It is delivered like a queued prompt, including in Claude CLI terminal sessions, is never merged into typed text, works from finished cards, and is refused after the extension is disabled. Editing a stopped widget message sends the edited text as your own
+- Agent right-panel modes (`contributions.agentPanels`): an enabled extension adds a mode to the Agent mode right panel, listed after the built-in modes as `ext:<extensionId>:<panelId>`. The panel component receives the session beside it, the project path and `host.sendMessage`, which queues a message to that session labelled as from the extension's panel. The host stops working when the panel unmounts or the session changes. A saved panel selection returns when the extension loads, and the panel falls back to Edited Files while the extension is disabled or uninstalled. Main checks that the extension is enabled and declares the panel
 - Document header contribution
 - File icon contribution
 - New file menu contribution
@@ -464,6 +492,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - CSV Spreadsheet
 - Calc Sheets
 - Crew (Alpha) -- off by default; persistent agent personas (for example a PM) defined as markdown files in `nimbalyst-local/crew/`, each with a role directive, notes, a journal, weekly/interval shift schedules, notification limits, and token budgets counted across all tokens including cache. Shifts run as ordinary agent sessions grouped under the member's workstream, in the project's normal permission mode. Fullscreen panel with roster, per-member desk (embedded transcript), feed, and hiring from templates or by cloning a member; `/crew:hire` designs a new member from a job description in any agent session. Desktop only; schedules run only while the project is open, and a missed run fires once on reopen
+- Dashboards
 - DataModelLM
 - Developer Tools
 - Evolution -- no longer built in. The `evolution-pass` agent skill is now an installable plugin in the `Nimbalyst-Plugins` repo (`evolution` folder). It reads the last 14 days of tool failures in a workspace, files tracker items for blocked calls and broken tools, writes short lessons for repeated failures into the Claude Code memory file, and retires lessons whose failure rate did not drop; its setup step creates a daily automation, which the user turns off to stop the loop. The `get_tool_failures` host tool stays in the app
@@ -484,14 +513,16 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Media Viewer — `.mp4` playback in a tab
 - Project Graph — navigable whole-project graph of plans, trackers, sessions, commits, and files, with a horizontally scrollable **Timeline mode** (time ranges down to the last 24 hours with an hourly ruler; phase-colored lifecycle bars per item; collapse items into per-tag activity lanes), plus **Atlas**, **Pulse**, and **Evidence Trails** for exploring a project across broader source coverage, with saved views and linked source exploration
 - SQLite Browser
-- Run Manager (Alpha) -- developer mode only; a Runs bottom panel for a project's long-running processes (dev server, worker, watcher). Run targets are named commands in the committed `.nimbalyst/run.json`; each runs in a pinned terminal tab that is its log. The panel shows status (stopped, starting, running, crashed, or external when another process holds the port), port/URL link and uptime, with start, stop, restart and logs; the gutter button shows the aggregate status color. Agent tools `run_list`, `run_start`, `run_stop`, `run_restart`, `run_logs` and the permission-gated `run_configure`. Nothing starts automatically; Nimbalyst stops runs when it quits, restarts or updates, and when the extension or developer mode is turned off
+- Run Manager (Alpha) -- a Runs bottom panel for a project's long-running processes (dev server, worker, watcher). Run targets are named commands in the committed `.nimbalyst/run.json`; each runs in a pinned terminal tab that is its log. The panel shows status (stopped, starting, running, crashed, or external when another process holds the port), port/URL link and uptime, with start, stop, restart and logs; the gutter button shows the aggregate status color. Agent tools `run_list`, `run_start`, `run_stop`, `run_restart`, `run_logs` and the permission-gated `run_configure`. Nothing starts automatically; Nimbalyst stops runs when it quits, restarts or updates, and when the extension is turned off. Dashboards can run a target in the background as a one-shot collector, without a terminal tab
 - RTL Support -- automatic or forced right-to-left text direction for transcripts, prompts, and Markdown, with per-block detection and a toggle shortcut
 
 ## MCP Servers (Internal)
 
 - Session context (summaries, workstream overview, recent sessions, edited files, scheduled wakeups)
 - Session naming (name, tags, phase)
-- Meta-agent (`create_session`, `spawn_session`, `send_prompt`, `notify_user`, `respond_to_prompt`, `get_session_status`, `get_session_result`, `list_spawned_sessions`, `list_worktrees`) — lets a session spawn and orchestrate child, sibling, or isolated sessions and send bounded OS notifications when the user has authorized an attention signal
+- Session board (`update_session_board`): an agent can archive, unarchive, pin and unpin sessions in its own workspace; a successor session started beside its caller keeps the caller's pin
+- Batch session board (`update_session_boards`): an agent can change phase, tags (replace, add or remove), archive and pin state for up to 500 sessions in one call, with a per-session result
+- Meta-agent (`create_session`, `spawn_session`, `send_prompt`, `notify_user`, `respond_to_prompt`, `get_session_status`, `get_session_result`, `list_spawned_sessions`, `list_worktrees`, `ai_list_models`) — lets a session spawn and orchestrate child, sibling, or isolated sessions and send bounded OS notifications when the user has authorized an attention signal; `ai_list_models` lists the models this install offers so a session can find the id for a model the user named, and a model name that matches exactly one offered model is resolved when spawning
 - Settings control (`settings_get_overview`, `workspace_create`, `workspace_open`, `sync_set_for_project`, `appearance_set_theme`, `analytics_set_enabled`, `ai_set_default_model`, `features_toggle`, `extension_set_enabled`, `tracker_set_sync_policy`, etc.) — lets the agent change Nimbalyst settings through a curated, allow-listed surface; never exposes API keys or auth credentials; kill-switch via `settingsAgentToolsDisabled`
 - Developer tools (extension lifecycle, database query, log access, renderer eval, environment info)
 - Super Loop progress reporting
@@ -530,7 +561,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 ## Settings
 
 - Application: theme, AI providers, MCP servers, notifications, advanced, beta features, and extensions
-- Account: signed-in accounts, sync-account selection, active zero-knowledge mobile-sync profile, paired devices, and account-attributed shared links
+- Account: signed-in accounts, sync-account selection, mobile app setup and management (active zero-knowledge mobile-sync profile, paired devices), and account-attributed shared links
 - Project: sharing/organization attachment, project access, AI provider overrides, agent permissions, tracker config, GitHub, and extensions
 - Tools & Token Cost panel: per-tool-group estimated context-token cost and load policy (eager / on-demand / conditional) across built-in, extension, and user MCP servers; trackers toggle inline; reachable from the AI panel's token meter ("Manage tools")
 - Claude instructions in Tools & Token Cost: inspect the built-in text, save a replacement per agent, disable it, or restore defaults for new Claude Agent and Claude Code CLI sessions. Core tools and session naming stay on.
@@ -544,6 +575,8 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - MCP server configuration and OAuth authorization, including explicit client registration details (client ID, redirect URI) for servers without dynamic registration; project-level Claude server disabling also applies to external Claude Code
 - Remote MCP OAuth handled by Nimbalyst itself: Authorize signs in from the main process, credentials are stored encrypted in Nimbalyst's own storage (imported once from `~/.mcp-auth`), and agent CLIs reach those servers through a loopback gateway or a bundled stdio bridge on Electron's Node, so no system Node, `npx` or third-party helper is needed; stored `npx mcp-remote <url>` entries using only supported options are routed the same way without rewriting the config. See `docs/MCP_OAUTH.md`
 - Database controls for backup retention, pruning old tool output, migration status, and recovery of preserved database copies
+- Desktop Storage settings show total local database storage, the active database and its logs, each dated backup, and older migration and recovery copies. Analyze the database on demand to see tables, indexes, reusable space, and message bytes by type, including prompt images, tool calls, results, and images returned by tools.
+- Set separate retention periods for tool output and prompt images. Preview one-time cleanup by age for tool results, output images, prompt images, or saved tool lists and duplicate tool inputs. Choose the number of backups and compact the database to reclaim disk space.
 
 ## Theming
 
@@ -572,10 +605,11 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Customize each project’s initials, color, or image in Project Settings → Appearance or from the project rail’s context menu. Overrides stay on this computer, survive closing and reopening projects, and can be reset to the automatic defaults.
 
 - Multi-window support with per-project state persistence
+- Deep links: `nimbalyst://open?path=&line=` opens a file inside a recent project at an optional line (UNC, device and out-of-project paths are refused before the disk is touched); `nimbalyst://session/<id>` opens a local AI session in its project's window
 - Multi-project rail with an optional "Allow unlimited projects" setting. The default is eight projects per window; enabling unlimited projects can use more memory and CPU. Turning it off keeps current and restored projects open.
 - Reorder project rail icons by dragging, Move up/down, or Sort by name; order persists without changing the active project.
 - Drag a project from one window's rail to another window's rail to move it there, or drop it outside every window to open it in a new window at that spot. A window whose last project is dragged away closes.
-- Project Manager (Cmd+P)
+- Start page (Cmd+P): a window with no project shows Open folder, New project, recent projects, your agents and a tutorial link; choosing a project turns that same window into the project window
 - System tray with session status and click-to-navigate
 - macOS menu bar fleet monitoring -- follow active sessions, see which need attention, and open them from the menu bar
 - Dock badge for sessions needing attention
@@ -588,13 +622,18 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 
 ## Onboarding & Help
 
-- Unified onboarding wizard
-- Ready-made tutorial project with documents, data, designs, plans, and example sessions, available on first launch and from the Project Manager or Help menu
+- First-run setup on the start page: Developer or Standard mode (Developer preselected, with what it adds) and an optional "How did you hear about Nimbalyst?"; nothing has to be answered before opening a project
+- Agent readiness: Nimbalyst detects which coding agents are installed and signed in and shows them on the start page ("Your agents"), in the composer when the selected agent is signed out, and in the model picker; detected OpenCode and Copilot get an Enable button
+- One-click Claude sign-in from the start page, the composer and the login prompt in a transcript, with the terminal sign-in kept as "More sign-in options"
+- A first session starts on Codex, with a line saying so, when Claude Agent is signed out and Codex is ready
+- Agent mode in a project with no sessions opens a new session, so the first screen is the ordinary session view; a new install's first project opens in Agent mode
+- Trust notice at the top right of a project window instead of a blocking prompt: a folder with no trust choice, no `.mcp.json` and no `.claude` settings file gets Agent-verified by default when the agent is Claude Agent or Codex; any other case holds the first message until one click in the notice
+- Ready-made tutorial project with documents, data, designs, plans, and example sessions, available from the start page and the Help menu
 - Walkthrough guide system (multi-step floating guides)
 - Contextual tips system (targeted tip cards: floating, empty-transcript inline, and Files empty state; All Tips dialog)
 - Files-mode empty state with New file and Ask-the-agent action cards, example prompt chips, and rotating tips
 - Help tooltips (hover, keyed by data-testid)
-- Keyboard shortcuts dialog (Cmd+?)
+- Keyboard shortcuts dialog (Cmd+?), with an on/off switch per application shortcut and Restore defaults (covers menu accelerators and the global key handlers; editor, extension and terminal keys are not configurable)
 - Community channels popup (Discord, YouTube, LinkedIn, X, TikTok, Instagram)
 
 ## Feedback & Bug Reporting
@@ -610,6 +649,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 
 - Desktop, iOS, and web console analytics use the shared UserCurrent Production project. Android has no active analytics transport.
 - AI usage report with historical graph and activity heatmap
+- Year in Review report (Window -> Year in Review) with cross-agent activity grid (colored by dominant agent or classic green/blue), monthly profanity/politeness trend, model scoreboard, tool breakdown, achievements, and animated GIF / Markdown export
 - Claude model-specific weekly usage percentages and reset times, including Fable
 - Weekly usage history in the Claude and Codex usage popovers: a chart of utilization across a selected week against an even-pace line, and each past week's final percentage (weekly and per-model limits, recorded locally while the app runs, kept indefinitely; weeks without a reading near their reset show as a lower bound)
 - Per-project usage breakdown
