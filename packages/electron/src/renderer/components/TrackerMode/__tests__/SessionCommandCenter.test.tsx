@@ -14,6 +14,21 @@ import { useRestoreHandoffs } from '../useRestoreHandoffs';
 import { commandCenterRequestAtom } from '../../../store/atoms/commandCenterRequest';
 import { sessionListChangeAtom } from '../../../store/atoms/sessionListChange';
 import { stytchAuthAtom } from '../../../store/atoms/stytchAuth';
+import { laneFor } from '../CommandCenterCards';
+import { requestLane, type BoardSession } from '../commandCenterSessions';
+
+// Count how often the Session Map runs its layout. The real layout still runs.
+const layoutRuns = vi.hoisted(() => ({ count: 0 }));
+vi.mock('dagre-d3-es/src/dagre/layout.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('dagre-d3-es/src/dagre/layout.js')>();
+  return {
+    ...actual,
+    layout: (...args: Parameters<typeof actual.layout>) => {
+      layoutRuns.count++;
+      return actual.layout(...args);
+    },
+  };
+});
 
 vi.mock('../../../store/atoms/openProjects', async () => {
   const { atom } = await import('jotai');
@@ -64,10 +79,10 @@ const modalMethods = {
   close: HTMLDialogElement.prototype.close,
 };
 
-function mount() {
+function mount(open = projects) {
   const store = createStore();
   store.set(stytchAuthAtom, { isAuthenticated: true, user: { user_id: 'alice' } });
-  store.set(openProjectsAtom, projects);
+  store.set(openProjectsAtom, open);
   render(
     <Provider store={store}>
       <SessionCommandCenter onBack={vi.fn()} />
@@ -920,7 +935,7 @@ describe('AI Command Center', () => {
     );
     click('Run preview');
     click('Accept task & continue');
-    expect(screen.getByText(/Join · 0 of 2/)).toBeDefined();
+    expect(screen.getByText(/Join · 0 of 2/).textContent).toBe('Join · 0 of 2 required paths ready');
     expect(invoke.mock.calls.some(([c]) => c === 'run-sheet:create-workflow')).toBe(false);
     expect(automation.mock.calls.some(([r]) => r.action === 'arm')).toBe(false);
   });
@@ -1015,6 +1030,101 @@ describe('AI Command Center', () => {
     expect(automation.mock.calls.find(([r]) => r.action === 'arm')?.[0].request.preview).toContain(
       'Review mobile',
     );
+  });
+
+  it('keeps Create Planning sheet enabled when an assigned session is renamed during the edit', async () => {
+    let renamed = false;
+    invoke.mockImplementation(async (channel, path) => {
+      if (channel !== 'sessions:list') return { filePath: null };
+      const list = sessionList(path);
+      return {
+        ...list,
+        sessions: list.sessions.map((s) => (renamed && s.id === 'child' ? { ...s, title: 'Renamed child' } : s)),
+      };
+    });
+    mount();
+    await screen.findByText('4 of 4 sessions');
+    fireEvent.click(screen.getByRole('button', { name: 'Workflows' }));
+    const create = () => screen.getByRole('button', { name: 'Create Planning sheet' }) as HTMLButtonElement;
+    expect(create().disabled).toBe(false);
+    renamed = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await within(screen.getByLabelText('Sheet coordinator')).findByRole('option', {
+      name: 'Renamed child · Codex',
+    });
+    expect(screen.queryByText(/Assign a local session to step/)).toBeNull();
+    expect(create().disabled).toBe(false);
+  });
+
+  it('defaults the sheet coordinator to a session without a sheet and marks the ones that have one', async () => {
+    let saved: CreateWorkflowRequest | undefined;
+    const markdown = [
+      '---',
+      'runSheet: {}',
+      '---',
+      '# Existing',
+      '```steps',
+      'stages: [started, done]',
+      'items:',
+      '  - {id: old, title: Old task, owner: other}',
+      '```',
+    ].join('\n');
+    invoke.mockImplementation(async (channel, request) => {
+      if (channel === 'run-sheet:create-workflow') {
+        saved = request;
+        return { success: true };
+      }
+      if (channel !== 'sessions:list') return { filePath: null };
+      return {
+        ...sessionList(request),
+        runSheets: { incomplete: false, sheets: request === '/one' ? [{ coordinatorSessionId: 'child', markdown }] : [] },
+      };
+    });
+    mount();
+    await screen.findByText('4 of 4 sessions');
+    fireEvent.click(screen.getByRole('button', { name: 'Workflows' }));
+    // The first task's session (Check layout) already owns a sheet, so a free session is the default.
+    const coordinators = within(screen.getByLabelText('Sheet coordinator'));
+    const owner = await coordinators.findByRole('option', { name: 'Check layout · Codex · has a sheet' });
+    expect((owner as HTMLOptionElement).disabled).toBe(true);
+    expect((coordinators.getByRole('option', { name: 'Test API · Codex' }) as HTMLOptionElement).disabled).toBe(
+      false,
+    );
+    expect(coordinators.getByRole('option', { name: 'Default: Test API' })).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Create Planning sheet' }));
+    await screen.findByText('Schedule workflow');
+    expect(saved?.coordinatorSessionId).toBe('other');
+  });
+
+  describe('after the workflow is saved as a Planning sheet', () => {
+    async function save() {
+      invoke.mockImplementation(async (channel, request) =>
+        channel === 'run-sheet:create-workflow'
+          ? { success: true }
+          : channel === 'sessions:list'
+          ? sessionList(request)
+          : { filePath: null },
+      );
+      mount();
+      await screen.findByText('4 of 4 sessions');
+      fireEvent.click(screen.getByRole('button', { name: 'Workflows' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Create Planning sheet' }));
+      await screen.findByText('Schedule workflow');
+    }
+
+    it('starts a new draft without asking to replace work that is already saved', async () => {
+      await save();
+      fireEvent.click(screen.getByRole('button', { name: 'Start blank' }));
+      expect(screen.queryByText(/Replace the current draft/)).toBeNull();
+      expect((screen.getByLabelText('Workflow name') as HTMLInputElement).value).toBe('New workflow');
+    });
+
+    it('still asks before replacing edits made after the save', async () => {
+      await save();
+      fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Review mobile' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Load example' }));
+      expect(screen.getByText(/Replace the current draft/)).toBeDefined();
+    });
   });
 
   function planningBoard(shared = false, branches = false) {
@@ -1307,7 +1417,7 @@ describe('AI Command Center', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Session Map' }));
     fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'Waiting' } });
     expect(screen.getAllByText('Required before')).toHaveLength(2);
-    expect(screen.getByText('1 of 4 sessions').textContent).toContain('1 of 4');
+    screen.getByText('1 of 4 sessions');
     fireEvent.click(screen.getAllByRole('button', { name: /Integration tests/ })[0]);
     const panel = within(screen.getByRole('dialog'));
     expect(panel.getByText(/Waiting for Build UI, Build API/).textContent).toContain('Build API');
@@ -1411,7 +1521,9 @@ describe('AI Command Center', () => {
     expect(within(lane).getByRole('button', { name: /Test API/ }).textContent).toContain('Build');
     expect(within(lane).getByRole('progressbar').getAttribute('value')).toBe('1');
     fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'Waiting' } });
-    expect(screen.getByText('0 of 4 sessions').textContent).toContain('0 of 4');
+    screen.getByText('0 of 4 sessions');
+    expect(screen.queryAllByRole('button', { name: /Test API/ })).toHaveLength(0);
+    expect(screen.queryAllByRole('group', { name: 'In progress' })).toHaveLength(0);
     fireEvent.click(screen.getByText('Clear filters'));
     fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
     fireEvent.click(screen.getByRole('button', { name: /Test API/ }));
@@ -1458,11 +1570,303 @@ describe('AI Command Center', () => {
     await screen.findByText('4 of 4 sessions');
     fireEvent.click(screen.getByRole('button', { name: 'Session Map' }));
     fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'Needs me' } });
-    expect(screen.getByText('1 of 4 sessions').textContent).toContain('1 of 4');
+    screen.getByText('1 of 4 sessions');
     expect(screen.getAllByText('Launched')).toHaveLength(1);
     expect(screen.getByRole('button', { name: /Plan release/ }).textContent).toContain('Context');
     expect(screen.queryByText('Test API')).toBeNull();
     expect(screen.queryByText('Same ID elsewhere')).toBeNull();
+  });
+
+  // Sessions that live in project one only. Project two returns no sessions.
+  const inProjectOne =
+    (sessions: object[], extra: object = {}) =>
+    async (channel: string, path: string) =>
+      channel !== 'sessions:list'
+        ? { filePath: null }
+        : path === '/one'
+          ? { success: true, sessions: sessions.map((s) => ({ workspaceId: '/one', ...s })), ...extra }
+          : { success: true, sessions: [] };
+  const showWork = async (count: string) => {
+    await screen.findByText(count);
+    fireEvent.click(screen.getByRole('button', { name: 'Work' }));
+  };
+  const cardTitles = (container: HTMLElement) =>
+    within(container)
+      .queryAllByRole('button')
+      .map((card) => card.getAttribute('aria-label')?.split(',')[0]);
+  const lane = (name: string, index: number) => screen.getAllByRole('group', { name })[index];
+  const sample = (activity: BoardSession['activity'], meta: object = {}, issues: string[] = []) =>
+    ({
+      key: 'k',
+      project: { name: 'one', path: '/one' },
+      meta: { id: 's', title: 'T', provider: 'Codex', ...meta },
+      activity,
+      tasks: [],
+      issues,
+      checks: [],
+    }) as unknown as BoardSession;
+
+  it.each([
+    ['Needs me', { controls: { queuePaused: true } }, [], 'Decisions'],
+    ['Running', {}, [], 'In progress'],
+    ['Idle', { controls: { queuePaused: true } }, [], 'In progress'],
+    ['Idle', {}, ['Failed check'], 'In progress'],
+    ['Review', {}, [], 'Review'],
+    ['Done', {}, [], 'Done'],
+    ['Idle', {}, [], 'Queue'],
+    ['Ready', {}, [], 'Queue'],
+    ['Unknown', {}, [], 'Unknown'],
+  ] as const)('puts a %s session with %j and %j issues in the %s lane', (activity, meta, issues, expected) => {
+    expect(laneFor(sample(activity, meta, [...issues]))).toBe(expected);
+  });
+
+  it.each([
+    ['Permission', 'Approvals'],
+    ['Plan', 'Approvals'],
+    ['Commit', 'Approvals'],
+    ['Question', 'Questions'],
+    ['Input', 'Questions'],
+  ] as const)('sorts a %s request under %s', (kind, expected) => {
+    expect(requestLane(kind)).toBe(expected);
+  });
+
+  it('places each session in the lane for its state', async () => {
+    mount();
+    await showWork('4 of 4 sessions');
+    expect(screen.queryAllByRole('group', { name: 'Unknown' })).toHaveLength(0);
+    expect(cardTitles(lane('Decisions', 0))).toEqual(['Check layout']);
+    expect(cardTitles(lane('In progress', 0))).toEqual(['Test API']);
+    expect(cardTitles(lane('Done', 0))).toEqual(['Plan release']);
+    expect(cardTitles(lane('Queue', 0))).toEqual([]);
+    expect(cardTitles(lane('Review', 0))).toEqual([]);
+    expect(cardTitles(lane('Queue', 1))).toEqual(['Same ID elsewhere']);
+  });
+
+  it('keeps sessions in an Unknown lane while the running lookup is unavailable', async () => {
+    getRunningSessionIds.mockResolvedValue({ success: false });
+    mount();
+    await showWork('4 of 4 sessions');
+    expect(cardTitles(lane('Unknown', 0))).toEqual(['Plan release', 'Test API']);
+    expect(cardTitles(lane('Unknown', 1))).toEqual(['Same ID elsewhere']);
+    expect(cardTitles(lane('Decisions', 0))).toEqual(['Check layout']);
+    expect(cardTitles(lane('Queue', 0))).toEqual([]);
+  });
+
+  it('filters Active work, Approvals and Questions by what each session holds', async () => {
+    const request = (kind: string) => [{ key: kind, kind, summary: 'Open ' + kind, createdAt: 1000 }];
+    invoke.mockImplementation(async (channel, path) => {
+      if (channel !== 'sessions:list') return { filePath: null };
+      const list = sessionList(path);
+      const requests: Record<string, object[]> = { child: request('Permission'), lead: request('Question') };
+      return {
+        ...list,
+        sessions: list.sessions.map((s) =>
+          path === '/one' && requests[s.id] ? { ...s, requests: requests[s.id] } : s,
+        ),
+      };
+    });
+    mount();
+    await showWork('4 of 4 sessions');
+    const shown = () =>
+      ['Plan release', 'Check layout', 'Test API', 'Same ID elsewhere'].filter(
+        (title) => screen.queryAllByRole('button', { name: new RegExp('^' + title) }).length > 0,
+      );
+    const pick = (value: string) => fireEvent.change(screen.getByLabelText('Status'), { target: { value } });
+    pick('Approvals');
+    screen.getByText('1 of 4 sessions');
+    expect(shown()).toEqual(['Check layout']);
+    pick('Questions');
+    screen.getByText('1 of 4 sessions');
+    expect(shown()).toEqual(['Plan release']);
+    pick('Active work');
+    screen.getByText('3 of 4 sessions');
+    expect(shown()).toEqual(['Check layout', 'Test API', 'Same ID elsewhere']);
+  });
+
+  it('keeps the Queue paused warning on a Needs me card and prints spend only when a price was reported', async () => {
+    const day = new Date().setHours(0, 0, 0, 0);
+    invoke.mockImplementation(async (channel, path) => {
+      if (channel !== 'sessions:list') return { filePath: null };
+      const list = sessionList(path);
+      return {
+        ...list,
+        sessions: list.sessions.map((s) =>
+          s.id === 'child'
+            ? {
+                ...s,
+                controls: { queuePaused: true },
+                dailyUsage: { sessionId: 'child', days: [{ day, tokens: 25, costUSD: 0.75, unpriced: false }] },
+              }
+            : s,
+        ),
+      };
+    });
+    mount();
+    await showWork('4 of 4 sessions');
+    const child = screen.getByRole('button', { name: /^Check layout/ });
+    expect(child.textContent).toContain('Needs me');
+    expect(child.textContent).toContain('Queue paused');
+    expect(child.textContent).toContain('$0.75');
+    const unpriced = screen.getByRole('button', { name: /^Test API/ });
+    expect(unpriced.textContent).not.toContain('Unknown');
+    expect(unpriced.textContent).not.toContain('$');
+  });
+
+  it('counts, filters and labels Waiting from one rule, whatever lane the session is in', async () => {
+    getRunningSessionIds.mockResolvedValue({ success: true, sessionIds: [] });
+    const markdown = [
+      '---',
+      'runSheet: {}',
+      '---',
+      '# Tasks',
+      '```steps',
+      'stages: [started, done]',
+      'items:',
+      '  - {id: s1, owner: a, title: Build}',
+      '  - {id: s2, owner: b, title: Test, dependsOn: s1}',
+      '  - {id: s3, owner: c, title: Ship, dependsOn: s1}',
+      '```',
+    ].join('\n');
+    invoke.mockImplementation(
+      inProjectOne(
+        [row('lead', 'Lead'), row('a', 'Alpha'), row('b', 'Beta'), row('c', 'Gamma', { phase: 'validating' })],
+        { runSheets: { sheets: [{ coordinatorSessionId: 'lead', markdown }] } },
+      ),
+    );
+    mount();
+    await showWork('4 of 4 sessions');
+    // Beta (idle) and Gamma (in review) both wait on Build. Alpha owns Build, so it does not wait.
+    expect(screen.getByText(/ waiting · /).textContent).toBe('2 waiting · 0 done');
+    screen.getByRole('button', { name: /^Beta, one, Waiting/ });
+    screen.getByRole('button', { name: /^Gamma, one, Waiting/ });
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'Waiting' } });
+    screen.getByText('2 of 4 sessions');
+    expect(cardTitles(lane('Queue', 0))).toEqual(['Beta']);
+    expect(cardTitles(lane('Review', 0))).toEqual(['Gamma']);
+  });
+
+  it('shows how long each session ran, from its creation to its last activity', async () => {
+    const start = Date.parse('2026-12-20T10:00:00Z');
+    const minute = 60000;
+    getRunningSessionIds.mockResolvedValue({ success: true, sessionIds: ['live'] });
+    invoke.mockImplementation(
+      inProjectOne([
+        row('long', 'Long run', { phase: 'complete', createdAt: start, updatedAt: start + 90 * minute }),
+        row('short', 'Short run', { createdAt: start, updatedAt: start + 5 * minute }),
+        row('instant', 'Instant run', { createdAt: start, updatedAt: start + 10000 }),
+        row('recapped', 'Recapped run', {
+          createdAt: start,
+          updatedAt: start + 90 * minute,
+          recap: { updatedAt: start + 30 * minute },
+        }),
+        row('live', 'Live run', { createdAt: Date.now() - 120 * minute - 1000, updatedAt: start }),
+      ]),
+    );
+    mount();
+    await showWork('5 of 5 sessions');
+    const elapsed = (title: string) =>
+      within(screen.getByRole('button', { name: new RegExp('^' + title) })).getByTitle(
+        /Session creation to last activity|Since the session was created/,
+      ).textContent;
+    expect(elapsed('Long run')).toBe('1.5h');
+    expect(elapsed('Short run')).toBe('5m');
+    expect(elapsed('Instant run')).toBe('<1m');
+    expect(elapsed('Recapped run')).toBe('30m');
+    expect(elapsed('Live run')).toBe('2h');
+  });
+
+  it('names the project and phase on a card whenever the group header does not', async () => {
+    invoke.mockImplementation(async (channel, path) =>
+      channel !== 'sessions:list'
+        ? { filePath: null }
+        : {
+            success: true,
+            sessions: [{ workspaceId: path, ...row('r', 'Release notes', { phase: path === '/one' ? 'planning' : 'implementing' }) }],
+          },
+    );
+    mount();
+    await showWork('2 of 2 sessions');
+    const card = (project: string) => screen.getByRole('button', { name: new RegExp('^Release notes, ' + project + ',') });
+    expect(card('one').textContent).not.toContain('planning');
+    fireEvent.change(screen.getByLabelText('Group by'), { target: { value: 'none' } });
+    expect(card('one').textContent).toContain('one / Independent sessions');
+    expect(card('one').textContent).toContain('planning');
+    expect(card('two').textContent).toContain('two / Independent sessions');
+    expect(card('two').textContent).toContain('implementing');
+    fireEvent.click(screen.getByRole('button', { name: 'Session Map' }));
+    expect(card('one').textContent).toContain('one / Independent sessions');
+    expect(card('one').textContent).toContain('planning');
+    expect(card('two').textContent).toContain('implementing');
+  });
+
+  it('shows the same project initials as the project rail', async () => {
+    // The active workspace, /one, joins the rail project in the board's scope.
+    mount([{ name: 'nimbalyst-forked', path: '/nf', openedAt: 1 }]);
+    await showWork('4 of 4 sessions');
+    screen.getByText('NF');
+    screen.getByText('ON');
+  });
+
+  it('lists the state of each task beside its link in the Session Map connections', async () => {
+    invoke.mockImplementation(async (channel, path) => {
+      if (channel !== 'sessions:list') return { filePath: null };
+      if (path !== '/one') return { success: true, sessions: [] };
+      const sessions = ['lead', 'ui', 'api', 'qa'].map((id) =>
+        row(id, id, { workspaceId: path, createdBySessionId: id === 'ui' || id === 'api' ? 'lead' : undefined }),
+      );
+      const markdown = [
+        '---',
+        'runSheet: {}',
+        '---',
+        '# Tasks',
+        '```steps',
+        'stages: [started, done]',
+        'items:',
+        '  - {id: a, owner: ui, title: Design, stage: done}',
+        '  - {id: b, owner: api, title: Implement}',
+        '  - {id: c, owner: qa, title: Verify, dependsOn: [a,b]}',
+        '```',
+      ].join('\n');
+      return { success: true, sessions, runSheets: { sheets: [{ coordinatorSessionId: 'lead', markdown }] } };
+    });
+    mount();
+    await screen.findByText('4 of 4 sessions');
+    fireEvent.click(screen.getByRole('button', { name: 'Session Map' }));
+    const links = screen.getByText(/^Connections · /).closest('details')!;
+    expect(within(links).getAllByText('Required before').map((link) => link.parentElement!.textContent)).toEqual([
+      'DesignAcceptedRequired beforeVerifyWaiting',
+      'ImplementPlannedRequired beforeVerifyWaiting',
+    ]);
+  });
+
+  it('lays the Session Map out once per card-width step, after measuring the pane', async () => {
+    const listeners: ((entries: unknown[]) => void)[] = [];
+    class FakeObserver {
+      constructor(private callback: (entries: unknown[]) => void) {
+        listeners.push(callback);
+      }
+      observe() {
+        this.callback([{ contentRect: { width: 900 } }]);
+      }
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeObserver);
+    const pane = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(900);
+    try {
+      mount();
+      await screen.findByText('4 of 4 sessions');
+      layoutRuns.count = 0;
+      fireEvent.click(screen.getByRole('button', { name: 'Session Map' }));
+      expect(layoutRuns.count).toBe(1);
+      for (const width of [905, 910, 915]) {
+        act(() => listeners.forEach((callback) => callback([{ contentRect: { width } }])));
+      }
+      expect(layoutRuns.count).toBe(1);
+      act(() => listeners.forEach((callback) => callback([{ contentRect: { width: 600 } }])));
+      expect(layoutRuns.count).toBe(2);
+    } finally {
+      pane.mockRestore();
+    }
   });
 
   it('drops a removed project immediately, even if its previous request finishes last', async () => {

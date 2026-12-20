@@ -23,7 +23,7 @@
   & .wf-inspector,
   & .wf-map {
     --path: color-mix(in srgb, var(--nim-primary) 75%, var(--nim-text));
-    --side: color-mix(in srgb, #a278fa 75%, var(--nim-text));
+    --side: color-mix(in srgb, var(--nim-purple) 75%, var(--nim-text));
     background: var(--nim-bg-secondary);
     border: 1px solid var(--nim-border);
     border-radius: 13px;

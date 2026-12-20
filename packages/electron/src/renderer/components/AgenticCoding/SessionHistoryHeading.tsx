@@ -2,9 +2,11 @@ import React from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { setViewModeAtom, viewModeAtom } from '../../store';
+import { track } from '../../analytics/track';
 
 export function SessionHistoryHeading() {
-  const active = useAtomValue(viewModeAtom) === 'command-center';
+  const viewMode = useAtomValue(viewModeAtom);
+  const active = viewMode === 'command-center';
   const setViewMode = useSetAtom(setViewModeAtom);
   return (
     <>
@@ -13,7 +15,11 @@ export function SessionHistoryHeading() {
           type="button"
           data-testid="session-command-center-button"
           aria-pressed={active}
-          onClick={() => setViewMode(active ? 'list' : 'command-center')}
+          onClick={() => {
+            const newMode = active ? 'list' : 'command-center';
+            track('session_view_mode_switched', { fromMode: viewMode, toMode: newMode });
+            setViewMode(newMode);
+          }}
           className={`flex items-center justify-center w-full gap-1.5 px-2 py-1.5 text-xs font-semibold rounded border cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-nim-primary ${
             active
               ? 'bg-nim-primary text-white border-nim-primary hover:bg-nim-primary-hover'

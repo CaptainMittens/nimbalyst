@@ -95,6 +95,53 @@ it('creates a Planning sheet only for local participants, preserves joins and ne
   }
 });
 
+it('names the title problem when a workflow or task title would not survive saving', async () => {
+  registerRunSheetHandlers();
+  const create = handlers.get('run-sheet:create-workflow')!;
+  const root = await mkdtemp(join(tmpdir(), 'workflow-titles-'));
+  try {
+    authorize.mockReturnValue('/project');
+    vi.mocked(getRunSheetSession).mockImplementation(async (id) => ({
+      id,
+      workspacePath: '/project',
+      worktreePath: root,
+      createdBySessionId: null,
+      originalSpawnerSessionId: null,
+    }));
+    const lane = (id: string) => ({ independent: false, tasks: [id] });
+    const request = (title: string, first = 'Build') => ({
+      workspacePath: '/project',
+      coordinatorSessionId: 'lead',
+      title,
+      layout: [[lane('a')], [lane('b')]],
+      tasks: [
+        { id: 'a', title: first, sessionId: 'lead' },
+        { id: 'b', title: 'Ship', sessionId: 'other' },
+      ],
+    });
+    const file = join(root, RUN_SHEET_DIR, 'lead.md');
+    for (const name of ['Release #', 'Release ##', '#']) {
+      expect(await create({}, request(name))).toEqual({
+        success: false,
+        message: "The workflow name cannot end with ' #'. Remove the closing '#'.",
+      });
+    }
+    for (const taskTitle of ['null', '~']) {
+      expect(await create({}, request('Release', taskTitle))).toEqual({
+        success: false,
+        message: "A task title cannot be 'null' or '~'. Use a different title.",
+      });
+    }
+    await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await create({}, request('Release#', 'Null results'))).toMatchObject({ success: true });
+    const doc = parseRunSheet(await readFile(file, 'utf8'));
+    expect([doc.title, doc.steps[0].items.map((item) => item.title)]).toEqual(['Release#', ['Null results', 'Ship']]);
+  } finally {
+    vi.mocked(getRunSheetSession).mockReset();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('saves one stage in its owning worktree with history and refuses revoked, dirty and stale moves', async () => {
   registerRunSheetHandlers();
   const handler = handlers.get(RUN_SHEET_CHANNELS.moveStep)!;

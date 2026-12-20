@@ -23,6 +23,8 @@ import { ResizablePanel } from '../AgenticCoding/ResizablePanel';
 import { SessionHistory } from '../AgenticCoding/SessionHistory';
 import { SessionKanbanBoard } from '../TrackerMode/SessionKanbanBoard';
 import { SessionCommandCenter } from '../TrackerMode/SessionCommandCenter';
+import { CommandCenterActiveContext } from '../TrackerMode/useLiveCommandCenter';
+import { windowModeAtom } from '../../store/atoms/windowMode';
 import { useSuperLoopInit } from '../../hooks/useSuperLoop';
 import { AgentWorkstreamPanel, type AgentWorkstreamPanelRef } from './AgentWorkstreamPanel';
 import { WorkstreamEmptyState } from '../AgenticCoding/WorkstreamEmptyState';
@@ -681,8 +683,14 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
   const viewMode = useAtomValue(viewModeAtom);
   const setViewMode = useSetAtom(setViewModeAtom);
 
+  // Agent mode stays mounted while another app mode is active, so the center
+  // is told when to stop reading sessions.
+  const agentModeActive = useAtomValue(windowModeAtom) === 'agent';
+
   const rightPanel = viewMode === 'command-center' ? (
-    <SessionCommandCenter onBack={() => setViewMode('kanban')} />
+    <CommandCenterActiveContext.Provider value={agentModeActive}>
+      <SessionCommandCenter onBack={() => setViewMode('kanban')} />
+    </CommandCenterActiveContext.Provider>
   ) : viewMode === 'kanban' ? (
     <SessionKanbanBoard
       onCommandCenter={() => setViewMode('command-center')}

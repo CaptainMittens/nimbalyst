@@ -1,10 +1,12 @@
 import React, { useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { getDefaultStore } from 'jotai';
 import { store } from '@nimbalyst/runtime/store';
 import { workstreamStateAtom } from '../../../store/atoms/workstreamState';
 import { AgentMode } from '../AgentMode';
 import { activeWorkspacePathAtom } from '../../../store/atoms/openProjects';
+import { windowModeAtom } from '../../../store/atoms/windowMode';
 
 vi.mock('../../../store', async () => {
   const { atom } = await import('jotai');
@@ -53,9 +55,16 @@ vi.mock('../../TrackerMode/SessionKanbanBoard', () => ({
   SessionKanbanBoard: ({ onCommandCenter }: { onCommandCenter: () => void }) =>
     <button onClick={onCommandCenter}>Open from board</button>,
 }));
-vi.mock('../../TrackerMode/SessionCommandCenter', () => ({
-  SessionCommandCenter: ({ onBack }: { onBack: () => void }) => <button onClick={onBack}>Back to Kanban</button>,
-}));
+vi.mock('../../TrackerMode/SessionCommandCenter', async () => {
+  const { useContext } = await import('react');
+  const { CommandCenterActiveContext } = await import('../../TrackerMode/useLiveCommandCenter');
+  return {
+    SessionCommandCenter: ({ onBack }: { onBack: () => void }) => {
+      const live = useContext(CommandCenterActiveContext);
+      return <button data-live={String(live)} onClick={onBack}>Back to Kanban</button>;
+    },
+  };
+});
 vi.mock('../../BlitzDialog/BlitzDialog', () => ({ BlitzDialog: () => null }));
 vi.mock('../../MetaAgentMode/MetaAgentMode', () => ({ MetaAgentMode: () => null }));
 vi.mock('../../AgenticCoding/ResizablePanel', () => ({
@@ -87,6 +96,23 @@ it('opens Command Center directly from the sidebar and keeps Kanban navigation i
   fireEvent.click(shortcut);
   expect(screen.queryByText('Back to Kanban')).toBeNull();
   expect(screen.queryByText('Open from board')).toBeNull();
+});
+
+it('lets the Command Center read sessions only while Agent mode is the active app mode', () => {
+  vi.useFakeTimers();
+  const appStore = getDefaultStore();
+  vi.stubGlobal('window', Object.assign(window, { electronAPI: { invoke: vi.fn(async () => ({})) } }));
+  appStore.set(windowModeAtom, 'agent');
+  render(<AgentMode workspacePath="/project-32" workspaceName="project-32" />);
+  fireEvent.click(screen.getByRole('button', { name: 'AI Command Center' }));
+  const center = () => screen.getByRole('button', { name: 'Back to Kanban' });
+  expect(center().getAttribute('data-live')).toBe('true');
+  act(() => { appStore.set(windowModeAtom, 'files'); });
+  expect(center().getAttribute('data-live')).toBe('false');
+  act(() => { appStore.set(windowModeAtom, 'agent'); });
+  expect(center().getAttribute('data-live')).toBe('true');
+  fireEvent.click(screen.getByRole('button', { name: 'AI Command Center' }));
+  appStore.set(windowModeAtom, 'files');
 });
 
 it('initializes persistence before restored child effects and routes writes after a project switch', async () => {

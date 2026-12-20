@@ -143,6 +143,12 @@ async function createWorkflow(event: IpcMainInvokeEvent, raw: unknown): Promise<
   };
   if (!parsed.success) return invalid;
   const { workspacePath, coordinatorSessionId, title, layout, tasks } = parsed.data;
+  // The sheet parser drops a closing '#' from a heading and reads 'null' or '~'
+  // as no title. Say so up front instead of failing the read-back check.
+  if (/(^|\s)#+$/.test(title))
+    return { success: false, message: "The workflow name cannot end with ' #'. Remove the closing '#'." };
+  if (tasks.some((t) => t.title === 'null' || t.title === '~'))
+    return { success: false, message: "A task title cannot be 'null' or '~'. Use a different title." };
   const allowed = () => resolveSenderRequestedWorkspace(event, workspacePath) === workspacePath;
   const nodes = workflowNodes(layout);
   if (!allowed() || nodes.length !== tasks.length || nodes.some((n, i) => n.id !== tasks[i].id)) return invalid;
@@ -183,6 +189,7 @@ async function createWorkflow(event: IpcMainInvokeEvent, raw: unknown): Promise<
       !doc.isRunSheet ||
       doc.errors.length ||
       doc.steps[0]?.items.length !== tasks.length ||
+      doc.steps[0].items.some((item, i) => item.title !== tasks[i].title) ||
       doc.title !== title ||
       !allowed()
     )

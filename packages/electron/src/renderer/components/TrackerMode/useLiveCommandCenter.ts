@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { useStore } from 'jotai';
 import { sessionListChangeAtom } from '../../store/atoms/sessionListChange';
 import { readCommandCenter, type Project, type Snapshot } from './commandCenterSessions';
@@ -6,11 +6,19 @@ import { readCommandCenter, type Project, type Snapshot } from './commandCenterS
 const BATCH_MS = 250;
 const RECONCILE_MS = 30_000;
 
+// Agent mode stays mounted (hidden by CSS) while the user works in another app
+// mode. The host sets this to false then, so the hook stops reading sessions.
+export const CommandCenterActiveContext = createContext(true);
+
 export function useLiveCommandCenter(projects: Project[]) {
   const store = useStore();
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [loading, setLoading] = useState(true);
   const refresh = useRef<() => void>(() => {});
+  const active = useContext(CommandCenterActiveContext);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const resumeRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     if (!projects.length) return;
@@ -22,10 +30,12 @@ export function useLiveCommandCenter(projects: Project[]) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let reconcile: ReturnType<typeof setInterval> | undefined;
 
+    const paused = () => document.visibilityState === 'hidden' || !activeRef.current;
+
     // A fixed window bounds latency under continuous activity. Events received
     // during a read queue one follow-up instead of racing the previous response.
     function schedule() {
-      if (disposed || reading || timer !== undefined || !pending.size || document.visibilityState === 'hidden')
+      if (disposed || reading || timer !== undefined || !pending.size || paused())
         return;
       timer = setTimeout(() => {
         timer = undefined;
@@ -34,7 +44,7 @@ export function useLiveCommandCenter(projects: Project[]) {
     }
 
     async function flush() {
-      if (disposed || reading || !pending.size || document.visibilityState === 'hidden') return;
+      if (disposed || reading || !pending.size || paused()) return;
       clearTimeout(timer);
       timer = undefined;
       reading = true;
@@ -58,14 +68,14 @@ export function useLiveCommandCenter(projects: Project[]) {
       clearInterval(reconcile);
       clearTimeout(timer);
       timer = undefined;
-      if (document.visibilityState === 'hidden') return;
+      if (paused()) return;
       queueAll();
       reconcile = setInterval(queueAll, RECONCILE_MS);
     }
 
     const unsubscribe = store.sub(sessionListChangeAtom, () => {
       const change = store.get(sessionListChangeAtom);
-      if (!change || document.visibilityState === 'hidden') return;
+      if (!change || paused()) return;
       if (change.workspacePath && open.has(change.workspacePath)) {
         pending.add(change.workspacePath);
       } else {
@@ -83,10 +93,11 @@ export function useLiveCommandCenter(projects: Project[]) {
       open.forEach((path) => pending.add(path));
       void flush();
     };
+    resumeRef.current = resume;
     document.addEventListener('visibilitychange', resume);
     window.addEventListener('focus', queueAll);
     resume();
-    if (document.visibilityState !== 'hidden') void flush();
+    if (!paused()) void flush();
 
     return () => {
       disposed = true;
@@ -95,8 +106,19 @@ export function useLiveCommandCenter(projects: Project[]) {
       unsubscribe();
       window.removeEventListener('focus', queueAll);
       document.removeEventListener('visibilitychange', resume);
+      // A later mode switch must not restart the timer of a closed read loop.
+      resumeRef.current = () => {};
     };
   }, [projects, store]);
+
+  // Leaving or returning to Agent mode stops or restarts the reads without
+  // rebuilding the snapshot the board already holds.
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (wasActive.current === active) return;
+    wasActive.current = active;
+    resumeRef.current();
+  }, [active]);
 
   return { snapshot, loading, refresh: () => refresh.current() };
 }

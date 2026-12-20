@@ -10,9 +10,11 @@ import { CommandCenterInbox } from './CommandCenterInbox';
 import { CommandCenterRecap } from './CommandCenterRecap';
 import { stytchAuthAtom } from '../../store/atoms/stytchAuth';
 import { UsageLine, UsageSummary, UsageWindow, usageWindow, type SpendDays } from './CommandCenterUsage';
+import { projectInitials } from '../../../shared/projectAppearance';
 import {
   statuses,
   matchesStatus,
+  isWaiting,
   taskRepresentatives,
   needsAttention,
   attentionCount,
@@ -20,7 +22,7 @@ import {
   type Project,
 } from './commandCenterSessions';
 import { useLiveCommandCenter } from './useLiveCommandCenter';
-import { Card, SessionCounts, ColumnHeaders, Overview, roleOf, SessionColumns } from './CommandCenterCards';
+import { Card, SessionCounts, ColumnHeaders, Overview, roleOf, SessionColumns, lanesFor } from './CommandCenterCards';
 import { CommandCenterMap } from './CommandCenterMap';
 import './SessionCommandCenter.css';
 
@@ -109,6 +111,7 @@ function Board({
   const partial =
     snapshot && (snapshot.failed.length > 0 || snapshot.partialSheets.length > 0 || !snapshot.runningKnown);
   const running = visible.filter((row) => row.activity === 'Running');
+  const columns = lanesFor(visible);
   const providers = Array.from(new Set(rows.map((r) => r.meta.provider))).sort();
   const show = (name: View) => view === name || view === 'Multi-board';
   const taskMode = show('Work') && cards === 'task';
@@ -185,7 +188,7 @@ function Board({
                 <div>
                   Sessions<strong>{visible.length}</strong>
                   <small>
-                    {visible.filter((r) => matchesStatus(r, 'Waiting')).length} waiting ·{' '}
+                    {visible.filter(isWaiting).length} waiting ·{' '}
                     {visible.filter((r) => r.activity === 'Done').length} done
                   </small>
                 </div>
@@ -343,7 +346,7 @@ function Board({
                       usage unchanged.
                     </p>
                   )}
-                  {view !== 'Overview' && !taskMode && <ColumnHeaders rows={visible} />}
+                  {view !== 'Overview' && !taskMode && <ColumnHeaders rows={visible} columns={columns} />}
                   {Array.from(groups)
                     .sort(
                       ([, a], [, b]) => projects.indexOf(a.rows[0].project) - projects.indexOf(b.rows[0].project),
@@ -364,12 +367,7 @@ function Board({
                         <summary>
                           {group.name !== 'All matching sessions' && (
                             <span className="cc-initials" aria-hidden="true">
-                              {group.rows[0].project.name
-                                .split(/\s+/)
-                                .slice(0, 2)
-                                .map((n) => n[0])
-                                .join('')
-                                .toUpperCase()}
+                              {projectInitials(group.rows[0].project.name)}
                             </span>
                           )}
                           <b>{group.name}</b> · {group.rows.length}{' '}
@@ -387,7 +385,12 @@ function Board({
                             refresh={refresh}
                           />
                         ) : (
-                          <SessionColumns rows={group.rows} select={select} />
+                          <SessionColumns
+                            rows={group.rows}
+                            select={select}
+                            columns={columns}
+                            showProject={group.name === 'All matching sessions'}
+                          />
                         )}
                       </details>
                     ))}

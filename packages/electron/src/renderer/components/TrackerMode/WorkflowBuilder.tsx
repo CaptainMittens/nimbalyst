@@ -164,11 +164,20 @@ function Editor({
   const [created, setCreated] = useState('');
   const [coordinator, setCoordinator] = useState('');
   const designing = !start && !created;
-  const coordinatorSessionId =
-    start?.task.coordinatorSessionId || created || coordinator || drafts.get(root)!.session.id;
+  // Sessions that already own a Planning sheet cannot coordinate a second one.
+  const owners = new Set([...records.values()].flatMap((r) => r.tasks.map((t) => t.coordinatorSessionId)));
+  const firstSession = drafts.get(root)!.session.id;
+  // Default to the first task's session. If it owns a sheet, use the first free session.
+  const defaultCoordinator = owners.has(firstSession)
+    ? (people.find((p) => !owners.has(p.meta.id))?.meta.id ?? firstSession)
+    : firstSession;
+  const coordinatorSessionId = start?.task.coordinatorSessionId || created || coordinator || defaultCoordinator;
   const [replacement, confirm] = useState<Source>();
+  // The saved state is the baseline. A save resets it, so saved work does not warn.
+  const baseline = useRef(initial);
   const open = (next: Source) => {
-    if (drafts !== initial.drafts || layout !== initial.layout || sheetTitle !== initial.name) confirm(next);
+    const base = baseline.current;
+    if (drafts !== base.drafts || layout !== base.layout || sheetTitle !== base.name) confirm(next);
     else replace(next);
   };
   const starts = choices([...records.values()]);
@@ -209,13 +218,17 @@ function Editor({
       : '';
   if (designing && !people.some((r) => r.meta.id === coordinatorSessionId))
     assignmentProblem ||= 'Choose a sheet coordinator.';
+  else if (designing && owners.has(coordinatorSessionId))
+    assignmentProblem ||= 'This session already has a sheet. Choose a different coordinator.';
   for (const { id, parents, label } of nodes) {
     const d = drafts.get(id)!;
     const live = options.find((e) => e.task.step.id === id && matches(d.session, e.row));
     const t = getContext({ stepId: id, coordinatorSessionId }, d.session.id)?.trigger;
     if (designing) {
       if (!d.title.trim()) problem ||= 'Name step ' + label + '.';
-      if (!matches(d.session, records.get(sessionKey(path, d.session.id))))
+      // Compare the id only. A session can get a new title while the draft is open.
+      const assigned = records.get(sessionKey(path, d.session.id));
+      if (!assigned || assigned.meta.remoteHostDeviceId)
         assignmentProblem ||= 'Assign a local session to step ' + label + '.';
     } else if (!live || live.task.title !== d.title || !t?.canArm)
       problem ||=
@@ -356,7 +369,9 @@ function Editor({
         }
         setCreated(coordinatorSessionId);
         rename(request.title);
-        setDrafts(new Map(request.tasks.map(({ id, title }) => [id, { ...drafts.get(id)!, title }])));
+        const savedDrafts = new Map(request.tasks.map(({ id, title }) => [id, { ...drafts.get(id)!, title }]));
+        setDrafts(savedDrafts);
+        baseline.current = { ...baseline.current, drafts: savedDrafts, layout, name: request.title };
         refresh();
         return;
       }
@@ -460,10 +475,13 @@ function Editor({
                 report(undefined);
               }}
             >
-              <option value="">First task’s session</option>
+              <option value="">
+                Default: {people.find((p) => p.meta.id === defaultCoordinator)?.meta.title ?? 'none yet'}
+              </option>
               {people.map((p) => (
-                <option key={p.key} value={p.meta.id}>
+                <option key={p.key} value={p.meta.id} disabled={owners.has(p.meta.id)}>
                   {p.meta.title} · {p.meta.provider}
+                  {owners.has(p.meta.id) ? ' · has a sheet' : ''}
                 </option>
               ))}
             </select>

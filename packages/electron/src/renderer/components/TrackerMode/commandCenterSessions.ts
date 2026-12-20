@@ -132,17 +132,25 @@ export function matchesStatus(row: BoardSession, status: string): boolean {
   if (status === 'Needs me') return needsAttention(row);
   if (status === 'Blocked') return row.issues.length > 0 || row.tasks.some((t) => t.issues.length);
   if (status === 'Queue paused') return !!row.meta.controls?.queuePaused;
-  // A queued future step doesn't put a working session on hold.
-  if (status === 'Waiting')
-    return (
-      row.activity !== 'Done' &&
-      row.activity !== 'Needs me' &&
-      row.tasks.some((t) => !t.accepted && t.waiting.length > 0) &&
-      row.tasks.every((t) => t.accepted || t.waiting.length > 0) &&
-      !matchesStatus(row, 'Blocked') &&
-      !row.meta.controls?.queuePaused
-    );
+  if (status === 'Waiting') return isWaiting(row);
   return !status || status === row.activity;
+}
+
+/**
+ * One rule for "Waiting". The "N waiting" tile, the Status filter and the card
+ * label all call it, so their counts and words agree. A session waits only when
+ * every open task waits: a queued future step does not put a working session
+ * on hold.
+ */
+export function isWaiting(row: BoardSession): boolean {
+  return (
+    row.activity !== 'Done' &&
+    row.activity !== 'Needs me' &&
+    row.tasks.some((t) => !t.accepted && t.waiting.length > 0) &&
+    row.tasks.every((t) => t.accepted || t.waiting.length > 0) &&
+    !matchesStatus(row, 'Blocked') &&
+    !row.meta.controls?.queuePaused
+  );
 }
 
 // Choose one card per source step across workstreams. Filtering out an owner

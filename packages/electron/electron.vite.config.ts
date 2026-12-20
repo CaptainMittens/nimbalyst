@@ -659,6 +659,11 @@ const config = {
         // Project Canvas loads lazily; without this entry Vite discovers React
         // Flow mid-session, re-optimizes, and serves a second React.
         '@xyflow/react',
+        // The Session Map imports these dagre-d3-es files directly, so Vite
+        // finds them mid-session unless they are listed here.
+        'dagre-d3-es/src/graphlib/graph.js',
+        'dagre-d3-es/src/graphlib/alg/components.js',
+        'dagre-d3-es/src/dagre/layout.js',
         'diff',
         'electron-log/renderer',
         'fast-deep-equal',

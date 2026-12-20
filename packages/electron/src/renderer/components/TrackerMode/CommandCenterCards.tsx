@@ -1,15 +1,23 @@
 import React from 'react';
-import { matchesStatus, requestLane, type BoardSession } from './commandCenterSessions';
+import { isWaiting, matchesStatus, requestLane, type BoardSession } from './commandCenterSessions';
 import { useUsage } from './CommandCenterUsage';
 
 export const lanes = ['Queue', 'In progress', 'Decisions', 'Review', 'Done'] as const;
+type Lane = (typeof lanes)[number] | 'Unknown';
 
-export function laneFor(row: BoardSession) {
+export function laneFor(row: BoardSession): Lane {
   if (row.activity === 'Needs me') return 'Decisions';
+  // Without the running lookup, finished work must not pass as queued work.
+  if (row.activity === 'Unknown') return 'Unknown';
   if (row.activity === 'Running' || row.meta.controls?.queuePaused || matchesStatus(row, 'Blocked'))
     return 'In progress';
   if (row.activity === 'Done' || row.activity === 'Review') return row.activity;
   return 'Queue';
+}
+
+/** The board's lanes. The Unknown lane appears only while some session is in it. */
+export function lanesFor(rows: BoardSession[]): Lane[] {
+  return rows.some((row) => laneFor(row) === 'Unknown') ? [...lanes, 'Unknown'] : [...lanes];
 }
 
 export function roleOf({ meta }: BoardSession) {
@@ -22,7 +30,7 @@ function statusOf(row: BoardSession) {
   if (row.activity === 'Needs me') return row.activity;
   if (matchesStatus(row, 'Blocked')) return 'Blocked';
   if (row.meta.controls?.queuePaused) return 'Paused';
-  if (row.activity === 'Idle' && matchesStatus(row, 'Waiting')) return 'Waiting';
+  if (isWaiting(row)) return 'Waiting';
   return row.activity;
 }
 
@@ -69,10 +77,10 @@ export function SessionCounts({ rows }: { rows: BoardSession[] }) {
   );
 }
 
-export function ColumnHeaders({ rows }: { rows: BoardSession[] }) {
+export function ColumnHeaders({ rows, columns }: { rows: BoardSession[]; columns: readonly Lane[] }) {
   return (
-    <div className="cc-columns cc-column-head">
-      {lanes.map((lane) => (
+    <div className="cc-columns cc-column-head" style={{ '--cc-lanes': columns.length } as React.CSSProperties}>
+      {columns.map((lane) => (
         <div key={lane}>
           {lane}
           <span>{rows.filter((r) => laneFor(r) === lane).length}</span>
@@ -87,9 +95,11 @@ export type CardProps = {
   select: (key: string, taskKey?: string) => void;
   context?: boolean;
   variant?: 'board' | 'overview' | 'map' | 'job';
+  /** Name the project and phase. Set it when no group header above the card names the project. */
+  showProject?: boolean;
 };
 
-export function Card({ row, select, context = false, variant = 'board' }: CardProps) {
+export function Card({ row, select, context = false, variant = 'board', showProject = false }: CardProps) {
   const { meta, tasks } = row;
   const data = useUsage([row]);
   const current =
@@ -101,7 +111,9 @@ export function Card({ row, select, context = false, variant = 'board' }: CardPr
   const title = meta.title;
   const state = statusOf(row);
   const accepted = tasks.filter((t) => t.accepted).length;
+  const named = showProject || variant === 'job';
   const person = roleOf(row) + ' · ' + meta.provider;
+  const where = named && meta.phase ? person + ' · ' + meta.phase : person;
   const count = accepted + '/' + tasks.length;
   const elapsed = <SessionTime row={row} />;
   const status = (
@@ -110,12 +122,18 @@ export function Card({ row, select, context = false, variant = 'board' }: CardPr
       {state}
     </span>
   );
-  const spend = (
-    <small title={'Reported spend · ' + data.period}>
-      {data.spend}
-      {data.partial ? ' (partial)' : ''}
-    </small>
-  );
+  // A paused queue stays visible on every card. The state word shows only one
+  // thing, and Needs me, Approval, Question and Blocked outrank Paused.
+  const paused =
+    meta.controls?.queuePaused && state !== 'Paused' ? <small className="cc-warning">Queue paused</small> : null;
+  // No reported price means nothing to print. "Unknown" on every card is noise.
+  const spend =
+    data.priced > 0 ? (
+      <small title={'Reported spend · ' + data.period}>
+        {data.spend}
+        {data.partial ? ' (partial)' : ''}
+      </small>
+    ) : null;
   return (
     <button
       type="button"
@@ -131,7 +149,7 @@ export function Card({ row, select, context = false, variant = 'board' }: CardPr
         meta.controls?.queuePaused && 'queue paused',
         reason,
         context && 'context',
-        person,
+        where,
         tasks.length > 0 && count + ' tasks accepted',
       ]
         .filter(Boolean)
@@ -145,6 +163,7 @@ export function Card({ row, select, context = false, variant = 'board' }: CardPr
           <small>
             {tasks.length ? count + ' tasks' : 'No tasks'} {elapsed}
           </small>
+          {paused}
           {spend}
         </>
       ) : variant === 'map' ? (
@@ -159,7 +178,9 @@ export function Card({ row, select, context = false, variant = 'board' }: CardPr
       ) : (
         <>
           <span className="cc-stream">
-            {variant === 'job' ? row.project.name : row.stream?.title || 'Independent sessions'}
+            {variant === 'job'
+              ? row.project.name
+              : (showProject ? row.project.name + ' / ' : '') + (row.stream?.title || 'Independent sessions')}
           </span>
           <strong>{title}</strong>
           <span className="cc-between">
@@ -171,6 +192,7 @@ export function Card({ row, select, context = false, variant = 'board' }: CardPr
           ) : current ? (
             <small>{current.title}</small>
           ) : null}
+          {paused}
           {tasks.length > 0 && (
             <span className="cc-between">
               <progress aria-label="Accepted tasks" value={accepted} max={tasks.length} />
@@ -178,7 +200,7 @@ export function Card({ row, select, context = false, variant = 'board' }: CardPr
             </span>
           )}
           <span className="cc-between">
-            <small>{person}</small>
+            <small>{where}</small>
             {spend}
           </span>
         </>
@@ -187,10 +209,21 @@ export function Card({ row, select, context = false, variant = 'board' }: CardPr
   );
 }
 
-export function SessionColumns({ rows, select }: { rows: BoardSession[]; select: CardProps['select'] }) {
+/** `columns` comes from the whole board, so every group lines up under the same headers. */
+export function SessionColumns({
+  rows,
+  select,
+  columns,
+  showProject = false,
+}: {
+  rows: BoardSession[];
+  select: CardProps['select'];
+  columns: readonly Lane[];
+  showProject?: boolean;
+}) {
   return (
-    <div className="cc-columns">
-      {lanes.map((lane) => {
+    <div className="cc-columns" style={{ '--cc-lanes': columns.length } as React.CSSProperties}>
+      {columns.map((lane) => {
         const entries = rows.filter((r) => laneFor(r) === lane);
         return (
           <div className="cc-column" role="group" aria-label={lane} key={lane} data-empty={!entries.length}>
@@ -198,7 +231,7 @@ export function SessionColumns({ rows, select }: { rows: BoardSession[]; select:
               {lane} · {entries.length}
             </h3>
             {entries.map((row) => (
-              <Card key={row.key} row={row} select={select} />
+              <Card key={row.key} row={row} select={select} showProject={showProject} />
             ))}
           </div>
         );

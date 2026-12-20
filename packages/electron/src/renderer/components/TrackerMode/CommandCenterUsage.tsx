@@ -57,9 +57,8 @@ export function useUsage(rows: BoardSession[]) {
   };
 }
 
-export function UsageLine({ rows, compact = false }: { rows: BoardSession[]; compact?: boolean }) {
+export function UsageLine({ rows }: { rows: BoardSession[] }) {
   const data = useUsage(rows);
-  if (compact && !data.tokenSessions && !data.priced) return null;
   return (
     <small className="cc-usage-line">
       Tokens today · {data.tokens} / Spend ({data.period}) · {data.spend}
