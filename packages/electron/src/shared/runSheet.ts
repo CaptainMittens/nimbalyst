@@ -3,6 +3,14 @@ export const RUN_SHEET_FEATURE_EXTENSION_ID = 'com.nimbalyst.planning';
 /** Folder, relative to a workspace or worktree root, that holds run sheets. */
 export const RUN_SHEET_DIR = 'nimbalyst-local/orchestration';
 
+export interface CreateWorkflowRequest {
+  workspacePath: string;
+  coordinatorSessionId: string;
+  title: string;
+  layout: import('./visualWorkflow').WorkflowLayout;
+  tasks: Array<{ id: string; title: string; sessionId: string }>;
+}
+
 export interface RunSheetResolution {
   coordinatorSessionId: string;
   /** Absolute path of the sheet file. */
@@ -24,6 +32,7 @@ export interface RunSheetResolveRequest {
 }
 
 export const RUN_SHEET_CHANNELS = {
+  createWorkflow: 'run-sheet:create-workflow',
   assignStep: 'run-sheet:assign-step',
   moveStep: 'run-sheet:move-step',
   checkLog: 'run-sheet:check-log',

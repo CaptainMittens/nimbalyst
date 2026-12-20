@@ -65,6 +65,7 @@ export function projectSessionList(
       linkedTrackerItemIds: (entry as any).linkedTrackerItemIds || undefined,
       contextUsage: entry.contextUsage,
       ...(entry.dailyUsage && { dailyUsage: entry.dailyUsage }),
+      ...(entry.harnessRole && { harnessRole: entry.harnessRole }),
       ...(entry.recap && { recap: entry.recap }),
       metadata: {},
     };

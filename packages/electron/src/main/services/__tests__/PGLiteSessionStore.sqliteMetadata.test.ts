@@ -55,6 +55,19 @@ afterEach(async () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
+it('projects only the selected harness role for Command Center, leaving the history list and layer text private', async () => {
+  const store = createPGLiteSessionStore(sqlite);
+  const harness = { picker: { role: 'Reviewer', ruleIds: ['internal-rule'] }, layers: [{ text: 'private content' }] };
+  await sqlite.query(
+    "INSERT INTO ai_sessions (id, provider, workspace_id, metadata) VALUES ('s1', 'codex', '/p', $1)",
+    [JSON.stringify({ harness })],
+  );
+  const [session] = projectSessionList(await store.list('/p', { includeRecap: true }), new Map());
+  expect(session).toMatchObject({ harnessRole: 'Reviewer' });
+  expect(JSON.stringify(session)).not.toMatch(/private content|internal-rule/);
+  expect((await store.list('/p'))[0]).not.toHaveProperty('harnessRole');
+});
+
 it('merges overlapping metadata updates without losing either key', async () => {
   await sqlite.query(
     `INSERT INTO ai_sessions (id, provider, workspace_id, metadata) VALUES ('s1', 'claude-code', '/p', $1)`,

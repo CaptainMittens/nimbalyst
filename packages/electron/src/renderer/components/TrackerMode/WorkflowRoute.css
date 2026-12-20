@@ -6,7 +6,7 @@
     min-width: 0;
   }
   & .wf-editor header {
-    margin-block: 10px 16px;
+    margin-block: 9px;
   }
   & .cc-workflow h2 {
     margin: 0;
@@ -51,6 +51,53 @@
     gap: 4px;
     min-width: 0;
   }
+  & .wf-actions .cc-line {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  & .wf-actions button:first-child {
+    grid-row: 3;
+    grid-column: 1/-1;
+    color: var(--cc-mint);
+    border: 1px dashed currentColor;
+  }
+  & .wf-actions button:only-child {
+    grid-row: 1;
+  }
+  & .wf-actions button:nth-child(2) {
+    color: var(--cc-blue);
+  }
+  & .wf-actions button:nth-child(3) {
+    color: var(--cc-lilac);
+    background: color-mix(in srgb, var(--cc-lilac) 10%, transparent);
+  }
+  & .wf-actions button:nth-child(4) {
+    grid-column: 1/-1;
+  }
+  & .wf-actions button:hover {
+    border-color: currentColor;
+  }
+  & .wf-actions {
+    display: grid;
+    gap: 8px;
+    margin-bottom: 12px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  & .cc-workflow header .cc-line {
+    min-width: 0;
+    max-width: 100%;
+  }
+  & .wf-controls {
+    margin-block: 10px;
+  }
+  & .wf-controls label {
+    flex: 1 1 160px;
+  }
+  & .wf-controls input,
+  & .wf-controls select {
+    text-overflow: ellipsis;
+  }
+  & .cc-workflow input,
   & .cc-workflow select,
   & .cc-workflow textarea,
   & .cc-workflow pre {
@@ -151,8 +198,8 @@
     cursor: grab;
   }
   & .wf-card[aria-current='step'] {
-    border-color: var(--line);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--line) 19%, transparent);
+    border-color: var(--side);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--side) 19%, transparent);
   }
   & .wf-card strong,
   & .wf-card small {

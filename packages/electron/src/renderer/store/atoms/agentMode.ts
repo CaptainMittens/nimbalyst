@@ -45,7 +45,7 @@ export interface SessionHistoryLayout {
    * Kept when switching back to a date sort so choosing Manual again restores it.
    */
   manualOrder: string[];
-  viewMode: 'list' | 'kanban';
+  viewMode: 'list' | 'kanban' | 'command-center';
   /** One line per session row instead of title plus a metadata line. */
   compactRows: boolean;
   /** Thin context-window fill bar under each session title. */
@@ -116,11 +116,12 @@ const DEFAULT_LAYOUT: AgentModeLayout = {
  * Handles missing fields from old persisted data.
  */
 export function mergeWithDefaults(persisted: Partial<AgentModeLayout> | undefined): AgentModeLayout {
+  const viewMode = persisted?.sessionHistoryLayout?.viewMode;
   const sessionHistoryLayout: SessionHistoryLayout = {
     ...DEFAULT_SESSION_HISTORY_LAYOUT,
     ...persisted?.sessionHistoryLayout,
     // The retired 'card' view mode coerces to 'list' on load.
-    viewMode: persisted?.sessionHistoryLayout?.viewMode === 'kanban' ? 'kanban' : 'list',
+    viewMode: viewMode === 'kanban' || viewMode === 'command-center' ? viewMode : 'list',
     // Escape hatch (#924): a persisted sortOrder that crashes the panel would
     // otherwise brick the workspace on every launch with no in-app recovery.
     // Coerce any value other than the known ones back to 'updated'.
@@ -227,7 +228,7 @@ export const showContextUsageAtom = atom(
   (get) => get(agentModeLayoutAtom).sessionHistoryLayout.showContextUsage
 );
 
-/** View mode for session history (list or kanban) */
+/** Right pane selected from the session sidebar. */
 export const viewModeAtom = atom(
   (get) => get(agentModeLayoutAtom).sessionHistoryLayout.viewMode
 );
@@ -577,7 +578,7 @@ export const setShowContextUsageAtom = atom(
  */
 export const setViewModeAtom = atom(
   null,
-  (get, set, viewMode: 'list' | 'kanban') => {
+  (get, set, viewMode: SessionHistoryLayout['viewMode']) => {
     set(setSessionHistoryLayoutAtom, { viewMode });
   }
 );

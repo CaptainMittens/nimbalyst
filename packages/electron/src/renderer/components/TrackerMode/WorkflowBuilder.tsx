@@ -14,11 +14,14 @@ import { workflowNodes, workflowConflict, type WorkflowLayout } from '../../../s
 import { WorkflowRoute, type WorkflowCard } from './WorkflowRoute';
 import { identity, matches } from './CommandCenterHandoff';
 import { handoffRevisionAtom } from './useRestoreHandoffs';
-import { sessionKey, type BoardSession, type BoardTask } from './commandCenterSessions';
+import { sessionKey, type BoardSession, type BoardTask, type Project } from './commandCenterSessions';
+
+import { RUN_SHEET_CHANNELS, type CreateWorkflowRequest, type MoveStepResult } from '../../../shared/runSheet';
 
 interface Props {
   active: boolean;
-  visible: BoardSession[];
+  projects: Project[];
+  project: string;
   records: Map<string, BoardSession>;
   select: (key: string, taskKey?: string) => void;
   refresh: () => void;
@@ -55,51 +58,120 @@ function draft({ row, task }: Entry): Draft {
   return { session: identity(row), title: task.title, mode: 'continue', note: '', automatic: false };
 }
 
+const unassigned: HandoffSession = { id: '', title: 'Unassigned', provider: '', worktreeId: null };
+type Source = Entry | 'blank' | 'example' | 'starter';
+function localSessions(records: Props['records'], path: string) {
+  return [...records.values()].filter((r) => r.project.path === path && !r.meta.remoteHostDeviceId);
+}
+function newDraft(title: string, people: BoardSession[], from?: string): Draft {
+  const row = people.find((p) => p.meta.id !== from);
+  return { title, session: row ? identity(row) : unassigned, mode: 'continue', note: '', automatic: false };
+}
+
+function seed(source: Source, people: BoardSession[]) {
+  const lane = (id: string, independent = false) => ({ tasks: [id], independent });
+  if (typeof source !== 'string') {
+    const id = source.task.step.id;
+    return {
+      layout: [[lane(id)]],
+      drafts: new Map([[id, draft(source)]]),
+      name: source.task.sheetTitle,
+      selected: id,
+    };
+  }
+  const example = source === 'example';
+  const names = example
+    ? [
+        'Build dashboard',
+        'Review layout',
+        'Check accessibility',
+        'Write release notes',
+        'Run tests',
+        'Release sign-off',
+      ]
+    : source === 'starter'
+    ? ['Build feature', 'Review work']
+    : ['First task'];
+  const layout = example
+    ? [
+        [lane('step-1')],
+        [lane('step-2'), lane('step-3'), lane('step-4', true)],
+        [lane('step-5')],
+        [lane('step-6')],
+      ]
+    : names.map((_, i) => [lane('step-' + (i + 1))]);
+  const drafts = new Map<string, Draft>();
+  workflowNodes(layout).forEach(({ id, parents }, i) => {
+    const from = drafts.get(parents[0])?.session.id;
+    const d = newDraft(names[i], people, from);
+    if (example && people[i] && people[i].meta.id !== from) d.session = identity(people[i]);
+    if ((names.length > 1 && i === names.length - 1) || (example && (i === 1 || i === 2))) d.mode = 'review';
+    if (example && i === 2)
+      d.note =
+        'Check keyboard order, focus indicators and text contrast on the dashboard. Report any blockers before QA starts.';
+    drafts.set(id, d);
+  });
+  return {
+    layout,
+    drafts,
+    name: example ? 'Dashboard release' : 'New workflow',
+    selected: example ? 'step-3' : names.length > 1 ? 'step-2' : 'step-1',
+  };
+}
+
 export function WorkflowBuilder(props: Props) {
-  const [start, setStart] = useState<Entry>();
-  if (!props.active && !start) return null;
-  const options = choices(props.visible);
+  const [source, open] = useState<Source>('starter');
+  const [revision, reset] = useState(0);
+  const [opened, setOpened] = useState(false);
+  React.useEffect(() => {
+    if (props.active) setOpened(true);
+  }, [props.active]);
+  if (!props.active && !opened) return null;
   return (
     <section aria-label="Workflow builder" className="cc-workflow" hidden={!props.active}>
-      {start ? (
-        <Editor {...props} start={start} reset={() => setStart(undefined)} />
-      ) : (
-        <div className="cc-board">
-          <h2>Workflow builder</h2>
-          <p>
-            Start with a Planning task. Link the next session, split work into parallel paths or send a break-off
-            that can finish independently.
-          </p>
-          {options.length ? (
-            <label>
-              Starting task
-              <select value="" onChange={(e) => setStart(options[Number(e.target.value)])}>
-                <option value="" disabled>
-                  Choose a project, task and session
-                </option>
-                {options.map(({ row, task }, i) => (
-                  <option key={i} value={i}>
-                    {row.project.name} · {task.sheetTitle} · {task.title} · {row.meta.title}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : (
-            <p>No available tasks. Check your filters or add open tasks to a local Planning sheet.</p>
-          )}
-        </div>
-      )}
+      <Editor
+        key={revision}
+        {...props}
+        source={source}
+        replace={(next) => {
+          open(next);
+          reset((n) => n + 1);
+        }}
+      />
     </section>
   );
 }
 
-function Editor({ start, reset, records, select, refresh }: Props & { start: Entry; reset: () => void }) {
-  const { coordinatorSessionId, sheetTitle } = start.task;
-  const { path, name } = start.row.project;
-  const root = start.task.step.id;
-  const [layout, setLayout] = useState<WorkflowLayout>([[{ independent: false, tasks: [root] }]]);
-  const [drafts, setDrafts] = useState(() => new Map([[root, draft(start)]]));
-  const [selected, choose] = useState(root);
+function Editor({
+  source,
+  replace,
+  projects,
+  project,
+  records,
+  select,
+  refresh,
+}: Props & { source: Source; replace: (source: Source) => void }) {
+  const start = typeof source === 'string' ? undefined : source;
+  const [path, setPath] = useState(start?.row.project.path || project || projects[0].path);
+  const people = localSessions(records, path);
+  const [initial] = useState(() => seed(source, people));
+  const [sheetTitle, rename] = useState(initial.name);
+  const [layout, setLayout] = useState<WorkflowLayout>(initial.layout);
+  const [drafts, setDrafts] = useState(initial.drafts);
+  const [selected, choose] = useState(initial.selected);
+  const serial = useRef(drafts.size);
+  const root = layout[0][0].tasks[0];
+  const [created, setCreated] = useState('');
+  const [coordinator, setCoordinator] = useState('');
+  const designing = !start && !created;
+  const coordinatorSessionId =
+    start?.task.coordinatorSessionId || created || coordinator || drafts.get(root)!.session.id;
+  const [replacement, confirm] = useState<Source>();
+  const open = (next: Source) => {
+    if (drafts !== initial.drafts || layout !== initial.layout || sheetTitle !== initial.name) confirm(next);
+    else replace(next);
+  };
+  const starts = choices([...records.values()]);
   const [candidate, pick] = useState('');
   const [preview, simulate] = useState(false);
   const [done, accept] = useState<string[]>([]);
@@ -108,9 +180,9 @@ function Editor({ start, reset, records, select, refresh }: Props & { start: Ent
   const pending = useRef(false);
   const [result, report] = useState<HandoffResult>();
   const invalidate = useSetAtom(handoffRevisionAtom);
-  const options = choices([...records.values()].filter((row) => row.project.path === path)).filter(
-    (e) => e.task.coordinatorSessionId === coordinatorSessionId,
-  );
+  const options = designing
+    ? []
+    : choices(people).filter((e) => e.task.coordinatorSessionId === coordinatorSessionId);
   const available = options.filter((e) => !drafts.has(e.task.step.id));
   const key = ({ task, row }: Entry) => JSON.stringify([task.step.id, row.key]);
   const adding = available.find((e) => key(e) === candidate) ?? available[0];
@@ -130,12 +202,22 @@ function Editor({ start, reset, records, select, refresh }: Props & { start: Ent
   const requirements = new Map<string, string[]>();
   const cards = new Map<string, WorkflowCard>();
   const steps: WorkflowStep[] = [];
-  let problem = '';
+  let problem = designing && !sheetTitle.trim() ? 'Enter a workflow name.' : '';
+  let assignmentProblem =
+    designing && people.length < 2
+      ? 'Preview works now. Open two local sessions in this project to create a Planning sheet.'
+      : '';
+  if (designing && !people.some((r) => r.meta.id === coordinatorSessionId))
+    assignmentProblem ||= 'Choose a sheet coordinator.';
   for (const { id, parents, label } of nodes) {
     const d = drafts.get(id)!;
     const live = options.find((e) => e.task.step.id === id && matches(d.session, e.row));
     const t = getContext({ stepId: id, coordinatorSessionId }, d.session.id)?.trigger;
-    if (!live || live.task.title !== d.title || !t?.canArm)
+    if (designing) {
+      if (!d.title.trim()) problem ||= 'Name step ' + label + '.';
+      if (!matches(d.session, records.get(sessionKey(path, d.session.id))))
+        assignmentProblem ||= 'Assign a local session to step ' + label + '.';
+    } else if (!live || live.task.title !== d.title || !t?.canArm)
       problem ||=
         'Step ' + label + ' changed or is no longer available. Review the Planning task before scheduling.';
     requirements.set(id, t?.required ?? []);
@@ -144,7 +226,7 @@ function Editor({ start, reset, records, select, refresh }: Props & { start: Ent
       const task = { coordinatorSessionId, stepId: parents[0] };
       const trigger = getContext(task, source.id)?.trigger;
       if (source.id === d.session.id)
-        problem ||=
+        assignmentProblem ||=
           'Step ' + label + ' needs a different receiving session. Choose another participant or move this task.';
       const note = [
         'Task ' + id + ' · ' + d.title,
@@ -162,7 +244,12 @@ function Editor({ start, reset, records, select, refresh }: Props & { start: Ent
         note,
         includeEvidence: false,
       };
-      const text = handoffPrompt(request, acceptedContext(trigger?.identity ?? ''));
+      const text = handoffPrompt(
+        request,
+        acceptedContext(
+          trigger?.identity ?? [sheetTitle, 'Step ' + parents[0], drafts.get(parents[0])!.title].join(' · '),
+        ),
+      );
       if (text.length > HANDOFF_LIMIT) problem ||= 'Shorten the handoff for step ' + label + '.';
       steps.push({ request: { ...request, preview: text }, automatic: d.automatic });
     }
@@ -181,11 +268,12 @@ function Editor({ start, reset, records, select, refresh }: Props & { start: Ent
       : 'Ask first';
     cards.set(id, {
       status,
-      session: d.session.title + ' · ' + d.session.provider,
+      session: d.session.id ? d.session.title + ' · ' + d.session.provider : 'Unassigned',
       title: d.title,
       automatic: d.automatic,
     });
   }
+  if (!designing) problem ||= assignmentProblem;
   problem ||= workflowConflict(nodes, requirements) ?? '';
   const status = cards.get(selected)!.status;
   const resetPreview = (on: boolean) => {
@@ -200,15 +288,21 @@ function Editor({ start, reset, records, select, refresh }: Props & { start: Ent
     report(undefined);
   }
   function add(kind: 'next' | 'split' | 'side' | 'extend') {
-    if (!adding) return;
-    const id = adding.task.step.id;
+    if (!designing && !adding) return;
+    const id = designing ? 'step-' + ++serial.current : adding.task.step.id;
     const next = structuredClone(layout);
     const branch = { tasks: [id], independent: kind === 'side' };
     if (kind === 'next') next.push([branch]);
     else if (kind === 'extend') next[node.stage][node.lane].tasks.splice(node.offset + 1, 0, id);
     else next[node.stage].push(branch);
     setLayout(next);
-    setDrafts(new Map(drafts).set(id, draft(adding)));
+    const parent = workflowNodes(next).find((n) => n.id === id)!.parents[0];
+    const title = { next: 'Next task', extend: 'Follow-up', split: 'Parallel task', side: 'Independent task' }[
+      kind
+    ];
+    setDrafts(
+      new Map(drafts).set(id, designing ? newDraft(title, people, drafts.get(parent)?.session.id) : draft(adding)),
+    );
     choose(id);
     pick('');
     report(undefined);
@@ -228,7 +322,8 @@ function Editor({ start, reset, records, select, refresh }: Props & { start: Ent
     report(undefined);
   }
   function swap(from: string, to: string) {
-    if (from === to || from === root || to === root || !drafts.has(from) || !drafts.has(to)) return;
+    if (pending.current || from === to || from === root || to === root || !drafts.has(from) || !drafts.has(to))
+      return;
     setLayout(
       layout.map((stage) =>
         stage.map((l) => ({ ...l, tasks: l.tasks.map((t) => (t === from ? to : t === to ? from : t)) })),
@@ -237,12 +332,34 @@ function Editor({ start, reset, records, select, refresh }: Props & { start: Ent
     choose(from);
     report(undefined);
   }
-  async function schedule() {
-    if (!steps.length || pending.current || problem || preview) return;
+  async function submit() {
+    if (!steps.length || pending.current || problem || assignmentProblem || preview) return;
     pending.current = true;
     setBusy(true);
     report(undefined);
     try {
+      if (designing) {
+        const request: CreateWorkflowRequest = {
+          workspacePath: path,
+          coordinatorSessionId,
+          title: sheetTitle.trim(),
+          layout,
+          tasks: nodes.map(({ id }) => {
+            const d = drafts.get(id)!;
+            return { id, title: d.title.trim(), sessionId: d.session.id };
+          }),
+        };
+        const saved: MoveStepResult = await window.electronAPI.invoke(RUN_SHEET_CHANNELS.createWorkflow, request);
+        if (!saved.success) {
+          report(saved);
+          return;
+        }
+        setCreated(coordinatorSessionId);
+        rename(request.title);
+        setDrafts(new Map(request.tasks.map(({ id, title }) => [id, { ...drafts.get(id)!, title }])));
+        refresh();
+        return;
+      }
       const response: HandoffResult = await window.electronAPI.invoke(AUTOMATION_CHANNEL, {
         action: 'arm',
         persistent: true,
@@ -254,11 +371,16 @@ function Editor({ start, reset, records, select, refresh }: Props & { start: Ent
       report(response);
       if (response.success) refresh();
     } catch {
-      report({ success: false, message: 'Check Scheduled handoffs before trying again.' });
+      report({
+        success: false,
+        message: designing
+          ? 'Check Planning before trying again.'
+          : 'Check Scheduled handoffs before trying again.',
+      });
     } finally {
       pending.current = false;
       setBusy(false);
-      invalidate((n) => n + 1);
+      if (!designing) invalidate((n) => n + 1);
     }
   }
   const complete = nodes.every((n) => n.independent || done.includes(n.id));
@@ -271,30 +393,117 @@ function Editor({ start, reset, records, select, refresh }: Props & { start: Ent
     return (
       <div className="cc-line">
         <p role="status">{result.message}</p>
-        <button onClick={reset}>New workflow</button>
+        <button onClick={() => replace('blank')}>New workflow</button>
       </div>
     );
   return (
     <fieldset disabled={busy} className="wf-editor">
       <header className="cc-line">
-        <div>
-          <h2>{sheetTitle}</h2>
-          <small>
-            {name} · {new Set([...drafts.values()].map((d) => d.session.id)).size} sessions · {split}{' '}
-            {split === 1 ? 'split' : 'splits'} · {side} {side === 1 ? 'break-off' : 'break-offs'}
-          </small>
-        </div>
+        <h2>Workflow builder</h2>
         <div className="cc-line">
-          <button aria-pressed={!preview} onClick={() => simulate(false)}>
-            Edit workflow
-          </button>
+          <button onClick={() => open('blank')}>Start blank</button>
+          <button onClick={() => open('example')}>Load example</button>
+          {starts.length > 0 && (
+            <label>
+              Starting task
+              <select value="" onChange={(e) => open(starts[Number(e.target.value)])}>
+                <option disabled value="">
+                  Use an existing Planning task
+                </option>
+                {starts.map(({ row, task }, i) => (
+                  <option key={i} value={i}>
+                    {row.project.name} · {task.sheetTitle} · {task.title} · {row.meta.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+      </header>
+      {replacement && (
+        <div className="cc-board cc-line" role="alert">
+          Replace the current draft? Unsaved edits will be lost.
+          <button onClick={() => replace(replacement)}>Replace draft</button>
+          <button onClick={() => confirm(undefined)}>Keep editing</button>
+        </div>
+      )}
+      {designing && !preview ? (
+        <div className="cc-line wf-controls">
+          <label>
+            Workflow name
+            <input value={sheetTitle} maxLength={160} onChange={(e) => rename(e.target.value)} />
+          </label>
+          <label>
+            Workflow project
+            <select
+              value={path}
+              onChange={(e) => {
+                setPath(e.target.value);
+                setCoordinator('');
+                setDrafts(new Map([...drafts].map(([id, d]) => [id, { ...d, session: unassigned }])));
+                report(undefined);
+              }}
+            >
+              {projects.map((p) => (
+                <option key={p.path} value={p.path}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Sheet coordinator
+            <select
+              value={coordinator}
+              onChange={(e) => {
+                setCoordinator(e.target.value);
+                report(undefined);
+              }}
+            >
+              <option value="">First task’s session</option>
+              {people.map((p) => (
+                <option key={p.key} value={p.meta.id}>
+                  {p.meta.title} · {p.meta.provider}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      ) : (
+        <h2>{sheetTitle}</h2>
+      )}
+      <header className="cc-line">
+        <small>
+          {projects.find((p) => p.path === path)?.name} · {nodes.length} {nodes.length === 1 ? 'task' : 'tasks'} ·{' '}
+          {split} {split === 1 ? 'split' : 'splits'} · {side} {side === 1 ? 'break-off' : 'break-offs'}
+        </small>
+        <div className="cc-line">
+          {preview && <button onClick={() => simulate(false)}>Edit workflow</button>}
           <button aria-pressed={preview} disabled={!steps.length || !!problem} onClick={() => resetPreview(true)}>
             {preview ? 'Restart preview' : 'Run preview'}
           </button>
-          <button onClick={reset}>New workflow</button>
+          {!preview && (
+            <button
+              className="cc-primary"
+              disabled={!steps.length || !!problem || !!assignmentProblem}
+              onClick={submit}
+            >
+              {busy ? 'Confirming…' : designing ? 'Create Planning sheet' : 'Schedule workflow'}
+            </button>
+          )}
         </div>
       </header>
-      {problem && <p role="alert">{problem}</p>}
+      {!preview && (
+        <p>
+          {designing
+            ? assignmentProblem ||
+              'Create a sheet to save tasks and assignments. Review and schedule messages separately.'
+            : created && !markdown
+            ? 'Waiting for the new Planning sheet. Refresh to check again.'
+            : 'Confirm each handoff to schedule it. Sessions use their own checkout and permissions.'}
+        </p>
+      )}
+      {problem && !(created && !markdown) && <p role="alert">{problem}</p>}
       {result && <p role="alert">{result.message}</p>}
       <div className="wf-grid">
         <div>
@@ -318,7 +527,55 @@ function Editor({ start, reset, records, select, refresh }: Props & { start: Ent
             </strong>
             <small>{status}</small>
           </div>
-          <h2>{entry.title}</h2>
+          {!preview && (
+            <div className="wf-actions">
+              {(designing ? nodes.length < 100 : !!adding) ? (
+                <>
+                  {!designing && (
+                    <label>
+                      Task to add
+                      <select value={key(adding)} onChange={(e) => pick(e.target.value)}>
+                        {available.map((e) => (
+                          <option key={key(e)} value={key(e)}>
+                            {e.task.title} · {e.row.meta.title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <div className="cc-line">
+                    <button onClick={() => add('next')}>Add next step</button>
+                    {index > 0 && (
+                      <>
+                        <button onClick={() => add('split')}>Split step</button>
+                        <button onClick={() => add('side')}>Add break-off</button>
+                        <button onClick={() => add('extend')}>Extend this path</button>
+                      </>
+                    )}
+                  </div>
+                  <small>
+                    {index
+                      ? 'Split and break-off start alongside this path. Extend adds a task after this one.'
+                      : 'Add a next step, then select it to create parallel paths.'}
+                  </small>
+                </>
+              ) : (
+                <small>
+                  {designing
+                    ? 'Each workflow supports up to 100 tasks.'
+                    : 'No unused tasks. Add more open tasks to this Planning sheet to extend the route.'}
+                </small>
+              )}
+            </div>
+          )}
+          {designing && !preview ? (
+            <label>
+              Task name
+              <input value={entry.title} maxLength={160} onChange={(e) => update({ title: e.target.value })} />
+            </label>
+          ) : (
+            <h2>{entry.title}</h2>
+          )}
           <small>
             {node.parents.length
               ? 'After ' + node.parents.map((p) => drafts.get(p)!.title).join(' + ')
@@ -326,9 +583,7 @@ function Editor({ start, reset, records, select, refresh }: Props & { start: Ent
           </small>
           {preview ? (
             <>
-              <p>
-                {entry.session.title} · {entry.session.provider}
-              </p>
+              <p>{cards.get(selected)!.session}</p>
               {group.length > 1 && (
                 <div className="cc-board">
                   {node.independent ? 'This path ends independently. ' : ''}
@@ -382,18 +637,20 @@ function Editor({ start, reset, records, select, refresh }: Props & { start: Ent
                   onChange={(e) => {
                     const selectedRow = records.get(sessionKey(path, e.target.value));
                     if (selectedRow) update({ session: identity(selectedRow) });
+                    else if (designing) update({ session: unassigned });
                   }}
                 >
-                  {options
-                    .filter((e) => e.task.step.id === selected)
-                    .map(({ row: r }) => (
+                  {designing && <option value="">Unassigned</option>}
+                  {(designing ? people : options.filter((e) => e.task.step.id === selected).map((e) => e.row)).map(
+                    (r) => (
                       <option key={r.key} value={r.meta.id}>
                         {r.meta.title} · {r.meta.provider}
                       </option>
-                    ))}
+                    ),
+                  )}
                 </select>
               </label>
-              {row && current && (
+              {!designing && row && current && (
                 <button onClick={() => select(row.key, current.key)}>Inspect Planning task</button>
               )}
               {index > 0 && (
@@ -460,55 +717,9 @@ function Editor({ start, reset, records, select, refresh }: Props & { start: Ent
           )}
           {index > 0 && (
             <details key={String(preview)} open={preview}>
-              <summary>Exact handoff message</summary>
+              <summary>{designing ? 'Handoff preview' : 'Exact handoff message'}</summary>
               <pre>{steps[index - 1].request.preview}</pre>
             </details>
-          )}
-          {!preview && (
-            <>
-              <hr />
-              {adding ? (
-                <>
-                  <label>
-                    Task to add
-                    <select value={key(adding)} onChange={(e) => pick(e.target.value)}>
-                      {available.map((e) => (
-                        <option key={key(e)} value={key(e)}>
-                          {e.task.title} · {e.row.meta.title}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <div className="cc-line">
-                    <button onClick={() => add('next')}>Add next step</button>
-                    {index > 0 && (
-                      <>
-                        <button onClick={() => add('split')}>Split step</button>
-                        <button onClick={() => add('side')}>Add break-off</button>
-                        <button onClick={() => add('extend')}>Extend this path</button>
-                      </>
-                    )}
-                  </div>
-                  <small>
-                    {index
-                      ? 'Split and break-off start alongside this path. Extend adds a task after this one.'
-                      : 'Add a next step, then select it to create parallel paths.'}
-                  </small>
-                </>
-              ) : (
-                <small>No unused tasks. Add more open tasks to this Planning sheet to extend the route.</small>
-              )}
-              <button
-                className="cc-primary"
-                disabled={!steps.length || !!problem || !!result?.success}
-                onClick={schedule}
-              >
-                {busy ? 'Confirming…' : 'Schedule workflow'}
-              </button>
-              <small>
-                Confirm every message to save on this device. Each session uses its own checkout and permissions.
-              </small>
-            </>
           )}
         </aside>
       </div>

@@ -1,6 +1,10 @@
 import { safeHandle } from '../utils/ipcRegistry';
+import { mkdir, realpath } from 'node:fs/promises';
+import yaml from 'js-yaml';
+import { workflowLayout, workflowNodes } from '../../shared/visualWorkflow';
 import {
   RUN_SHEET_CHANNELS,
+  RUN_SHEET_DIR,
   type RunSheetResolveRequest,
   type MoveStepRequest,
   type AssignStepRequest,
@@ -108,7 +112,114 @@ async function editStep(
   }
 }
 
+const title = z
+  .string()
+  .trim()
+  .min(1)
+  .max(160)
+  .regex(/^[^\r\n\0]+$/);
+const createRequest = moveRequest.pick({ workspacePath: true, coordinatorSessionId: true }).extend({
+  title,
+  layout: workflowLayout,
+  tasks: z
+    .array(
+      z.object({
+        id: z.string().regex(/^[-a-zA-Z0-9_]{1,64}$/),
+        title,
+        sessionId: moveRequest.shape.coordinatorSessionId,
+      }),
+    )
+    .min(2)
+    .max(100),
+});
+
+// The renderer supplies task data only. Derive both the file path and the
+// prerequisites here so a break-off never becomes a required join by mistake.
+async function createWorkflow(event: IpcMainInvokeEvent, raw: unknown): Promise<MoveStepResult> {
+  const parsed = createRequest.safeParse(raw);
+  const invalid = {
+    success: false as const,
+    message: 'Check the workflow name, tasks and local session assignments.',
+  };
+  if (!parsed.success) return invalid;
+  const { workspacePath, coordinatorSessionId, title, layout, tasks } = parsed.data;
+  const allowed = () => resolveSenderRequestedWorkspace(event, workspacePath) === workspacePath;
+  const nodes = workflowNodes(layout);
+  if (!allowed() || nodes.length !== tasks.length || nodes.some((n, i) => n.id !== tasks[i].id)) return invalid;
+  try {
+    const owner = await getRunSheetSession(coordinatorSessionId, workspacePath);
+    if (!owner || owner.id !== coordinatorSessionId || owner.isArchived || owner.sessionType === 'workstream')
+      return invalid;
+    const assigned = new Map(tasks.map((t) => [t.id, t.sessionId]));
+    if (nodes.some((n, i) => n.parents.length && assigned.get(n.parents[0]) === tasks[i].sessionId))
+      return invalid;
+    for (const id of new Set(assigned.values())) {
+      const row = id === owner.id ? owner : await getRunSheetSession(id, workspacePath);
+      if (
+        !row ||
+        id === 'this' ||
+        row.id !== id ||
+        row.isArchived ||
+        row.sessionType === 'workstream' ||
+        !allowed()
+      )
+        return invalid;
+    }
+    const items = tasks.map(({ id, title, sessionId }, i) => ({
+      id,
+      title,
+      owner: sessionId === owner.id ? 'this' : sessionId,
+      ...(nodes[i].parents.length ? { dependsOn: nodes[i].parents } : {}),
+    }));
+    const body = yaml.dump(
+      { stages: ['started', 'done'], items },
+      { lineWidth: -1, noRefs: true, forceQuotes: true },
+    );
+    const content = ['---', 'runSheet: {}', '---', '# ' + title, '', '```steps', body.trimEnd(), '```', ''].join(
+      '\n',
+    );
+    const doc = parseRunSheet(content);
+    if (
+      !doc.isRunSheet ||
+      doc.errors.length ||
+      doc.steps[0]?.items.length !== tasks.length ||
+      doc.title !== title ||
+      !allowed()
+    )
+      return invalid;
+    const root = owner.worktreePath || workspacePath;
+    // ProjectFileService expects an existing parent. Match sheet discovery's
+    // no-symlink rule at each level before creating the next directory.
+    let directory = await realpath(root);
+    for (const segment of RUN_SHEET_DIR.split('/')) {
+      directory = path.join(directory, segment);
+      try {
+        await mkdir(directory);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
+      if ((await realpath(directory)) !== directory || !allowed()) return invalid;
+    }
+    const receipt = await projectFiles.write(root, {
+      actor: 'user',
+      label: 'Create workflow in Planning',
+      changes: [{ path: runSheetPathFor(owner, workspacePath), content, expectedSha256: null }],
+    });
+    broadcastProjectFileWrite(workspacePath, receipt);
+    return { success: true };
+  } catch (error) {
+    const conflict = ['PROJECT_FILE_CONFLICT', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '');
+    return {
+      success: false,
+      message: conflict
+        ? 'This session already has a sheet or unsaved changes. Choose a different coordinator.'
+        : 'Could not create the sheet. Check the project and refresh before trying again.',
+    };
+  }
+}
+
 export function registerRunSheetHandlers(): void {
+  safeHandle(RUN_SHEET_CHANNELS.createWorkflow, createWorkflow);
   const registerEdit = (channel: string, schema: z.ZodType<AssignStepRequest | MoveStepRequest>) => {
     safeHandle(channel, async (event, raw: unknown): Promise<MoveStepResult> => {
       const parsed = schema.safeParse(raw);

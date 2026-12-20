@@ -1,4 +1,5 @@
 import React from 'react';
+import type { CreateWorkflowRequest } from '../../../../shared/runSheet';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Provider, createStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -903,6 +904,119 @@ describe('AI Command Center', () => {
     expect((screen.getByText('Schedule workflow') as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('opens an editable workflow with no sessions or sheets and previews a split without writing', async () => {
+    invoke.mockResolvedValue({ success: true, sessions: [] });
+    mount();
+    const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+    await screen.findByText('0 of 0 sessions');
+    click('Workflows');
+    fireEvent.change(screen.getByLabelText('Task name'), { target: { value: 'Check the API' } });
+    click('Split step');
+    click('Add break-off');
+    click('Add next step');
+    expect((screen.getByRole('button', { name: /02A Check the API/ }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: 'Create Planning sheet' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    click('Run preview');
+    click('Accept task & continue');
+    expect(screen.getByText(/Join · 0 of 2/)).toBeDefined();
+    expect(invoke.mock.calls.some(([c]) => c === 'run-sheet:create-workflow')).toBe(false);
+    expect(automation.mock.calls.some(([r]) => r.action === 'arm')).toBe(false);
+  });
+
+  it('opens from Agent workload and keeps edits across views until the draft is replaced', async () => {
+    invoke.mockImplementation(async (channel, request) =>
+      channel === 'sessions:list' ? sessionList(request) : { filePath: null },
+    );
+    mount();
+    await screen.findByText('4 of 4 sessions');
+    const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    click('Agent workload');
+    click('Build workflow');
+    click('Start blank');
+    click('Add next step');
+    fireEvent.change(screen.getByLabelText('Task name'), { target: { value: 'Check layout' } });
+    click('Work');
+    click('Workflows');
+    expect((screen.getByLabelText('Task name') as HTMLInputElement).value).toBe('Check layout');
+    fireEvent.change(screen.getByLabelText('Workflow project'), { target: { value: '/two' } });
+    expect((screen.getByLabelText('Assigned session') as HTMLSelectElement).value).toBe('');
+    expect((screen.getByRole('button', { name: 'Create Planning sheet' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    click('Load example');
+    click('Keep editing');
+    expect((screen.getByLabelText('Task name') as HTMLInputElement).value).toBe('Check layout');
+    click('Load example');
+    click('Replace draft');
+    expect((screen.getByLabelText('Task name') as HTMLInputElement).value).toBe('Check accessibility');
+    click('Run preview');
+    click('Accept task & continue');
+    expect(
+      screen.getByRole('button', { name: /04 Release sign-off.*Waiting/ }).getAttribute('aria-current'),
+    ).not.toBe('step');
+  });
+
+  it('creates a sheet from a draft, keeps instructions and waits for a separate scheduling action', async () => {
+    automation.mockImplementation(async ({ action }) =>
+      action === 'arm' ? { success: true, message: 'Draft scheduled.' } : { success: true, items: [] },
+    );
+    let saved: CreateWorkflowRequest | undefined;
+    invoke.mockImplementation(async (channel, request) => {
+      if (channel === 'run-sheet:create-workflow') {
+        saved = request;
+        return { success: true };
+      }
+      if (channel !== 'sessions:list') return { filePath: null };
+      const result = sessionList(request);
+      if (!saved || request !== saved.workspacePath) return result;
+      const markdown = [
+        '---',
+        'runSheet: {}',
+        '---',
+        '# ' + saved.title,
+        '```steps',
+        'stages: [started, done]',
+        'items:',
+        ...saved.tasks.map(
+          (t, i) =>
+            '  - ' +
+            JSON.stringify({
+              id: t.id,
+              title: t.title,
+              owner: t.sessionId === saved!.coordinatorSessionId ? 'this' : t.sessionId,
+              dependsOn: i ? [saved!.tasks[0].id] : undefined,
+            }),
+        ),
+        '```',
+      ].join('\n');
+      return {
+        ...result,
+        runSheets: { incomplete: false, sheets: [{ coordinatorSessionId: saved.coordinatorSessionId, markdown }] },
+      };
+    });
+    mount();
+    await screen.findByText('4 of 4 sessions');
+    const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+    click('Workflows');
+    fireEvent.change(screen.getByLabelText('Workflow name'), { target: { value: 'Release' } });
+    fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Review mobile' } });
+    click('Create Planning sheet');
+    await screen.findByText('Schedule workflow');
+    expect(saved).toMatchObject({ workspacePath: '/one', title: 'Release' });
+    expect(saved!.tasks).toHaveLength(2);
+    expect(saved!.tasks[0].sessionId).not.toBe(saved!.tasks[1].sessionId);
+    expect((screen.getByLabelText('Instructions') as HTMLTextAreaElement).value).toBe('Review mobile');
+    expect(automation.mock.calls.some(([r]) => r.action === 'arm')).toBe(false);
+    await waitFor(() => expect((screen.getByText('Schedule workflow') as HTMLButtonElement).disabled).toBe(false));
+    click('Schedule workflow');
+    await screen.findByText('Draft scheduled.');
+    expect(automation.mock.calls.find(([r]) => r.action === 'arm')?.[0].request.preview).toContain(
+      'Review mobile',
+    );
+  });
+
   function planningBoard(shared = false, branches = false) {
     let markdown = [
       '---',
@@ -1242,6 +1356,101 @@ describe('AI Command Center', () => {
     expect(screen.getByText('Same ID elsewhere')).toBeTruthy();
     expect(screen.queryByText('Test API')).toBeNull();
     expect(screen.getAllByText(/Local build .*owner unavailable.*missing/).length).toBeGreaterThan(0);
+  });
+
+  it('keeps role assignments across providers, then filters the role by provider', async () => {
+    invoke.mockImplementation(async (channel, path) => {
+      if (channel !== 'sessions:list') return { filePath: null };
+      const list = sessionList(path);
+      return {
+        ...list,
+        sessions: list.sessions.map((s) => ({
+          ...s,
+          provider: s.id === 'other' ? 'Claude' : s.provider,
+          harnessRole: ['other', 'child'].includes(s.id) ? 'Designer' : undefined,
+        })),
+      };
+    });
+    mount();
+    await screen.findByText('4 of 4 sessions');
+    fireEvent.click(screen.getByRole('button', { name: 'Agent workload' }));
+    const group = () => within(screen.getByRole('heading', { name: /Designer/ }).parentElement!);
+    expect(group().getAllByRole('button')).toHaveLength(2);
+    expect(screen.getByRole('heading', { name: /Unassigned/ }).textContent).toContain('1 open');
+    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'Claude' } });
+    expect(group().getAllByRole('button')).toHaveLength(1);
+    fireEvent.click(group().getByRole('button', { name: /Test API/ }));
+    await screen.findByText('No Planning run sheet found for this session.');
+    expect(screen.getByRole('dialog').textContent).toContain('Test API');
+  });
+
+  it('does not mark a working session as waiting on its own future step and opens the right overview row', async () => {
+    invoke.mockImplementation(async (channel, path) => {
+      if (channel !== 'sessions:list') return { filePath: null };
+      const list = sessionList(path);
+      if (path !== '/one') return list;
+      const markdown = [
+        '---',
+        'runSheet: {}',
+        '---',
+        '# Tasks',
+        '```steps',
+        'stages: [started, done]',
+        'items:',
+        '  - {id: plan, owner: other, title: Plan, stage: done}',
+        '  - {id: build, owner: other, title: Build, dependsOn: plan}',
+        '  - {id: review, owner: other, title: Review, dependsOn: build}',
+        '```',
+      ].join('\n');
+      return { ...list, runSheets: { sheets: [{ coordinatorSessionId: 'lead', markdown }] } };
+    });
+    mount();
+    await screen.findByText('4 of 4 sessions');
+    fireEvent.click(screen.getByRole('button', { name: 'Work' }));
+    const lane = screen.getAllByRole('group', { name: 'In progress' })[0];
+    expect(within(lane).getByRole('button', { name: /Test API/ }).textContent).toContain('Build');
+    expect(within(lane).getByRole('progressbar').getAttribute('value')).toBe('1');
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'Waiting' } });
+    expect(screen.getByText('0 of 4 sessions').textContent).toContain('0 of 4');
+    fireEvent.click(screen.getByText('Clear filters'));
+    fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
+    fireEvent.click(screen.getByRole('button', { name: /Test API/ }));
+    await screen.findByText('No Planning run sheet found for this session.');
+    expect(screen.getByRole('dialog').textContent).toContain('Test API');
+  });
+
+  it('merges parallel launches and a shared dependency into one selectable diagram', async () => {
+    invoke.mockImplementation(async (channel, path) => {
+      if (channel !== 'sessions:list') return { filePath: null };
+      if (path !== '/one') return { success: true, sessions: [] };
+      const sessions = ['lead', 'ui', 'api', 'qa'].map((id) =>
+        row(id, id, { workspaceId: path, createdBySessionId: id === 'ui' || id === 'api' ? 'lead' : undefined }),
+      );
+      const markdown = [
+        '---',
+        'runSheet: {}',
+        '---',
+        '# Tasks',
+        '```steps',
+        'stages: [started, done]',
+        'items:',
+        '  - {id: a, owner: ui, title: Design}',
+        '  - {id: b, owner: api, title: Implement}',
+        '  - {id: c, owner: qa, title: Verify, dependsOn: [a,b]}',
+        '```',
+      ].join('\n');
+      return { success: true, sessions, runSheets: { sheets: [{ coordinatorSessionId: 'lead', markdown }] } };
+    });
+    mount();
+    await screen.findByText('4 of 4 sessions');
+    fireEvent.click(screen.getByRole('button', { name: 'Session Map' }));
+    const diagram = within(screen.getByRole('region', { name: 'Connected sessions' }));
+    expect(diagram.getAllByRole('button')).toHaveLength(4);
+    expect(screen.getAllByText('Required before')).toHaveLength(2);
+    expect(screen.getAllByText('Launched')).toHaveLength(2);
+    fireEvent.click(diagram.getByRole('button', { name: /^qa,/ }));
+    await screen.findByText('No Planning run sheet found for this session.');
+    expect(screen.getByRole('dialog').textContent).toContain('Verify');
   });
 
   it('draws only recorded launches, retaining filtered context outside the totals', async () => {

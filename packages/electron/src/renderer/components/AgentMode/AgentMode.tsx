@@ -22,6 +22,7 @@ import type { LoadedAgentPanel } from '@nimbalyst/runtime/extensions/ExtensionLo
 import { ResizablePanel } from '../AgenticCoding/ResizablePanel';
 import { SessionHistory } from '../AgenticCoding/SessionHistory';
 import { SessionKanbanBoard } from '../TrackerMode/SessionKanbanBoard';
+import { SessionCommandCenter } from '../TrackerMode/SessionCommandCenter';
 import { useSuperLoopInit } from '../../hooks/useSuperLoop';
 import { AgentWorkstreamPanel, type AgentWorkstreamPanelRef } from './AgentWorkstreamPanel';
 import { WorkstreamEmptyState } from '../AgenticCoding/WorkstreamEmptyState';
@@ -312,7 +313,7 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
     return cleanup;
   }, []);
 
-  // Register global hook: exit kanban view whenever a workstream is selected.
+  // Return from Kanban or Command Center whenever a workstream is selected.
   // This is the ONE place that handles kanban exit for ALL navigation paths:
   // tray clicks, SessionQuickOpen, kanban double-click, session list click, etc.
   // Uses a plain module-level callback in sessions.ts (not a Jotai atom) to
@@ -678,19 +679,23 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
   const leftContent = <SessionHistory />;
 
   const viewMode = useAtomValue(viewModeAtom);
+  const setViewMode = useSetAtom(setViewModeAtom);
 
-  const kanbanContent = (
+  const rightPanel = viewMode === 'command-center' ? (
+    <SessionCommandCenter onBack={() => setViewMode('kanban')} />
+  ) : viewMode === 'kanban' ? (
     <SessionKanbanBoard
+      onCommandCenter={() => setViewMode('command-center')}
       onSessionSelect={dispatchSelectSession}
       onSessionOpen={dispatchSelectSession}
     />
-  );
+  ) : rightContent;
 
   return (
     <div className="agent-mode flex flex-row h-full w-full overflow-hidden">
       <ResizablePanel
         leftPanel={leftContent}
-        rightPanel={viewMode === 'kanban' ? kanbanContent : rightContent}
+        rightPanel={rightPanel}
         leftWidth={historyWidth}
         minWidth={200}
         maxWidth={500}

@@ -81,8 +81,11 @@ const SESSION_LIST_METADATA_KEYS = [
   'hasUnread', 'hasPendingPrompt', 'externalSource', 'externalLastActivityAt',
   'phase', 'tags', 'linkedTrackerItemIds', 'tokenUsage', 'userWorkstream',
 ] as const;
-function sessionListMetadataSql(): string {
-  return `${buildMetadataProjectionSql('s.metadata', SESSION_LIST_METADATA_KEYS, [`'nestedHasUnread', s.metadata->'metadata'->'hasUnread'`])} AS metadata`;
+function sessionListMetadataSql(commandCenter = false): string {
+  const extra = [`'nestedHasUnread', s.metadata->'metadata'->'hasUnread'`];
+  // Only the display label. Never load snapshots, paths or rules into the list.
+  if (commandCenter) extra.push(`'harnessRole', s.metadata->'harness'->'picker'->'role'`);
+  return `${buildMetadataProjectionSql('s.metadata', SESSION_LIST_METADATA_KEYS, extra)} AS metadata`;
 }
 /** Search reads only token usage from metadata. */
 function sessionSearchMetadataSql(): string {
@@ -940,7 +943,7 @@ export function createPGLiteSessionStore(
       const { rows } = await db.query<any>(
         `SELECT s.id, s.provider, s.model, s.session_type, s.mode, s.agent_role, s.created_by_session_id, s.title, s.workspace_id,
                 s.worktree_id, s.parent_session_id, s.created_at, s.updated_at, s.is_archived, s.is_pinned, s.status,
-                s.branched_from_session_id, s.branch_point_message_id, s.branched_at, ${sessionListMetadataSql()},
+                s.branched_from_session_id, s.branch_point_message_id, s.branched_at, ${sessionListMetadataSql(options?.includeRecap)},
                 COALESCE(child_stats.child_count, 0) as child_count
          FROM ai_sessions s
          LEFT JOIN worktrees w ON s.worktree_id = w.id
@@ -1014,6 +1017,8 @@ export function createPGLiteSessionStore(
           linkedTrackerItemIds: Array.isArray(metadata.linkedTrackerItemIds) ? metadata.linkedTrackerItemIds : undefined,
           contextUsage: readSessionContextUsage(metadata.tokenUsage),
           ...(options?.includeDailyUsage && { dailyUsage: readDailyUsage(metadata.tokenUsage?.dailyUsage, row.id) }),
+          ...(options?.includeRecap && typeof metadata.harnessRole === 'string' && metadata.harnessRole.trim()
+            ? { harnessRole: metadata.harnessRole.trim() } : {}),
           ...(options?.includeRecap && { recap: { updatedAt: toMillis(row.updated_at)!, error: row.status === 'error' } }),
         } satisfies SessionMeta & { hasPendingInteractivePrompt?: boolean; phase?: string; tags?: string[]; linkedTrackerItemIds?: string[] };
       });

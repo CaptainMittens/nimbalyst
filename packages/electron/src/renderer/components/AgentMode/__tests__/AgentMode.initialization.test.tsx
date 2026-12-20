@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { store } from '@nimbalyst/runtime/store';
 import { workstreamStateAtom } from '../../../store/atoms/workstreamState';
@@ -10,6 +10,7 @@ vi.mock('../../../store', async () => {
   const { atom } = await import('jotai');
   const { store } = await import('@nimbalyst/runtime/store');
   const selected = atom({ id: 'restored-session', type: 'session' });
+  const viewMode = atom('list');
   const role = atom('standard');
   const { activeWorkspacePathAtom } = await import('../../../store/atoms/openProjects');
   return {
@@ -17,7 +18,7 @@ vi.mock('../../../store', async () => {
     selectedWorkstreamAtom: () => selected,
     sessionHistoryWidthAtom: atom(260), sessionHistoryCollapsedAtom: atom(false),
     sessionAgentRoleAtom: () => role, isRestoringNavigationAtom: atom(false),
-    activeSessionIdAtom: atom(null), viewModeAtom: atom('list'),
+    activeSessionIdAtom: atom(null), viewModeAtom: viewMode, setViewModeAtom: viewMode,
     initSessionList: vi.fn(), initSessionEditors: vi.fn(),
     initAgentModeLayout: (path: string, options?: { setActive?: boolean }) => {
       if (options?.setActive !== false) store.set(activeWorkspacePathAtom, path);
@@ -25,7 +26,7 @@ vi.mock('../../../store', async () => {
     registerWorkstreamSelectedHook: () => () => {},
     ...Object.fromEntries(['setSelectedWorkstreamAtom', 'setSessionHistoryWidthAtom',
       'addSessionFullAtom', 'refreshSessionListAtom', 'pushNavigationEntryAtom',
-      'setViewModeAtom', 'fetchSessionSharesAtom'].map(name => [name, atom(null, () => {})])),
+      'fetchSessionSharesAtom'].map(name => [name, atom(null, () => {})])),
   };
 });
 vi.mock('../../../store/atoms/agentFileViewer', async () => { const { atom } = await import('jotai'); return { selectAgentRightPanelModeAtom: atom(null, () => {}), moveWorkstreamEditorAtom: atom(null, () => {}) }; });
@@ -45,11 +46,22 @@ vi.mock('../../../store/listeners/deepLinkListeners', () => ({ initDeepLinkListe
 vi.mock('../../../store/listeners/trayListeners', async () => ({
   initTrayListeners: () => () => {}, trayNewSessionRequestAtom: (await import('jotai')).atom(null),
 }));
-vi.mock('../../AgenticCoding/SessionHistory', () => ({ SessionHistory: () => null }));
-vi.mock('../../TrackerMode/SessionKanbanBoard', () => ({ SessionKanbanBoard: () => null }));
+vi.mock('../../AgenticCoding/SessionHistory', async () => ({
+  SessionHistory: (await import('../../AgenticCoding/SessionHistoryHeading')).SessionHistoryHeading,
+}));
+vi.mock('../../TrackerMode/SessionKanbanBoard', () => ({
+  SessionKanbanBoard: ({ onCommandCenter }: { onCommandCenter: () => void }) =>
+    <button onClick={onCommandCenter}>Open from board</button>,
+}));
+vi.mock('../../TrackerMode/SessionCommandCenter', () => ({
+  SessionCommandCenter: ({ onBack }: { onBack: () => void }) => <button onClick={onBack}>Back to Kanban</button>,
+}));
 vi.mock('../../BlitzDialog/BlitzDialog', () => ({ BlitzDialog: () => null }));
 vi.mock('../../MetaAgentMode/MetaAgentMode', () => ({ MetaAgentMode: () => null }));
-vi.mock('../../AgenticCoding/ResizablePanel', () => ({ ResizablePanel: ({ rightPanel }: { rightPanel: React.ReactNode }) => rightPanel }));
+vi.mock('../../AgenticCoding/ResizablePanel', () => ({
+  ResizablePanel: ({ leftPanel, rightPanel }: { leftPanel: React.ReactNode; rightPanel: React.ReactNode }) =>
+    <>{leftPanel}{rightPanel}</>,
+}));
 vi.mock('../AgentWorkstreamPanel', () => ({
   AgentWorkstreamPanel: ({ workspacePath, workstreamId }: { workspacePath: string; workstreamId: string }) => {
     // GitOperationsPanel clears saved staging in a passive effect when restored
@@ -60,6 +72,22 @@ vi.mock('../AgentWorkstreamPanel', () => ({
 }));
 
 afterEach(() => { cleanup(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+it('opens Command Center directly from the sidebar and keeps Kanban navigation in sync', () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', Object.assign(window, { electronAPI: { invoke: vi.fn(async () => ({})) } }));
+  render(<AgentMode workspacePath="/project-32" workspaceName="project-32" />);
+  const shortcut = screen.getByRole('button', { name: 'AI Command Center' });
+  fireEvent.click(shortcut);
+  expect(shortcut.getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(screen.getByRole('button', { name: 'Back to Kanban' }));
+  expect(shortcut.getAttribute('aria-pressed')).toBe('false');
+  fireEvent.click(screen.getByRole('button', { name: 'Open from board' }));
+  expect(shortcut.getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(shortcut);
+  expect(screen.queryByText('Back to Kanban')).toBeNull();
+  expect(screen.queryByText('Open from board')).toBeNull();
+});
 
 it('initializes persistence before restored child effects and routes writes after a project switch', async () => {
   vi.useFakeTimers();

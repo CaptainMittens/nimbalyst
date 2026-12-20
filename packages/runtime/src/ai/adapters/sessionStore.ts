@@ -22,6 +22,8 @@ export interface SessionMeta {
   sessionType: SessionType;
   mode?: SessionMode;
   agentRole?: AgentRole;
+  /** Selected Harness role label, included only in Command Center snapshots. */
+  harnessRole?: string;
   createdBySessionId?: string | null;
   workspaceId: string;
   worktreeId: string | null;

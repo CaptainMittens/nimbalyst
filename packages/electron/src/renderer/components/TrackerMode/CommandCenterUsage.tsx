@@ -14,7 +14,7 @@ const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'U
 
 // The board already supplies one authorized row per project/session. Sum its
 // latest snapshot, never the number of cards, launch edges or notifications.
-function useUsage(rows: BoardSession[]) {
+export function useUsage(rows: BoardSession[]) {
   const { today, start, period } = useContext(UsageWindow);
   const projects = new Set<string>();
   let tokenSessions = 0,
@@ -72,8 +72,10 @@ export function UsageSummary({
   rows,
   days,
   setDays,
+  children,
 }: {
   rows: BoardSession[];
+  children: React.ReactNode;
   days: SpendDays;
   setDays: (days: SpendDays) => void;
 }) {
@@ -81,6 +83,7 @@ export function UsageSummary({
   const projectCount = new Set(rows.map((r) => r.project.path)).size;
   return (
     <section className="cc-usage" aria-label="Usage">
+      {children}
       <div>
         Tokens today <strong>{data.tokens}</strong>
         <small>

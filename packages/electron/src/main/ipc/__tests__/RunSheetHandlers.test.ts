@@ -2,12 +2,14 @@
 import { mkdtemp, mkdir, writeFile, readFile, rename, symlink, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { RUN_SHEET_CHANNELS, RUN_SHEET_DIR } from '../../../shared/runSheet';
 import { registerRunSheetHandlers } from '../RunSheetHandlers';
 import { getRunSheetSession } from '../../services/runSheet/runSheetService';
 import { dirtyEditorRegistry } from '../../services/DirtyEditorRegistry';
 import { historyManager } from '../../HistoryManager';
+import { parseRunSheet } from '@nimbalyst/runtime/core/runSheet';
+import { planningContext } from '../../../shared/commandCenterHandoff';
 
 const { handlers, authorize, resolve } = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, request: unknown) => Promise<unknown>>(),
@@ -27,6 +29,71 @@ vi.mock('../../services/runSheet/runSheetService', () => ({
 }));
 vi.mock('../../HistoryManager', () => ({ historyManager: { createSnapshot: vi.fn() } }));
 vi.mock('../../services/DirtyEditorRegistry', () => ({ dirtyEditorRegistry: { isDirty: vi.fn(() => false) } }));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+it('creates a Planning sheet only for local participants, preserves joins and never replaces an existing file', async () => {
+  registerRunSheetHandlers();
+  const create = handlers.get('run-sheet:create-workflow')!;
+  const root = await mkdtemp(join(tmpdir(), 'workflow-create-'));
+  try {
+    authorize.mockReturnValue('/project');
+    vi.mocked(getRunSheetSession).mockImplementation(async (id) =>
+      id === 'missing'
+        ? null
+        : {
+            id,
+            workspacePath: '/project',
+            worktreePath: root,
+            createdBySessionId: null,
+            originalSpawnerSessionId: null,
+          },
+    );
+    const ids = ['build', 'audit', 'test', 'docs', 'ship'];
+    const lane = (id: string) => ({ independent: id === 'docs', tasks: [id] });
+    const request = {
+      workspacePath: '/project',
+      coordinatorSessionId: 'lead',
+      title: 'Test workflow',
+      layout: [[lane('build')], [lane('audit'), lane('test'), lane('docs')], [lane('ship')]],
+      tasks: ids.map((id) => ({
+        id,
+        title: 'Task: ' + id + ' #1',
+        sessionId: id === 'build' || id === 'ship' ? 'lead' : id,
+      })),
+    };
+    const file = join(root, RUN_SHEET_DIR, 'lead.md');
+    expect(await create({}, { ...request, workspacePath: '/closed' })).toMatchObject({ success: false });
+    expect(await create({}, { ...request, coordinatorSessionId: '../escape' })).toMatchObject({ success: false });
+    for (const sessionId of ['missing', 'lead']) {
+      const tasks = request.tasks.map((t) => (t.id === 'audit' ? { ...t, sessionId } : t));
+      expect(await create({}, { ...request, tasks })).toMatchObject({ success: false });
+    }
+    expect(await create({}, { ...request, title: 'One\n# Two' })).toMatchObject({ success: false });
+    await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await create({}, request)).toMatchObject({ success: true });
+    const content = await readFile(file, 'utf8');
+    const doc = parseRunSheet(content);
+    expect(doc.errors).toEqual([]);
+    expect(doc.steps[0].items[0]).toMatchObject({ owner: 'this', title: 'Task: build #1' });
+    expect(doc.steps[0].items[4].dependsOn).toEqual(['audit', 'test']);
+    const context = planningContext(content);
+    for (const { id: stepId, sessionId } of request.tasks) {
+      expect(context({ coordinatorSessionId: 'lead', stepId }, sessionId)?.trigger?.canArm).toBe(true);
+    }
+    expect(await create({}, { ...request, title: 'Other' })).toMatchObject({ success: false });
+    expect(await readFile(file, 'utf8')).toBe(content);
+    await rename(join(root, RUN_SHEET_DIR), join(root, 'elsewhere'));
+    await symlink(join(root, 'elsewhere'), join(root, RUN_SHEET_DIR));
+    expect(await create({}, { ...request, coordinatorSessionId: 'audit' })).toMatchObject({ success: false });
+    await expect(readFile(join(root, 'elsewhere', 'audit.md'))).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    vi.mocked(getRunSheetSession).mockReset();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it('saves one stage in its owning worktree with history and refuses revoked, dirty and stale moves', async () => {
   registerRunSheetHandlers();

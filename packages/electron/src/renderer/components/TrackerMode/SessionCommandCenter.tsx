@@ -16,11 +16,12 @@ import {
   taskRepresentatives,
   needsAttention,
   attentionCount,
-  type TaskLink,
   type BoardSession,
   type Project,
 } from './commandCenterSessions';
 import { useLiveCommandCenter } from './useLiveCommandCenter';
+import { Card, SessionCounts, ColumnHeaders, Overview, roleOf, SessionColumns } from './CommandCenterCards';
+import { CommandCenterMap } from './CommandCenterMap';
 import './SessionCommandCenter.css';
 
 const views = [
@@ -50,60 +51,6 @@ export function SessionCommandCenter({ onBack }: { onBack: () => void }) {
   // Changing the set of open projects invalidates even a pending inspector read.
   const scopeKey = JSON.stringify({ account, paths: projects.map((p) => p.path).sort() });
   return <Board key={scopeKey} account={account} projects={projects} onBack={onBack} />;
-}
-
-function Card({
-  row,
-  select,
-  context = false,
-  task,
-}: {
-  row: BoardSession;
-  select: (key: string, taskKey?: string) => void;
-  context?: boolean;
-  task?: TaskLink;
-}) {
-  const wait = row.tasks.find((t) => t.waiting.length);
-  const reason = task
-    ? undefined
-    : row.issues[0] ||
-      row.tasks.find((t) => t.issues.length)?.issues[0] ||
-      (wait && 'Waiting for ' + wait.waiting.join(', '));
-  const title = task ? task.title + ' · ' + row.meta.title : row.meta.title;
-  const state = task?.state ?? row.activity;
-  return (
-    <button
-      type="button"
-      className="cc-card"
-      data-state={state}
-      data-context={context}
-      onClick={() => select(row.key, task?.key)}
-      aria-label={[
-        title,
-        row.project.name,
-        state,
-        row.meta.controls?.queuePaused && 'queue paused',
-        reason,
-        context && 'context',
-      ]
-        .filter(Boolean)
-        .join(', ')}
-    >
-      <span className="cc-state">
-        {context ? 'Context · ' : ''}
-        {state}
-      </span>
-      <strong>{task?.title ?? row.meta.title}</strong>
-      {task && <small>{row.meta.title}</small>}
-      {reason && <small className="cc-warning">{reason}</small>}
-      <small>
-        {row.project.name} · {row.meta.provider}
-        {row.meta.phase && ' · ' + row.meta.phase}
-      </small>
-      {row.meta.controls?.queuePaused && <small className="cc-warning">Queue paused</small>}
-      {!task && <UsageLine rows={[row]} compact />}
-    </button>
-  );
 }
 
 function Board({
@@ -145,7 +92,6 @@ function Board({
     setRemoved(false);
     setHistory((previous) => [...previous, { key, taskKey }]);
   };
-  const card = (row: BoardSession) => <Card key={row.key} row={row} select={select} />;
   const visible = rows.filter(
     (row) =>
       (!project || project === row.project.path) &&
@@ -158,6 +104,7 @@ function Board({
     (r) =>
       r.activity !== 'Done' || needsAttention(r) || r.tasks.some((t) => !t.accepted && t.assignments.length > 1),
   );
+  const roles = Array.from(new Set(jobs.map(roleOf))).sort((a, b) => a.localeCompare(b));
   const attention = attentionCount(pending) + readyHandoffs;
   const partial =
     snapshot && (snapshot.failed.length > 0 || snapshot.partialSheets.length > 0 || !snapshot.runningKnown);
@@ -173,8 +120,8 @@ function Board({
   };
   const groups = new Map<string, { name: string; rows: BoardSession[] }>();
   for (const row of visible) {
-    const stream = groupBy === 'stream' || view === 'Overview';
-    const combined = groupBy === 'none' && !stream;
+    const stream = groupBy === 'stream' && view !== 'Overview';
+    const combined = groupBy === 'none' && view !== 'Overview';
     const key = combined ? 'all' : JSON.stringify([row.project.path, stream && row.stream?.id]);
     if (!groups.has(key))
       groups.set(key, {
@@ -184,63 +131,6 @@ function Board({
         rows: [],
       });
     groups.get(key)!.rows.push(row);
-  }
-
-  function sessionMap() {
-    const matches = new Set(visible.map((s) => s.key));
-    const connected = new Set<string>();
-    const prerequisites = rows.flatMap((child) =>
-      child.tasks.flatMap((task) =>
-        (representatives.get(task.key)?.key ?? task.ownerKey) !== child.key
-          ? []
-          : task.prerequisites.flatMap((link) => {
-              const parent = representatives.get(link.key) ?? records.get(link.ownerKey);
-              if (!parent || (!matches.has(child.key) && !matches.has(parent.key))) return [];
-              connected.add(child.key);
-              connected.add(parent.key);
-              return [
-                <div className="cc-edge cc-required" key={JSON.stringify([link.key, task.key])}>
-                  <Card task={link} row={parent} context={!matches.has(parent.key)} select={select} />
-                  <span>Required before</span>
-                  <Card task={task} row={child} context={!matches.has(child.key)} select={select} />
-                </div>,
-              ];
-            }),
-      ),
-    );
-    const edges = rows.flatMap((child) => {
-      const parent = child.launcherKey && records.get(child.launcherKey);
-      if (!parent || (!matches.has(child.key) && !matches.has(parent.key))) return [];
-      connected.add(child.key);
-      connected.add(parent.key);
-      return [
-        <div className="cc-edge" key={child.key}>
-          <Card row={parent} context={!matches.has(parent.key)} select={select} />
-          <span>Launched</span>
-          <Card row={child} context={!matches.has(child.key)} select={select} />
-        </div>,
-      ];
-    });
-    const independent = visible.filter((row) => !connected.has(row.key));
-    return (
-      <section>
-        <h2>Session Map</h2>
-        <p>
-          Task arrows show required work. Launch arrows show who started a session. Dimmed cards provide context
-          and do not count toward totals.
-        </p>
-        {prerequisites.length > 0 && <h3>Task prerequisites</h3>}
-        {prerequisites}
-        {edges.length > 0 && <h3>Session launches</h3>}
-        {edges}
-        {independent.length > 0 && (
-          <>
-            <h3>No recorded connections</h3>
-            <div className="cc-grid">{independent.map(card)}</div>
-          </>
-        )}
-      </section>
-    );
   }
 
   return (
@@ -285,21 +175,38 @@ function Board({
               <button onClick={() => setRemoved(false)}>Dismiss</button>
             </p>
           )}
-          <div className="cc-stats">
-            <div>
-              Projects<strong>{new Set(visible.map((s) => s.project.path)).size}</strong>
-            </div>
-            <div>
-              Sessions<strong>{visible.length}</strong>
-            </div>
-            <div>
-              Running<strong>{snapshot.runningKnown ? running.length : 'Unknown'}</strong>
-            </div>
-            <div>
-              Needs me<strong>{attention}</strong>
-            </div>
-          </div>
-          <UsageSummary rows={visible} days={days} setDays={setDays} />
+          {view !== 'Workflows' && (
+            <>
+              <UsageSummary rows={visible} days={days} setDays={setDays}>
+                <div>
+                  Projects<strong>{new Set(visible.map((s) => s.project.path)).size}</strong>
+                  <small>In this view</small>
+                </div>
+                <div>
+                  Sessions<strong>{visible.length}</strong>
+                  <small>
+                    {visible.filter((r) => matchesStatus(r, 'Waiting')).length} waiting ·{' '}
+                    {visible.filter((r) => r.activity === 'Done').length} done
+                  </small>
+                </div>
+                <div>
+                  Running<strong>{snapshot.runningKnown ? running.length : 'Unknown'}</strong>
+                  <small>
+                    {snapshot.runningKnown
+                      ? new Set(running.map(roleOf).filter((name) => name !== 'Unassigned')).size + ' active roles'
+                      : 'Status unavailable'}
+                  </small>
+                </div>
+                <div>
+                  Needs me<strong>{attention}</strong>
+                  <small>
+                    {pending.filter((r) => r.issues.length).length} blocked ·{' '}
+                    {attention - pending.filter((r) => r.issues.length).length} decisions
+                  </small>
+                </div>
+              </UsageSummary>
+            </>
+          )}
           <nav aria-label="Command Center views" className="cc-line">
             {views.map((name) => (
               <button key={name} aria-pressed={name === view} onClick={() => setView(name)}>
@@ -308,76 +215,95 @@ function Board({
               </button>
             ))}
           </nav>
-          <div className="cc-line cc-filters">
-            <label>
-              Project
-              <select value={project} onChange={(e) => setProject(e.target.value)}>
-                <option value="">All projects</option>
-                {projects.map((p) => (
-                  <option key={p.path} value={p.path} title={p.path}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Provider
-              <select value={provider} onChange={(e) => setProvider(e.target.value)}>
-                <option value="">All providers</option>
-                {Array.from(new Set([...providers, ...(provider ? [provider] : [])])).map((p) => (
-                  <option key={p}>{p}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              {taskMode ? 'Session status' : 'Status'}
-              <select value={status} onChange={(e) => setStatus(e.target.value)}>
-                <option value="">All sessions</option>
-                {[...statuses, 'Waiting', 'Blocked', 'Queue paused'].map((s) => (
-                  <option key={s}>{s}</option>
-                ))}
-              </select>
-            </label>
-            {show('Work') && (
-              <>
-                <label>
-                  Cards
-                  <select value={cards} onChange={(e) => setCards(e.target.value)}>
-                    <option value="session">Sessions</option>
-                    <option value="task">Tasks</option>
-                  </select>
-                </label>
-                {taskMode && (
+          {view !== 'Workflows' && (
+            <div className="cc-line cc-filters">
+              <label>
+                Project
+                <select value={project} onChange={(e) => setProject(e.target.value)}>
+                  <option value="">All projects</option>
+                  {projects.map((p) => (
+                    <option key={p.path} value={p.path} title={p.path}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Provider
+                <select value={provider} onChange={(e) => setProvider(e.target.value)}>
+                  <option value="">All providers</option>
+                  {Array.from(new Set([...providers, ...(provider ? [provider] : [])])).map((p) => (
+                    <option key={p}>{p}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                {taskMode ? 'Session status' : 'Status'}
+                <select value={status} onChange={(e) => setStatus(e.target.value)}>
+                  <option value="">All sessions</option>
+                  {[
+                    'Active work',
+                    ...statuses,
+                    'Waiting',
+                    'Blocked',
+                    'Queue paused',
+                    'Approvals',
+                    'Questions',
+                  ].map((s) => (
+                    <option key={s}>{s}</option>
+                  ))}
+                </select>
+              </label>
+              {show('Work') && (
+                <>
                   <label>
-                    Task status
-                    <select value={taskFilter} onChange={(e) => setTaskFilter(e.target.value)}>
-                      <option value="">All tasks</option>
-                      {taskStatuses.map((s) => (
-                        <option key={s}>{s}</option>
-                      ))}
+                    Cards
+                    <select value={cards} onChange={(e) => setCards(e.target.value)}>
+                      <option value="session">Sessions</option>
+                      <option value="task">Tasks</option>
                     </select>
                   </label>
-                )}
-                <label>
-                  Group by
-                  <select value={groupBy} onChange={(e) => setGroupBy(e.target.value)}>
-                    <option value="project">Project</option>
-                    <option value="stream">Workstream</option>
-                    <option value="none">None</option>
-                  </select>
-                </label>
-              </>
-            )}
-            {(project || provider || status || (taskMode && taskFilter)) && (
-              <button onClick={reset}>Clear filters</button>
-            )}
-            <small role="status">
-              {loading ? 'Refreshing…' : visible.length + ' of ' + rows.length + ' sessions'}
-            </small>
-          </div>
+                  {taskMode && (
+                    <label>
+                      Task status
+                      <select value={taskFilter} onChange={(e) => setTaskFilter(e.target.value)}>
+                        <option value="">All tasks</option>
+                        {taskStatuses.map((s) => (
+                          <option key={s}>{s}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <label>
+                    Group by
+                    <select value={groupBy} onChange={(e) => setGroupBy(e.target.value)}>
+                      <option value="project">Project</option>
+                      <option value="stream">Workstream</option>
+                      <option value="none">None</option>
+                    </select>
+                  </label>
+                </>
+              )}
+              {(project || provider || status || (taskMode && taskFilter)) && (
+                <button onClick={reset}>Clear filters</button>
+              )}
+              <small role="status">
+                {loading ? 'Refreshing…' : visible.length + ' of ' + rows.length + ' sessions'}
+              </small>
+            </div>
+          )}
+          {view === 'Agent workload' && (
+            <div className="cc-line">
+              <button className="cc-primary" onClick={() => setView('Workflows')}>
+                Build workflow
+              </button>
+              <small>Connect sessions, split work and preview handoffs.</small>
+            </div>
+          )}
           <WorkflowBuilder
             active={view === 'Workflows'}
-            visible={visible}
+            projects={projects}
+            project={project}
             records={records}
             select={select}
             refresh={refresh}
@@ -417,44 +343,54 @@ function Board({
                       usage unchanged.
                     </p>
                   )}
-                  {Array.from(groups, ([key, group]) => (
-                    <details open key={key} className="cc-group">
-                      <summary>
-                        {group.name} · {group.rows.length} {group.rows.length === 1 ? 'session' : 'sessions'} ·{' '}
-                        {snapshot.runningKnown &&
-                          group.rows.filter((r) => r.activity === 'Running').length + ' running · '}
-                        {attentionCount(group.rows)} pending
-                        <UsageLine rows={group.rows} />
-                      </summary>
-                      {view === 'Overview' ? (
-                        <div className="cc-grid">{group.rows.map(card)}</div>
-                      ) : taskMode ? (
-                        <CommandCenterTasks
-                          rows={group.rows}
-                          representatives={representatives}
-                          filter={taskFilter}
-                          select={select}
-                          refresh={refresh}
-                        />
-                      ) : (
-                        <div className="cc-lanes">
-                          {statuses.map((state) => {
-                            const lane = group.rows.filter((r) => r.activity === state);
-                            return (
-                              lane.length > 0 && (
-                                <div key={state}>
-                                  <h3>
-                                    {state} · {lane.length}
-                                  </h3>
-                                  {lane.map(card)}
-                                </div>
-                              )
-                            );
-                          })}
-                        </div>
-                      )}
-                    </details>
-                  ))}
+                  {view !== 'Overview' && !taskMode && <ColumnHeaders rows={visible} />}
+                  {Array.from(groups)
+                    .sort(
+                      ([, a], [, b]) => projects.indexOf(a.rows[0].project) - projects.indexOf(b.rows[0].project),
+                    )
+                    .map(([key, group], index) => (
+                      <details
+                        open={
+                          index === 0 ||
+                          view === 'Work' ||
+                          visible.length <= 5 ||
+                          !!project ||
+                          groupBy === 'stream' ||
+                          taskMode
+                        }
+                        key={key}
+                        className="cc-group"
+                      >
+                        <summary>
+                          {group.name !== 'All matching sessions' && (
+                            <span className="cc-initials" aria-hidden="true">
+                              {group.rows[0].project.name
+                                .split(/\s+/)
+                                .slice(0, 2)
+                                .map((n) => n[0])
+                                .join('')
+                                .toUpperCase()}
+                            </span>
+                          )}
+                          <b>{group.name}</b> · {group.rows.length}{' '}
+                          {group.rows.length === 1 ? 'session' : 'sessions'} <SessionCounts rows={group.rows} />
+                          <UsageLine rows={group.rows} />
+                        </summary>
+                        {view === 'Overview' ? (
+                          <Overview rows={group.rows} select={select} />
+                        ) : taskMode ? (
+                          <CommandCenterTasks
+                            rows={group.rows}
+                            representatives={representatives}
+                            filter={taskFilter}
+                            select={select}
+                            refresh={refresh}
+                          />
+                        ) : (
+                          <SessionColumns rows={group.rows} select={select} />
+                        )}
+                      </details>
+                    ))}
                 </details>
               )}
               {show('Needs me') && (
@@ -475,21 +411,27 @@ function Board({
                   <summary>Agent workload</summary>
                   <p>
                     {jobs.length > 0
-                      ? 'Open sessions by provider. Shared tasks appear under each assigned session and count once in Work.'
+                      ? 'Open sessions by Harness role. Shared tasks appear under each assigned session and count once in Work.'
                       : 'No open assignments match these filters.'}
                   </p>
-                  <div className="cc-lanes">
-                    {providers.map((name) => {
-                      const providerJobs = jobs.filter((r) => r.meta.provider === name);
+                  <div className="cc-lanes cc-workload">
+                    {roles.map((name) => {
+                      const roleJobs = jobs
+                        .filter((r) => roleOf(r) === name)
+                        .sort((a, b) => Number(b.activity === 'Running') - Number(a.activity === 'Running'));
                       return (
-                        providerJobs.length > 0 && (
+                        roleJobs.length > 0 && (
                           <div key={name}>
                             <h3>
-                              {name} · {providerJobs.length} open
+                              {name}{' '}
+                              <small>
+                                {roleJobs.filter((r) => r.activity === 'Running').length} active ·{' '}
+                                {roleJobs.length} open
+                              </small>
                             </h3>
-                            {providerJobs.map((row) => (
+                            {roleJobs.map((row) => (
                               <div className="cc-job" key={row.key}>
-                                {card(row)}
+                                <Card row={row} select={select} variant="job" />
                                 {row.tasks
                                   .filter(
                                     (t) => !t.accepted && t.assignments.some((a) => a.key === row.key && a.label),
@@ -521,7 +463,14 @@ function Board({
                   </div>
                 </details>
               )}
-              {view === 'Session Map' && sessionMap()}
+              {view === 'Session Map' && (
+                <CommandCenterMap
+                  visible={visible}
+                  records={records}
+                  representatives={representatives}
+                  select={select}
+                />
+              )}
             </>
           )}
           {selected && (

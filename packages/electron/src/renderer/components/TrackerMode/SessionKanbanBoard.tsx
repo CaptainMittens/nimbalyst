@@ -58,7 +58,6 @@ import { SessionContextMenu } from '../AgenticCoding/SessionContextMenu';
 import { sessionArchiveSubtreeIds } from '../AgenticCoding/sessionArchiveSelection';
 import { WorktreeIcon } from '../common/WorktreeIcon';
 import { SessionTranscriptPeek } from '../AgenticCoding/SessionTranscriptPeek';
-import { SessionCommandCenter } from './SessionCommandCenter';
 import { ArchiveWorktreeDialog } from '../AgentMode/ArchiveWorktreeDialog';
 import { useArchiveWorktreeDialog } from '../../hooks/useArchiveWorktreeDialog';
 import { saveSessionArchived } from '../../utils/saveSessionArchived';
@@ -1272,19 +1271,13 @@ function ArchiveGutter({ onArchive }: { onArchive: (sessionIds: string[]) => voi
 // ============================================================
 
 interface SessionKanbanBoardProps {
+  onCommandCenter: () => void;
   onSessionSelect?: (sessionId: string) => void;
   /** Called on double-click to open a session (select + navigate to it) */
   onSessionOpen?: (sessionId: string) => void;
 }
 
-export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = (props) => {
-  const [showCenter, setShowCenter] = useState(false);
-  return showCenter
-    ? <SessionCommandCenter onBack={() => setShowCenter(false)} />
-    : <ProjectKanban {...props} onCommandCenter={() => setShowCenter(true)} />;
-};
-
-function ProjectKanban({ onSessionSelect, onSessionOpen, onCommandCenter }: SessionKanbanBoardProps & { onCommandCenter: () => void }) {
+export function SessionKanbanBoard({ onSessionSelect, onSessionOpen, onCommandCenter }: SessionKanbanBoardProps) {
   const grouped = useAtomValue(sessionsByPhaseAtom);
   const setPhase = useSetAtom(setSessionPhaseAtom);
   const updateSessionStore = useSetAtom(updateSessionStoreAtom);

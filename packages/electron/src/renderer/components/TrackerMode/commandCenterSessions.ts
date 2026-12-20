@@ -121,11 +121,27 @@ export function attentionCount(rows: BoardSession[]) {
   );
 }
 
-export function matchesStatus(row: BoardSession, status: string) {
+export function requestLane(kind: InboxRequest['kind']) {
+  return kind === 'Question' || kind === 'Input' ? 'Questions' : 'Approvals';
+}
+
+export function matchesStatus(row: BoardSession, status: string): boolean {
+  if (status === 'Active work') return row.activity !== 'Done' || needsAttention(row);
+  if (status === 'Approvals' || status === 'Questions')
+    return row.meta.requests?.some((request) => requestLane(request.kind) === status) ?? false;
   if (status === 'Needs me') return needsAttention(row);
   if (status === 'Blocked') return row.issues.length > 0 || row.tasks.some((t) => t.issues.length);
   if (status === 'Queue paused') return !!row.meta.controls?.queuePaused;
-  if (status === 'Waiting') return row.tasks.some((t) => t.waiting.length);
+  // A queued future step doesn't put a working session on hold.
+  if (status === 'Waiting')
+    return (
+      row.activity !== 'Done' &&
+      row.activity !== 'Needs me' &&
+      row.tasks.some((t) => !t.accepted && t.waiting.length > 0) &&
+      row.tasks.every((t) => t.accepted || t.waiting.length > 0) &&
+      !matchesStatus(row, 'Blocked') &&
+      !row.meta.controls?.queuePaused
+    );
   return !status || status === row.activity;
 }
 

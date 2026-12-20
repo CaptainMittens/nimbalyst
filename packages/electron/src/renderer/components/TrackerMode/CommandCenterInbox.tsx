@@ -3,7 +3,7 @@ import { useSetAtom } from 'jotai';
 import type { InboxRequest } from '../../../shared/commandCenterRequests';
 import { commandCenterRequestAtom } from '../../store/atoms/commandCenterRequest';
 import { navigateToNotificationSession } from '../../store/actions/sessionNotificationNavigation';
-import type { BoardSession } from './commandCenterSessions';
+import { requestLane, type BoardSession } from './commandCenterSessions';
 
 export function useOpenBoardSession(close?: () => void) {
   const jump = useSetAtom(commandCenterRequestAtom);
@@ -93,27 +93,54 @@ export function CommandCenterInbox({ rows, select }: { rows: BoardSession[]; sel
   return (
     <div className="cc-inbox">
       {!rows.length && <p>No open requests or blocked work in this view.</p>}
-      {requests.length > 0 && (
-        <>
-          <h3>Requests · {requests.length}</h3>
-          <p>Review opens the original card. You decide in the conversation.</p>
-          <div className="cc-grid">
-            {requests.map(({ row, request, position }) => (
-              <RequestCard
-                key={JSON.stringify([row.key, request.key])}
-                row={row}
-                request={request}
-                position={position}
-                opening={opening}
-                review={() => open(row, request)}
-                inspect={() => select(row.key)}
-              />
+      {requests.length > 0 && <p>Review opens the original card. You decide in the conversation.</p>}
+      {rows.length > 0 && (
+        <div className="cc-requests">
+          <section aria-label="Blockers">
+            <h3>
+              Blockers <span>{blocked.length}</span>
+            </h3>
+            {!blocked.length && <small>No open blockers</small>}
+            {blocked.map((row) => (
+              <button key={row.key} className="cc-card" data-state="Blocked" onClick={() => select(row.key)}>
+                <strong>{row.meta.title}</strong>
+                {row.issues.map((issue, i) => (
+                  <span key={i} className="cc-warning">
+                    {issue}
+                  </span>
+                ))}
+                <small>
+                  {row.project.name} · {row.meta.provider}
+                </small>
+              </button>
             ))}
-          </div>
-          {failed && rows.some((row) => row.key === failed) && (
-            <p role="alert">Could not open this request. Refresh the board and try again.</p>
-          )}
-        </>
+          </section>
+          {(['Approvals', 'Questions'] as const).map((lane) => {
+            const items = requests.filter(({ request }) => requestLane(request.kind) === lane);
+            return (
+              <section key={lane} aria-label={lane}>
+                <h3>
+                  {lane} <span>{items.length}</span>
+                </h3>
+                {!items.length && <small>No open {lane.toLowerCase()}</small>}
+                {items.map(({ row, request, position }) => (
+                  <RequestCard
+                    key={JSON.stringify([row.key, request.key])}
+                    row={row}
+                    request={request}
+                    position={position}
+                    opening={opening}
+                    review={() => open(row, request)}
+                    inspect={() => select(row.key)}
+                  />
+                ))}
+              </section>
+            );
+          })}
+        </div>
+      )}
+      {failed && rows.some((row) => row.key === failed) && (
+        <p role="alert">Could not open this request. Refresh the board and try again.</p>
       )}
       {unknown.length > 0 && (
         <>
@@ -123,26 +150,6 @@ export function CommandCenterInbox({ rows, select }: { rows: BoardSession[]; sel
             {unknown.map((row) => (
               <button key={row.key} className="cc-card" data-state="Needs me" onClick={() => select(row.key)}>
                 <strong>{row.meta.title}</strong>
-                <small>
-                  {row.project.name} · {row.meta.provider}
-                </small>
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-      {blocked.length > 0 && (
-        <>
-          <h3>Blocked sessions · {blocked.length}</h3>
-          <div className="cc-grid">
-            {blocked.map((row) => (
-              <button key={row.key} className="cc-card" data-state="Blocked" onClick={() => select(row.key)}>
-                <strong>{row.meta.title}</strong>
-                {row.issues.map((issue, i) => (
-                  <span key={i} className="cc-warning">
-                    {issue}
-                  </span>
-                ))}
                 <small>
                   {row.project.name} · {row.meta.provider}
                 </small>
