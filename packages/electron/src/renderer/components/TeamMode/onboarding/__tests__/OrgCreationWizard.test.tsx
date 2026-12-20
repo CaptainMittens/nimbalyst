@@ -274,6 +274,44 @@ describe('OrgCreationWizard', () => {
     expect(screen.queryByTestId('org-wizard-invite-step')).toBeNull();
   });
 
+  /**
+   * The account lookup can answer after the discard. The draft write that
+   * answer queues must not land when the wizard then closes, or the next open
+   * resumes the setup the user threw away.
+   */
+  it('keeps a discarded setup discarded when the account list answers late', async () => {
+    let answerAccounts: (rows: unknown[]) => void = () => undefined;
+    (window.electronAPI.stytch.getAccounts as ReturnType<typeof vi.fn>).mockReturnValue(
+      new Promise<unknown[]>((resolve) => { answerAccounts = resolve; }),
+    );
+    settings.set('orgWizardDraft', {
+      version: 1,
+      step: 'invite',
+      orgName: 'Acme',
+      owner: 'a@example.com',
+      sourcePersonalOrgId: 'account-1',
+      workspacePath: null,
+      createdOrgId: 'org-1',
+      emails: [],
+      invitedEmails: [],
+    });
+    const api = fakeApi();
+    const onClose = vi.fn();
+    const view = renderWithStore(<OrgCreationWizard isOpen onClose={onClose} api={api} />);
+    await screen.findByTestId('org-wizard-invite-step');
+    await waitFor(() => expect(window.electronAPI.stytch.getAccounts).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByTestId('org-wizard-close'));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(settings.get('orgWizardDraft')).toBeNull();
+
+    // The lookup answers before the parent closes the wizard, and closing
+    // writes any draft that is still queued.
+    await act(async () => { answerAccounts([{ personalOrgId: 'account-1', email: 'a@example.com' }]); });
+    view.rerender(<Provider store={jotaiStore}><OrgCreationWizard isOpen={false} onClose={onClose} api={api} /></Provider>);
+    expect(settings.get('orgWizardDraft')).toBeNull();
+  });
+
   it('numbers the steps across the whole journey', async () => {
     const api = fakeApi();
     renderWithStore(<OrgCreationWizard isOpen onClose={() => {}} api={api} />);

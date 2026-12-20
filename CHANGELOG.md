@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- An organization setup you discard with the header close no longer comes back the next time you open it when your account list finished loading just after the discard
 - A session with an agent harness no longer has every tool call denied while the machine is busy; the harness check now waits up to 10 seconds instead of 2 before it gives up
 - Archiving a session now shows an error when it fails, and no longer hangs when a worktree's git remote stops responding
 - An extension's first-use permission prompt that nobody answered no longer keeps its backend off until restart: the prompt shows again in any window that waits on it, moves to another window when its window closes, and Settings > Extensions now has an "enable" button for each backend module

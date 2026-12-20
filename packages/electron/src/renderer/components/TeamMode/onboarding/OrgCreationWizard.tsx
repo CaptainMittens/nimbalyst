@@ -213,6 +213,9 @@ export function OrgCreationWizard({
     const stepChanged = stateRef.current.step !== next.step;
     stateRef.current = next;
     setState(next);
+    // A dismissed wizard queues no draft write. An update that lands after the
+    // close, such as a late account lookup, would otherwise bring it back.
+    if (dismissedRef.current) return;
     pendingDraftRef.current = next;
     // A step change is a decision worth keeping even if the window dies in the
     // next millisecond; typing inside a step can wait for the trailing edge.
