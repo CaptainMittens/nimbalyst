@@ -5,6 +5,29 @@ import * as os from 'os';
 import * as path from 'path';
 import { hasRunSheetFrontmatter } from '../../../../shared/runSheet';
 import { readRunSheetHead, resolveRunSheetForSession, type RunSheetSessionRow } from '../runSheetDiscovery';
+import { readProjectRunSheets, readCheckLog } from '../runSheetDiscovery';
+
+it('reads a bounded text log only from the resolved sheet root', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'board-check-'));
+  try {
+    const project = path.join(root, 'app');
+    const filePath = path.join(project, 'nimbalyst-local/orchestration/main.md');
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(path.join(root, 'foreign.log'), 'wrong project');
+    await fs.symlink(path.join(root, 'foreign.log'), path.join(project, 'link.log'));
+    await fs.writeFile(path.join(project, 'local.log'), 'failed at 390px');
+    await fs.writeFile(path.join(project, 'binary.log'), 'abc\0xyz');
+    await fs.writeFile(path.join(project, 'big.log'), 'a'.repeat(300000));
+    const log = (name: string) => readCheckLog(filePath, name);
+    await expect(log('local.log')).resolves.toEqual({ text: 'failed at 390px', truncated: false });
+    await expect(log('big.log')).resolves.toMatchObject({ truncated: true });
+    for (const invalid of ['../foreign.log', 'link.log', 'binary.log', 'gone.log', 'https://example.org/run.log', '.env']) {
+      await expect(log(invalid)).resolves.toBeNull();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
 
 const WS = '/ws/project';
 
@@ -20,6 +43,25 @@ function row(id: string, over: Partial<RunSheetSessionRow> = {}): RunSheetSessio
 }
 
 const RUN_SHEET_HEAD = '---\nrunSheet:\n  allowed: []\n---\n# Effort\n';
+
+it('reads eligible local sheets once, including worktrees, without following symlinks or unrelated files', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'board-sheets-'));
+  try {
+    const tree = path.join(root, 'tree');
+    const dir = (base: string) => path.join(base, 'nimbalyst-local/orchestration');
+    await fs.mkdir(dir(root), { recursive: true });
+    await fs.mkdir(dir(tree), { recursive: true });
+    for (const id of ['lead', 'unrelated', 'old']) await fs.writeFile(path.join(dir(root), id + '.md'), RUN_SHEET_HEAD);
+    await fs.writeFile(path.join(dir(tree), 'worker.md'), RUN_SHEET_HEAD);
+    await fs.symlink(path.join(dir(root), 'lead.md'), path.join(dir(root), 'link.md'));
+    const result = await readProjectRunSheets(root, [
+      { id: 'lead' }, { id: 'old', isArchived: true }, { id: 'link' }, { id: 'worker', worktreeId: 'tree' },
+    ], new Map([['tree', tree]]));
+    expect(result.sheets.map(s => s.coordinatorSessionId).sort()).toEqual(['lead', 'worker']);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
 
 /** `files` are run sheets; `ledgers` exist without `runSheet:` frontmatter. */
 function deps(rows: RunSheetSessionRow[], files: string[], ledgers: string[] = []) {

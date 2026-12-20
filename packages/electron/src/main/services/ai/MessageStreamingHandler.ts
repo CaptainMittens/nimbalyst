@@ -356,6 +356,10 @@ export class MessageStreamingHandler {
   // takes the reservation in handle() (V1-02).
   private readonly wakeReservations = new Map<string, Array<{ consumed: boolean; cancelled: boolean }>>();
 
+  hasTurnInFlight(sessionId: string): boolean {
+    return this.turnsInFlight.has(sessionId) || this.isTurnRunning(sessionId);
+  }
+
   // Per-provider map of event -> currently-installed listener. Used by
   // installListener so handle() can re-wire its own subscriptions on every
   // ai:sendMessage call without nuking listeners owned by other modules.
@@ -2631,6 +2635,7 @@ export class MessageStreamingHandler {
               const reportedContextWindow = resolveClaudeCodeParentContextWindow(sessionModelId, modelUsage);
               const contextWindowForDisplay = reportedContextWindow || selectedModelContextWindow || session.tokenUsage?.contextWindow;
               const updatedUsage = accumulateClaudeCodeTurnUsage(session.tokenUsage, {
+                sessionId: session.id,
                 usage: tokenUsage,
                 modelUsage,
                 contextFillTokens,
@@ -2672,6 +2677,7 @@ export class MessageStreamingHandler {
                 : undefined;
 
               const updatedUsage = accumulateProviderTurnUsage(session.tokenUsage, {
+                sessionId: session.id,
                 usage: tokenUsage,
                 // Codex SDK turn.completed usage is cumulative for the provider thread.
                 threadCumulative: isCodexProvider,

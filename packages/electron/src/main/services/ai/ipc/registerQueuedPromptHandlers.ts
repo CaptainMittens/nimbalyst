@@ -1,4 +1,5 @@
 import { safeHandle } from '../../../utils/ipcRegistry';
+import { isQueuePaused } from '../queuePause';
 import { BrowserWindow } from 'electron';
 import { resolve } from 'node:path';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
@@ -25,6 +26,7 @@ import { runMcpAppFrameAction } from '../../../protocols/mcpAppShell';
 import type { McpAppCall } from '../../../../shared/mcpAppDisplay';
 import { reserveMcpAppMessage, resetMcpAppMessages } from '../mcpAppMessageLimit';
 import { sessionStopGeneration, stoppedSince } from '../sessionStopGeneration';
+import { registerCommandCenterHandoff, type HandoffAdmission } from './registerCommandCenterHandoff';
 
 const MAX_MCP_APP_MESSAGE_BYTES = 64 * 1024;
 
@@ -48,9 +50,10 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
     await remoteSessions.assertLocalExecution(sessionId);
     // Use the new QueuedPromptsStore for atomic claim
     const { getQueuedPromptsStore } = await import('../../RepositoryManager');
-    const queueStore = getQueuedPromptsStore();
 
     // Atomic claim - only succeeds if status is still 'pending'
+    if (isQueuePaused(sessionId)) return null;
+    const queueStore = getQueuedPromptsStore();
     const claimed = await queueStore.claim(promptId);
 
     if (claimed) {
@@ -134,7 +137,7 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
     attachments?: any[],
     documentContext?: DocumentContext,
     source?: {
-      provenance: ExtensionWidgetPromptSource | ExtensionPanelPromptSource | McpAppPromptSource;
+      provenance: ExtensionWidgetPromptSource | ExtensionPanelPromptSource | McpAppPromptSource | HandoffAdmission['provenance'];
       session: { provider?: string; workspacePath: string };
       assertCurrent?: () => void;
       onAdmitted?: () => void;
@@ -216,9 +219,10 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
 
     // A Claude Code turn that has answered but is draining a background task
     // takes this prompt on its live query now, not when the task finishes.
-    if (queuedSession?.provider === 'claude-code' && queuedSession.workspacePath && canDispatchIntoDrain(sessionId)) {
+    const held = source?.provenance.actor === 'human' && isQueuePaused(sessionId);
+    if (!held && queuedSession?.provider === 'claude-code' && queuedSession.workspacePath && canDispatchIntoDrain(sessionId)) {
       void ctx.driveQueuedPrompts(sessionId, queuedSession.workspacePath, 'drain-follow-up');
-    } else if (source && queuedSession?.provider !== 'claude-code-cli' && queuedSession?.workspacePath) {
+    } else if (!held && source && queuedSession?.provider !== 'claude-code-cli' && queuedSession?.workspacePath) {
       // The sender may unmount before the renderer observes the queue change.
       void ctx.driveQueuedPrompts(sessionId, queuedSession.workspacePath, 'renderer-trigger');
     }
@@ -238,7 +242,7 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
     // idle, state still 'running') skipped the kick with no future idle
     // transition ever coming. Either signal saying idle kicks the flush; the
     // claim is race-safe, so erring toward flushing is fine.
-    if (queuedSession?.provider === 'claude-code-cli') {
+    if (!held && queuedSession?.provider === 'claude-code-cli') {
       const terminalManager = getTerminalSessionManager();
       const state = getSessionStateManager().getSessionState(sessionId);
       const workspacePath = queuedSession.workspacePath ?? state?.workspacePath;
@@ -277,6 +281,9 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
     }
     return createQueuedPrompt(event, sessionId, prompt, attachments, documentContext);
   });
+
+  registerCommandCenterHandoff((event, id, prompt, admission) =>
+    createQueuedPrompt(event, id, prompt, undefined, undefined, admission));
 
   safeHandle('ai:queueExtensionPanelMessage', async (event, sessionId: string, scope: {
     extensionId: string;

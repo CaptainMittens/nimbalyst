@@ -21,6 +21,7 @@ vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
 }));
 
 import {
+  invalidateHarnessApprovals,
   requestHarnessApproval,
   recordOneTimeAllow,
   takeOneTimeAllow,
@@ -100,6 +101,17 @@ afterEach(() => {
 });
 
 describe('harnessOneTimeAllow', () => {
+  it('drops approvals and late answers when a session changes its rules', async () => {
+    recordOneTimeAllow('s1', H);
+    requestHarnessApproval('s1', CALL, ASK);
+    await flush();
+    invalidateHarnessApprovals('s1');
+    answer({ decision: 'allow', scope: 'once' });
+    await flush();
+    expect(takeOneTimeAllow('s1', H)).toBe(false);
+    expect(takeOneTimeAllow('s1', harnessInputHash(CALL))).toBe(false);
+    expect(harnessInputHash({ ...CALL, cwd: '/different' })).not.toBe(harnessInputHash(CALL));
+  });
   it.each(['openai-codex', 'opencode'])('a %s ask calls requestToolPermission once with harness-ask', async (p) => {
     currentProvider = p;
     requestHarnessApproval('s1', CALL, ASK);

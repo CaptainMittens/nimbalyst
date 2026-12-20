@@ -1,9 +1,12 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { handoffContext, handoffPrompt } from '../../../../shared/commandCenterHandoff';
+import { RUN_SHEET_DIR } from '../../../../shared/runSheet';
 import * as extensionFs from 'fs/promises';
 import { join } from 'node:path';
-import { app } from 'electron';
+import { app, dialog } from 'electron';
 
 /**
  * Channel-set gate for the AIService IPC extraction.
@@ -27,6 +30,12 @@ const { registered, handlers, pushChange, getProvider, senderWindow } = vi.hoist
   senderWindow: { isDestroyed: () => false, webContents: { mainFrame: {} } },
 }));
 vi.mock('electron', async () => ({
+  safeStorage: {
+    isEncryptionAvailable: () => true,
+    encryptString: (s:string) => Buffer.from(s),
+    decryptString: (s:Buffer) => s.toString(),
+  },
+  dialog: { showMessageBox: vi.fn() },
   app: (await import('../../../../../test-stubs/privateUserData')).testApp,
   BrowserWindow: { getAllWindows: () => [], fromWebContents: () => senderWindow },
   ipcMain: { on: vi.fn(), handle: vi.fn() },
@@ -64,9 +73,10 @@ vi.mock('@nimbalyst/runtime/ai/server', () => ({
   isAskUserQuestionProvider: () => false,
 }));
 vi.mock('../../../utils/logger', () => ({ logger: { main: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }, ai: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } }));
+const {workflowDisk} = vi.hoisted(()=>({workflowDisk:{} as Record<string,unknown>}));
 vi.mock('../../../utils/privateSettingsStore', () => ({ default: class {
   store: Record<string, unknown>;
-  constructor(options: { defaults?: Record<string, unknown> } = {}) { this.store = options.defaults ?? {}; }
+  constructor(options: { name?:string; defaults?: Record<string, unknown> } = {}) { this.store = options.name==='command-center-workflows'?workflowDisk:options.defaults ?? {}; }
   get(key: string, fallback?: unknown) { return this.store[key] ?? fallback; }
   set(key: string, value: unknown) { this.store[key] = value; }
   onDidChange() { return () => {}; }
@@ -120,7 +130,10 @@ import { logger } from '../../../utils/logger';
 import { resetPushOutcomeWarnings } from '@nimbalyst/runtime/sync/pushOutcome';
 import { ClaudeCodeProvider } from '@nimbalyst/runtime/ai/server/providers/ClaudeCodeProvider';
 import { mcpAppRecords } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppCapture';
-import { sessionStopGeneration } from '../sessionStopGeneration';
+import { beginSessionStop, sessionStopGeneration } from '../sessionStopGeneration';
+import { getRunSheetSession } from '../../runSheet/runSheetService';
+import { setQueuePaused } from '../queuePause';
+vi.mock('../../runSheet/runSheetService', () => ({getRunSheetSession: vi.fn()}));
 
 /**
  * A context whose every member throws when called. Registration must only
@@ -170,6 +183,8 @@ const EXPECTED_CHANNELS: Record<string, string[]> = {
     'ai:failQueuedPrompt',
     'ai:listPendingPrompts',
     'ai:createQueuedPrompt',
+    'ai:command-center-handoff',
+    'ai:command-center-automation',
     'ai:queueExtensionPanelMessage',
     'mcp-app:message',
     'ai:queueExtensionWidgetMessage',
@@ -184,6 +199,8 @@ const EXPECTED_CHANNELS: Record<string, string[]> = {
     'claude-code:cancel-tool-permission',
   ],
   registerTurnControlHandlers: [
+    'ai:command-center-control',
+    'ai:session-harness',
     'ai:cancelRequest',
     'ai:interruptCurrentTurn',
     'ai:steerCurrentTurn',
@@ -282,12 +299,12 @@ describe('AIService IPC registrars', () => {
     });
   }
 
-  it('registers all 77 channels across the modules, with no duplicates', () => {
+  it('registers all channels across the modules, with no duplicates', () => {
     for (const register of Object.values(REGISTRARS)) {
       register(stubContext);
     }
-    expect(registered).toHaveLength(77);
-    expect(new Set(registered).size).toBe(77);
+    expect(registered).toHaveLength(81);
+    expect(new Set(registered).size).toBe(81);
   });
 });
 
@@ -818,6 +835,585 @@ it('cancels a checked app approval on the normal pipe without aborting the turn'
 
 // #1978: steering hands a message to the running turn. `delivered: false`
 // means nothing was sent and the renderer queues the message instead.
+describe('Command Center session controls', () => {
+  it('restores an ordered workflow across host restarts and consumes each accepted task once', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'workflow-'));
+    const file = join(root, RUN_SHEET_DIR, 'build.md');
+    const write = (done: number) =>
+      writeFile(
+        file,
+        [
+          '---',
+          'runSheet: {}',
+          '---',
+          '# Release',
+          '```steps',
+          'stages: [started, done]',
+          'items:',
+          ...['build', 'review', 'test'].map(
+            (id, i) =>
+              '  - {id: ' +
+              id +
+              ', title: ' +
+              id +
+              ', owner: ' +
+              id +
+              ', stage: ' +
+              (i < done ? 'done' : 'started') +
+              (i ? ', dependsOn: ' + ['build', 'review'][i - 1] : '') +
+              '}',
+          ),
+          '```',
+        ].join('\n'),
+      );
+    const person = (id: string) => ({ id, title: id, provider: 'claude-code', worktreeId: null });
+    const step = (id: string, target: string, automatic = true) => {
+      const details = {
+        source: person(id),
+        target: person(target),
+        workspacePath: '/ws',
+        task: { coordinatorSessionId: 'build', stepId: id },
+        mode: 'review' as const,
+        includeEvidence: false,
+        note: 'Private ' + id,
+      };
+      return {
+        automatic,
+        request: {
+          ...details,
+          preview: handoffPrompt(details, {
+            summary: 'Release · Step ' + id + ' · ' + id + '\nAccepted',
+            evidence: '',
+          }),
+        },
+      };
+    };
+    const workflow = {
+      ...step('build', 'review'),
+      persistent: true,
+      next: [step('review', 'test'), step('test', 'approve', false)],
+    };
+    vi.mocked(getRunSheetSession).mockImplementation(async (id, workspacePath) => ({
+      ...person(id),
+      workspacePath,
+      worktreePath: root,
+      createdBySessionId: null,
+      originalSpawnerSessionId: null,
+    }));
+    const confirm = vi
+      .mocked(dialog.showMessageBox)
+      .mockReset()
+      .mockResolvedValue({ response: 1, checkboxChecked: false });
+    let duringAdmission: Record<string, unknown> = {};
+    const create = vi.fn(async (input: ClaimedQueuedPrompt, current: () => void) => {
+      current();
+      duringAdmission = structuredClone(workflowDisk);
+      return { ...input, createdAt: 1 };
+    });
+    const store = vi.spyOn(stores, 'getQueuedPromptsStore').mockReturnValue({ create } as never);
+    const analytics = vi.spyOn(AnalyticsService, 'getInstance').mockReturnValue({ sendEvent: vi.fn() } as never);
+    windows.set(1, senderWindow as unknown as Electron.BrowserWindow);
+    windowStates.set(1, { workspacePath: '/ws' } as never);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let close: () => void = () => {};
+    function boot() {
+      close();
+      vi.clearAllTimers();
+      registerQueuedPromptHandlers({
+        driveQueuedPrompts: vi.fn(),
+        publishQueueStateToSync: vi.fn(),
+      } as unknown as AIServiceContext);
+      const sender = {
+        send: vi.fn(),
+        isDestroyed: () => false,
+        once: (_name: string, fn: () => void) => {
+          close = fn;
+        },
+      };
+      return (action: string, args = {}) =>
+        handlers.get('ai:command-center-automation')!({ sender }, { action, ...args });
+    }
+    let call = boot();
+    const tick = () => vi.advanceTimersByTimeAsync(5000);
+    const restore = async () => {
+      call = boot();
+      expect(await call('restore', { workspacePath: '/closed' })).toMatchObject({ success: false });
+      expect(await call('restore', { workspacePath: '/ws' })).toMatchObject({ success: true });
+    };
+    const status = async () => (await call('list')).items[0];
+    try {
+      await mkdir(join(root, RUN_SHEET_DIR), { recursive: true });
+      await write(0);
+      expect(await call('arm', { ...workflow, next: [step('test', 'approve')] })).toMatchObject({
+        success: false,
+      });
+      confirm.mockResolvedValueOnce({ response: 1, checkboxChecked: false });
+      confirm.mockResolvedValueOnce({ response: 0, checkboxChecked: false });
+      expect(await call('arm', workflow)).toMatchObject({ cancelled: true });
+      expect(await status()).toBeUndefined();
+      expect(Object.keys(workflowDisk)).toHaveLength(0);
+      expect(await call('arm', workflow)).toMatchObject({ success: true });
+      expect(JSON.stringify(workflowDisk)).not.toContain('Private build');
+      expect(Object.keys(workflowDisk)).not.toHaveLength(0);
+      await restore();
+      expect(await status()).toMatchObject({ position: 1, total: 3, persistent: true });
+      const graph = (await status()).steps;
+      expect(graph).toEqual(
+        ['build', 'review', 'test'].map((id, index) => ({
+          task: 'Release · Step ' + id + ' · ' + id,
+          stepId: id,
+          coordinatorSessionId: 'build',
+          source: id,
+          sourceId: id,
+          destination: ['review', 'test', 'approve'][index],
+          destinationId: ['review', 'test', 'approve'][index],
+          mode: 'review',
+          automatic: index < 2,
+        })),
+      );
+      expect(JSON.stringify(graph)).not.toContain('Private build');
+      expect(await call('arm', workflow)).toMatchObject({ success: false });
+      expect(await call('restore', { workspacePath: '/ws' })).toMatchObject({ success: true });
+      expect((await call('list')).items).toHaveLength(1);
+      await write(1);
+      await tick();
+      await vi.waitFor(async () => expect((await status()).position).toBe(2));
+      expect(create).toHaveBeenCalledTimes(1);
+      await restore();
+      await tick();
+      expect(create).toHaveBeenCalledTimes(1);
+      await write(2);
+      await tick();
+      await vi.waitFor(async () => expect((await status()).position).toBe(3));
+      await write(3);
+      await tick();
+      await vi.waitFor(async () => expect((await status()).state).toBe('ready'));
+      expect(create).toHaveBeenCalledTimes(2);
+      await restore();
+      await tick();
+      await vi.waitFor(async () => expect((await status()).state).toBe('ready'));
+      const { id } = await status();
+      expect(await call('approve', { id })).toMatchObject({ success: true });
+      expect(create.mock.calls.map(([input]) => input.prompt)).toEqual(
+        [workflow, ...workflow.next].map((x) => x.request.preview),
+      );
+      await restore();
+      await tick();
+      expect((await status()).state).toBe('queued');
+      expect(create).toHaveBeenCalledTimes(3);
+      await call('cancel', { id });
+      await restore();
+      expect(await status()).toBeUndefined();
+      // A task that finished before its own handoff cannot advance the workflow.
+      await write(0);
+      expect(await call('arm', workflow)).toMatchObject({ success: true });
+      await write(2);
+      await tick();
+      await vi.waitFor(async () => expect((await status()).state).toBe('stopped'));
+      expect(create).toHaveBeenCalledTimes(3);
+      await call('cancel', { id: (await status()).id });
+      await write(0);
+      expect(await call('arm', workflow)).toMatchObject({ success: true });
+      beginSessionStop('review')();
+      await restore();
+      await write(1);
+      await tick();
+      await vi.waitFor(async () => expect((await status()).state).toBe('stopped'));
+      expect(create).toHaveBeenCalledTimes(3);
+      // Simulate losing the process after queue admission but before the receipt was saved.
+      Object.assign(workflowDisk, duringAdmission);
+      await restore();
+      await write(3);
+      await tick();
+      expect(await status()).toMatchObject({ state: 'stopped', message: expect.stringMatching(/interrupted/) });
+      expect(create).toHaveBeenCalledTimes(3);
+      await call('cancel', { id: (await status()).id });
+
+      // Two required paths join before release. Documentation continues separately.
+      const tasks = ['build', 'review', 'test', 'docs', 'publish', 'release'];
+      const writePaths = (...accepted: string[]) =>
+        writeFile(
+          file,
+          [
+            '---',
+            'runSheet: {}',
+            '---',
+            '# Release',
+            '```steps',
+            'stages: [started, done]',
+            'items:',
+            ...tasks.map(
+              (id) =>
+                '  - {id: ' +
+                id +
+                ', title: ' +
+                id +
+                ', owner: ' +
+                id +
+                ', stage: ' +
+                (accepted.includes(id) ? 'done' : 'started') +
+                '}',
+            ),
+            '```',
+          ].join('\n'),
+        );
+      const lane = (independent: boolean, ...tasks: string[]) => ({ independent, tasks });
+      const layout = [
+        [lane(false, 'build')],
+        [lane(false, 'review'), lane(false, 'test'), lane(true, 'docs', 'publish')],
+        [lane(false, 'release')],
+      ];
+      const split = {
+        persistent: true,
+        layout,
+        titles: tasks,
+        ...step('build', 'review', false),
+        next: [
+          step('build', 'test', false),
+          step('build', 'docs'),
+          step('docs', 'publish'),
+          step('review', 'release'),
+        ],
+      };
+      await writePaths();
+      expect(
+        await call('arm', {
+          ...split,
+          layout: [layout[0], [lane(true, 'review', 'test', 'docs', 'publish', 'release')]],
+        }),
+      ).toMatchObject({ success: false });
+      expect(await call('arm', { ...split, titles: [...tasks.slice(0, 5), 'changed'] })).toMatchObject({
+        success: false,
+      });
+      expect(await call('arm', split)).toMatchObject({ success: true });
+      const workflowId = (await status()).id;
+      await writePaths('build');
+      await tick();
+      await vi.waitFor(async () => expect((await status()).readyIds).toEqual(['review', 'test']));
+      expect(create).toHaveBeenCalledTimes(4);
+      expect(await call('approve', { id: workflowId })).toMatchObject({ success: false });
+      const approve = (stepId: string) => call('approve', { id: workflowId, stepId });
+      expect(await approve('test')).toMatchObject({ success: true });
+      expect(await approve('test')).toMatchObject({ success: false });
+      expect(await approve('review')).toMatchObject({ success: true });
+      await writePaths('build', 'test');
+      await tick();
+      await vi.waitFor(async () => expect((await status()).acceptedIds).toContain('test'));
+      expect(create).toHaveBeenCalledTimes(6);
+      await restore();
+      await writePaths('build', 'test', 'review');
+      await tick();
+      await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(7));
+      expect(create.mock.calls.at(-1)?.[0].prompt).toBe(split.next[3].request.preview);
+      await writePaths('build', 'test', 'review', 'release', 'docs');
+      await tick();
+      await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(8));
+      expect(create.mock.calls.at(-1)?.[0].prompt).toBe(split.next[2].request.preview);
+      await writePaths(...tasks);
+      await tick();
+      await vi.waitFor(async () => expect((await status()).state).toBe('queued'));
+      await restore();
+      expect((await status()).acceptedIds).toEqual(tasks);
+      expect(JSON.stringify(await status())).not.toContain('Private');
+      expect(create).toHaveBeenCalledTimes(8);
+    } finally {
+      close();
+      vi.useRealTimers();
+      windows.delete(1);
+      windowStates.delete(1);
+      store.mockRestore();
+      analytics.mockRestore();
+      confirm.mockReset();
+      vi.mocked(getRunSheetSession).mockReset();
+      for (const key of Object.keys(workflowDisk)) delete workflowDisk[key];
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+  it('waits for acceptance and prerequisites, consumes approval once and respects cancellation and Stop', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'handoff-watch-'));
+    const plan = join(root, RUN_SHEET_DIR, 'lead.md');
+    const sheet = (stage = 'built', dependency = 'built') =>
+      [
+        '---',
+        'runSheet: {}',
+        '---',
+        '# Web',
+        '```steps',
+        'stages: [built, verified, shipped]',
+        'acceptedAt: verified',
+        'items:',
+        '  - {id: a, title: Layout, owner: this, stage: ' + stage + ', dependsOn: b, evidence: Private}',
+        '  - {id: b, title: Data, stage: verified, dependsOn: c}',
+        '  - {id: c, title: Schema, stage: ' + dependency + '}',
+        '```',
+      ].join('\n');
+    const source = { id: 'lead', title: 'Build', provider: 'claude-code', worktreeId: null };
+    const target = { id: 'qa', title: 'Check', provider: 'openai-codex', worktreeId: null };
+    const task = { stepId: 'a', coordinatorSessionId: 'lead' };
+    const request = {
+      source,
+      target,
+      task,
+      workspacePath: '/ws',
+      note: 'Check tabs.',
+      includeEvidence: false,
+      mode: 'review' as const,
+      preview: handoffPrompt(
+        { source, mode: 'review', note: 'Check tabs.', includeEvidence: false },
+        { summary: 'Web · Step a · Layout\nAccepted', evidence: '' },
+      ),
+    };
+    const confirm = vi
+      .mocked(dialog.showMessageBox)
+      .mockReset()
+      .mockResolvedValue({ response: 1, checkboxChecked: false });
+    const create = vi.fn(async (input: ClaimedQueuedPrompt, current: () => void) => {
+      current();
+      return { ...input, createdAt: 1234 };
+    });
+    const store = vi.spyOn(stores, 'getQueuedPromptsStore').mockReturnValue({ create } as never);
+    const analytics = vi.spyOn(AnalyticsService, 'getInstance').mockReturnValue({ sendEvent: vi.fn() } as never);
+    vi.mocked(getRunSheetSession).mockImplementation(async (id, workspacePath) => ({
+      ...(id === source.id ? source : target),
+      id,
+      workspacePath,
+      worktreePath: id === 'lead' ? root : null,
+      createdBySessionId: null,
+      originalSpawnerSessionId: null,
+    }));
+    const driveQueuedPrompts = vi.fn();
+    registerQueuedPromptHandlers({
+      driveQueuedPrompts,
+      publishQueueStateToSync: vi.fn(),
+    } as unknown as AIServiceContext);
+    const handler = handlers.get('ai:command-center-automation')!;
+    const sender = { send: vi.fn(), isDestroyed: () => false, once: vi.fn(), removeListener: vi.fn() };
+    const call = (action: string, args = {}) => handler({ sender }, { action, ...args });
+    const arm = (automatic = false) => call('arm', { request, automatic });
+    windows.set(1, senderWindow as unknown as Electron.BrowserWindow);
+    windowStates.set(1, { workspacePath: '/ws' } as never);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      await mkdir(join(root, RUN_SHEET_DIR), { recursive: true });
+      await writeFile(plan, sheet());
+      confirm.mockResolvedValueOnce({ response: 0, checkboxChecked: false });
+      expect(await arm(true)).toMatchObject({ cancelled: true });
+      expect(await arm(true)).toMatchObject({ success: true });
+      expect(await arm(true)).toMatchObject({ success: false });
+      await writeFile(plan, sheet('verified'));
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.waitFor(async () =>
+        expect((await call('list')).items[0].message).toBe('Waiting for prerequisites'),
+      );
+      expect(create).not.toHaveBeenCalled();
+      setQueuePaused(target.id, true);
+      await writeFile(plan, sheet('verified', 'verified').replace('Private', 'New details'));
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.waitFor(async () => expect((await call('list')).items[0].state).toBe('queued'));
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(create.mock.calls[0][0].prompt).toBe(request.preview);
+      expect(driveQueuedPrompts).not.toHaveBeenCalled();
+      expect(await arm()).toMatchObject({ success: false });
+      setQueuePaused(target.id, false);
+      await writeFile(plan, sheet());
+      expect(await arm()).toMatchObject({ success: true });
+      await writeFile(plan, sheet('verified', 'verified'));
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.waitFor(async () =>
+        expect((await call('list')).items.some((item: any) => item.state === 'ready')).toBe(true),
+      );
+      const { id } = (await call('list')).items.find((item: any) => item.state === 'ready');
+      confirm.mockResolvedValueOnce({ response: 0, checkboxChecked: false });
+      expect(await call('approve', { id })).toMatchObject({ cancelled: true });
+      expect(create).toHaveBeenCalledTimes(1);
+      await Promise.all([call('approve', { id }), call('approve', { id })]);
+      expect(create).toHaveBeenCalledTimes(2);
+      await writeFile(plan, sheet());
+      await arm(true);
+      const waiting = async () => (await call('list')).items.find((item: any) => item.state === 'waiting');
+      expect(await call('cancel', { id: (await waiting()).id })).toMatchObject({ success: true });
+      await arm(true);
+      beginSessionStop(target.id)();
+      await writeFile(plan, sheet('verified', 'verified'));
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.waitFor(async () => expect(await waiting()).toBeUndefined());
+      expect(create).toHaveBeenCalledTimes(2);
+      await writeFile(plan, sheet());
+      expect(await arm(true)).toMatchObject({ success: true });
+      expect((await handler({ sender: { ...sender } }, { action: 'list' })).items).toEqual([]);
+      await writeFile(plan, sheet('verified', 'verified').replace('acceptedAt: verified', 'acceptedAt: built'));
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.waitFor(async () => expect(await waiting()).toBeUndefined());
+      expect(create).toHaveBeenCalledTimes(2);
+      await writeFile(plan, sheet());
+      expect(await arm(true)).toMatchObject({ success: true });
+      sender.once.mock.calls.find(([name]) => name === 'destroyed')![1]();
+      expect((await call('list')).items).toEqual([]);
+      await writeFile(plan, sheet('verified', 'verified'));
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(create).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      setQueuePaused(target.id, false);
+      windows.delete(1);
+      windowStates.delete(1);
+      store.mockRestore();
+      analytics.mockRestore();
+      confirm.mockReset();
+      vi.mocked(getRunSheetSession).mockReset();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+  it('reads only the shared step in its own checkout and rejects changed evidence during confirmation',async()=>{
+    const root=await mkdtemp(join(tmpdir(),'handoff-test-'));
+    const plan=join(root,RUN_SHEET_DIR,'lead.md');
+    const markdown=['---','runSheet: {}','---','# UI','```steps','stages: [built, reviewed]','items:',
+      '  - {id: a, title: Layout, owner: this, collaborators: [builder], stage: reviewed, evidence: Tests passed, files: [layout.tsx]}',
+      '  - {id: b, title: Internal, owner: this, evidence: Do not forward}','```','```ship','repos:',
+      '  - repo: web','    gate: {step: a, result: green, summary: 30 passed, log: private.log}','```'].join('\n');
+    const source={id:'builder',title:'Build',provider:'claude-code',worktreeId:null};
+    const target={id:'qa',title:'Check',provider:'openai-codex',worktreeId:null};
+    const task={stepId:'a',coordinatorSessionId:'lead'};
+    const details={source,target,task,workspacePath:'/ws',note:'Check tabs.',includeEvidence:true,mode:'continue' as const};
+    const preview=handoffPrompt(details,handoffContext(markdown,task,source.id));
+    const confirm=vi.mocked(dialog.showMessageBox);
+    const create=vi.fn(async(input:ClaimedQueuedPrompt)=>({...input,createdAt:1234}));
+    const store=vi.spyOn(stores,'getQueuedPromptsStore').mockReturnValue({create} as never);
+    const analytics=vi.spyOn(AnalyticsService,'getInstance').mockReturnValue({sendEvent:vi.fn()} as never);
+    vi.mocked(getRunSheetSession).mockImplementation(async(id,workspacePath)=>({
+      ...(id===source.id?source:target),id,workspacePath,worktreePath:id==='lead'?root:null,createdBySessionId:null,originalSpawnerSessionId:null,
+    }));
+    registerQueuedPromptHandlers({driveQueuedPrompts:vi.fn(),publishQueueStateToSync:vi.fn()} as unknown as AIServiceContext);
+    const send=()=>handlers.get('ai:command-center-handoff')!({sender:{send:vi.fn(),isDestroyed:()=>false}}, {...details,preview});
+    windows.set(1,senderWindow as unknown as Electron.BrowserWindow);
+    windowStates.set(1,{workspacePath:'/ws'} as never);
+    try {
+      await mkdir(join(root,RUN_SHEET_DIR),{recursive:true});
+      await writeFile(plan,markdown);
+      expect(preview).toContain('30 passed');
+      expect(preview).not.toMatch(/Do not forward|private.log/);
+      expect(handoffContext(markdown,task,'unrelated')).toBeNull();
+      confirm.mockReset().mockImplementationOnce(async()=>{
+        await writeFile(plan,markdown.replace('Tests passed','Tests failed'));
+        return {response:1,checkboxChecked:false};
+      });
+      expect(await send()).toMatchObject({success:false});
+      expect(create).not.toHaveBeenCalled();
+      await writeFile(plan,markdown);
+      confirm.mockResolvedValue({response:1,checkboxChecked:false});
+      expect(await send()).toMatchObject({success:true});
+      expect(create.mock.calls[0][0].prompt).toBe(preview);
+    } finally {
+      windows.delete(1);windowStates.delete(1);
+      store.mockRestore();analytics.mockRestore();confirm.mockReset();vi.mocked(getRunSheetSession).mockReset();
+      await rm(root,{recursive:true,force:true});
+    }
+  });
+  it('queues the exact confirmed handoff once and checks destination, stop and window changes', async () => {
+    const driveQueuedPrompts = vi.fn(async () => ({kind:'nothing-pending' as const}));
+    const publishQueueStateToSync = vi.fn(async()=>{});
+    registerQueuedPromptHandlers({driveQueuedPrompts,publishQueueStateToSync} as unknown as AIServiceContext);
+    const handler = handlers.get('ai:command-center-handoff')!;
+    const source = {id:'builder',title:'Build UI',provider:'claude-code',worktreeId:null};
+    const target = {id:'reviewer',title:'Review UI',provider:'openai-codex',worktreeId:null};
+    const request = {workspacePath:'/ws',source,target,mode:'review',note:'Check narrow layouts.',includeEvidence:false,
+      preview:'[Review handoff]\nFrom Build UI (builder)\nReview this work and report findings. Leave files unchanged.\n\nCheck narrow layouts.'};
+    const send = (patch={})=>handler({sender:{send:vi.fn(),isDestroyed:()=>false}}, {...request,...patch});
+    const confirm=vi.mocked(dialog.showMessageBox);
+    confirm.mockReset().mockResolvedValue({response:1,checkboxChecked:false});
+    const create=vi.fn(async(input:ClaimedQueuedPrompt & {sessionId:string}, current:()=>void)=>{
+      current(); return {...input,createdAt:1234};
+    });
+    const store=vi.spyOn(stores,'getQueuedPromptsStore').mockReturnValue({create} as never);
+    const analytics=vi.spyOn(AnalyticsService,'getInstance').mockReturnValue({sendEvent:vi.fn()} as never);
+    let archived=false;
+    vi.mocked(getRunSheetSession).mockImplementation(async (id,workspacePath)=>{
+      if(workspacePath!=='/ws' || ![source.id,target.id].includes(id))return null;
+      return {...(id===source.id?source:target),workspacePath,worktreePath:null,createdBySessionId:null,originalSpawnerSessionId:null,isArchived:id===target.id&&archived};
+    });
+    windows.set(1,senderWindow as unknown as Electron.BrowserWindow);
+    windowStates.set(1,{workspacePath:'/ws'} as never);
+    try {
+      for(const patch of [{target:source},{target:{...target,id:'missing'}},{target:{...target,provider:'different'}},{preview:'changed'}, {workspacePath:'/closed'},{note:'  '}]) {
+        expect(await send(patch)).toMatchObject({success:false});
+      }
+      expect(confirm).not.toHaveBeenCalled();
+      confirm.mockResolvedValueOnce({response:0,checkboxChecked:false});
+      expect(await send()).toMatchObject({cancelled:true});
+      confirm.mockImplementationOnce(async()=>{archived=true;return {response:1,checkboxChecked:false};});
+      expect(await send()).toMatchObject({success:false});
+      archived=false;
+      confirm.mockImplementationOnce(async()=>{beginSessionStop(target.id)();return {response:1,checkboxChecked:false};});
+      expect(await send()).toMatchObject({success:false});
+      confirm.mockImplementationOnce(async()=>{windowStates.delete(1);return {response:1,checkboxChecked:false};});
+      expect(await send()).toMatchObject({success:false});
+      windowStates.set(1,{workspacePath:'/ws'} as never);
+      expect(create).not.toHaveBeenCalled();
+      const pair=await Promise.all([send(),send()]);
+      expect(pair.filter(r=>r.success)).toHaveLength(1);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(create.mock.calls[0][0]).toMatchObject({sessionId:'reviewer',prompt:request.preview,documentContext:{promptProvenance:{actor:'human',originSessionId:'builder',origin:'session-orchestration'}}});
+      expect(publishQueueStateToSync).toHaveBeenCalledWith('reviewer');
+      expect(driveQueuedPrompts).toHaveBeenCalledWith('reviewer','/ws','renderer-trigger');
+      setQueuePaused(target.id,true);
+      expect(await send()).toMatchObject({success:true,message:expect.stringMatching(/paused/i)});
+      expect(driveQueuedPrompts).toHaveBeenCalledTimes(1);
+      publishQueueStateToSync.mockRejectedValueOnce(new Error('sync unavailable'));
+      expect(await send()).toMatchObject({success:true,message:expect.stringMatching(/check/i)});
+      expect(create).toHaveBeenCalledTimes(3);
+    } finally {
+      setQueuePaused(target.id,false); windows.delete(1);windowStates.delete(1);
+      store.mockRestore();analytics.mockRestore();confirm.mockReset();vi.mocked(getRunSheetSession).mockReset();
+    }
+  });
+
+  it('binds the confirmed action to an authorized session and never redirects a replacement turn', async () => {
+    const driveQueuedPrompts = vi.fn(async () => ({kind:'nothing-pending' as const}));
+    registerTurnControlHandlers({driveQueuedPrompts} as unknown as AIServiceContext);
+    const handler = handlers.get('ai:command-center-control')!;
+    const request = {workspacePath:'/ws',sessionId:'cc',action:'pause'};
+    const confirm = vi.mocked(dialog.showMessageBox);
+    const state = vi.spyOn(getSessionStateManager(), 'getSessionState');
+    const session = {id:'cc',workspacePath:'/ws',provider:'claude-code',title:'Review'};
+    const steerCurrentTurn = vi.fn(async () => ({delivered:true}));
+    getProvider.mockReturnValue({getAgentCapabilities:()=>({midTurnInput:true}),steerCurrentTurn});
+    const send = (change = {}) => handler({sender:{}}, {...request, ...change});
+    const turn = (hostTurnId:string) => state.mockReturnValue({status:'running',hostTurnId,workspacePath:'/ws'} as never);
+    windows.set(1, senderWindow as unknown as Electron.BrowserWindow);
+    windowStates.set(1,{workspacePath:'/ws'} as never);
+    try {
+      turn('turn1');
+      vi.mocked(AISessionsRepository.get).mockResolvedValue(session as never);
+      confirm.mockReset().mockResolvedValue({response:1,checkboxChecked:false});
+      expect(await send({workspacePath:'/closed'})).toMatchObject({success:false});
+      expect(confirm).not.toHaveBeenCalled();
+      confirm.mockResolvedValueOnce({response:0,checkboxChecked:false});
+      expect(await send()).toMatchObject({cancelled:true});
+      expect(await send()).toMatchObject({success:true});
+      registerQueuedPromptHandlers(stubContext);
+      expect(await handlers.get('ai:claimQueuedPrompt')!({},'cc','held')).toBeNull();
+      expect(await send({action:'resume'})).toMatchObject({success:true});
+      expect(driveQueuedPrompts).toHaveBeenCalledWith('cc','/ws','renderer-trigger');
+      const redirect = {action:'redirect',hostTurnId:'turn1',message:'Review the tests'};
+      expect(await send(redirect)).toMatchObject({success:true});
+      expect(steerCurrentTurn).toHaveBeenCalledWith('cc','Review the tests');
+      confirm.mockImplementationOnce(async () => {
+        turn('turn2');
+        return {response:1,checkboxChecked:false};
+      });
+      expect(await send(redirect)).toMatchObject({success:false});
+      expect(await send({action:'stop',hostTurnId:'turn1'})).toMatchObject({success:false});
+      expect(steerCurrentTurn).toHaveBeenCalledTimes(1);
+    } finally {
+      windows.delete(1);
+      windowStates.delete(1);
+      state.mockRestore();
+      vi.mocked(AISessionsRepository.get).mockResolvedValue({provider:'claude-code'} as never);
+    }
+  });
+});
+
 describe('ai:steerCurrentTurn', () => {
   beforeEach(() => {
     vi.clearAllMocks();

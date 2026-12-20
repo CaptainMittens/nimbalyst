@@ -149,7 +149,7 @@ function forkHistorySignature(history: TranscriptViewMessage[] | undefined): str
 }
 
 const AgentTranscriptPanelComponent = React.forwardRef<
-  { scrollToMessage: (index: number) => void; scrollToTop: () => void },
+  { scrollToMessage: (index: number, toolCallId?: string) => void; scrollToTop: () => void },
   AgentTranscriptPanelProps
 >(({
   sessionId,
@@ -254,8 +254,8 @@ const AgentTranscriptPanelComponent = React.forwardRef<
 
   // Expose methods to parent via ref
   React.useImperativeHandle(ref, () => ({
-    scrollToMessage: (index: number) => {
-      transcriptRef.current?.scrollToMessage(index);
+    scrollToMessage: (index: number, toolCallId?: string) => {
+      transcriptRef.current?.scrollToMessage(index, toolCallId);
     },
     scrollToTop: () => {
       transcriptRef.current?.scrollToTop();

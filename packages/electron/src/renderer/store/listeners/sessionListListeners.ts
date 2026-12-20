@@ -8,6 +8,7 @@
  */
 
 import { store } from '../index';
+import { sessionListChangeAtom } from '../atoms/sessionListChange';
 import { sessionBackgroundTasksAtom, type BackgroundTaskSummary } from '../atoms/sessionBackgroundTasks';
 import {
   refreshSessionListAtom,
@@ -47,6 +48,7 @@ export function initSessionListListeners(): () => void {
   // Handle session list refresh requests (e.g., from mobile sync, session creation)
   const handleRefreshRequest = (data: { workspacePath: string; sessionId?: string }) => {
     const { workspacePath } = data;
+    store.set(sessionListChangeAtom, { workspacePath });
 
     // Only refresh if the event is for the current workspace
     const currentWorkspace = store.get(sessionListWorkspaceAtom);
@@ -72,6 +74,11 @@ export function initSessionListListeners(): () => void {
     window.electronAPI.on('sessions:refresh-list', handleRefreshRequest)
   );
 
+  // A fork from a transcript message broadcasts only this channel.
+  cleanups.push(window.electronAPI.on('sessions:session-created', (session: { workspacePath?: string; id: string }) => {
+    store.set(sessionListChangeAtom, { workspacePath: session.workspacePath, sessionId: session.id });
+  }));
+
   // Handle targeted session metadata updates (e.g., phase/tags from MCP tools)
   // Updates the registry entry directly without a full refresh
   const handleSessionUpdated = (sessionId: string, updates: Record<string, unknown>) => {
@@ -92,6 +99,7 @@ export function initSessionListListeners(): () => void {
       store.set(sessionBackgroundTasksAtom(sessionId), updates.backgroundTasks as BackgroundTaskSummary[]);
       if (Object.keys(updates).length === 1) return;
     }
+    store.set(sessionListChangeAtom, { sessionId });
     const registry = new Map(store.get(sessionRegistryAtom));
     const meta = registry.get(sessionId);
     if (meta) {
@@ -167,6 +175,7 @@ export function initSessionListListeners(): () => void {
     childSessionId: string;
   }) => {
     const { workspacePath, parentSessionId, childSessionId } = data;
+    store.set(sessionListChangeAtom, { workspacePath, sessionId: childSessionId });
 
     const currentWorkspace = store.get(sessionListWorkspaceAtom);
     if (currentWorkspace !== workspacePath) {

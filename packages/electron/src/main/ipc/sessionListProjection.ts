@@ -37,6 +37,7 @@ export function projectSessionList(
       name: entry.title,
       title: entry.title,
       provider: entry.provider,
+      ...(entry.remoteHostDeviceId && { remoteHostDeviceId: entry.remoteHostDeviceId }),
       model: entry.model,
       sessionType: entry.sessionType || "session",
       agentRole: entry.agentRole || "standard",
@@ -63,6 +64,8 @@ export function projectSessionList(
       // Linked tracker item IDs
       linkedTrackerItemIds: (entry as any).linkedTrackerItemIds || undefined,
       contextUsage: entry.contextUsage,
+      ...(entry.dailyUsage && { dailyUsage: entry.dailyUsage }),
+      ...(entry.recap && { recap: entry.recap }),
       metadata: {},
     };
   });

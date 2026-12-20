@@ -80,6 +80,7 @@ function StepRow({
         <div className="run-sheet-step-meta">
           <span>Step {step.id} · {stage}</span>
           {step.owner ? <OwnerChip owner={step.owner} filePath={filePath} role="Owner" /> : null}
+          {step.collaborators?.map(id => <OwnerChip key={id} owner={id} filePath={filePath} role="Collaborator" />)}
           {step.evidence ? <span className="run-sheet-evidence select-text">{step.evidence}</span> : null}
           {step.files?.length ? <span className="run-sheet-files select-text">{step.files.join(', ')}</span> : null}
           {block.stages.length > 1 ? (

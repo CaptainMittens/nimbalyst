@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import {
   parseFindingsFence,
   parseRunSheet,
+  runSheetDependencies,
   parseShipFence,
   parseStepsFence,
   rollupRunSheet,
@@ -16,6 +17,8 @@ import {
   runSheetEditTargets,
   setFindingState,
   setStepChildDone,
+  moveRunSheetStep,
+  assignRunSheetStep,
 } from '../runSheet';
 import type { RunSheetDoc } from '../runSheetTypes';
 
@@ -38,6 +41,114 @@ items:
       - title: Block form child
         done: false
       - Bare child`;
+
+describe('moving a run sheet step', () => {
+  const sheet = (items: string[], stage = 'green') => [
+    '\uFEFF---', 'runSheet: {}', '---', '# Release', '```steps', 'stages: [built, reviewed, shipped]',
+    'acceptedAt: reviewed', 'items:', ...items, '```', '```ship', 'repos:',
+    '  - repo: api', '    gate: {step: api, result: ' + stage + '}', '```', '',
+  ].join('\r\n');
+
+  it('changes only the source field, keeps comments and CRLF, and unlocks only at acceptedAt', () => {
+    const before = sheet(['  - id: api', '    stage: built # preserve', '    custom: keep',
+      '  - {id: qa, dependsOn: api}']);
+    const changed = moveRunSheetStep(before, 'api', 'reviewed');
+    expect(changed).toBe(before.replace('stage: built', 'stage: reviewed'));
+    expect(runSheetDependencies(parseRunSheet(changed!))[1].waiting).toEqual([]);
+    const started = moveRunSheetStep(changed!, 'qa', 'built');
+    expect(started).toBe(changed!.replace('dependsOn: api}', 'dependsOn: api, stage: built}'));
+    expect(moveRunSheetStep(started!, 'qa', null)).toBe(changed);
+  });
+
+  it('shares one source step without copying progress or changing other fields', () => {
+    const before = sheet(['  - id: api', '    owner: this # contact', '    stage: built', '    custom: keep',
+      '  - {id: qa, dependsOn: api}']);
+    const shared = assignRunSheetStep(before, 'api', ['this', 'a', 'b'])!;
+    expect(shared).toBe(before.replace('custom: keep', 'custom: keep\r\n    collaborators: ["a","b"]'));
+    const moved = moveRunSheetStep(shared, 'api', 'reviewed')!;
+    const tasks = runSheetDependencies(parseRunSheet(moved));
+    expect(tasks.map(task => task.accepted)).toEqual([true, false]);
+    expect(tasks[0].step.collaborators).toEqual(['a','b']);
+    expect(tasks[1].waiting).toEqual([]);
+    const solo = assignRunSheetStep(moved, 'api', ['a'])!;
+    expect(parseRunSheet(solo).steps[0].items[0]).toEqual({id:'api',title:'',owner:'a',stage:'reviewed'});
+    expect(solo).toContain('# contact');
+  });
+
+  it('assigns a blocked task, rejects ambiguous edits and normalizes repeated collaborators', () => {
+    const before = sheet(['  - {id: api, stage: blocked}']);
+    const first = assignRunSheetStep(before, 'api', ['this','qa'])!;
+    expect(parseRunSheet(first).steps[0].items[0]).toMatchObject({owner:'this',collaborators:['qa'],stage:'blocked'});
+    expect(assignRunSheetStep(first,'api',['qa','qa'])).toBeNull();
+    expect(assignRunSheetStep(sheet(['  - {id: api}', '  - {id: api}']),'api',['this'])).toBeNull();
+    expect(parseStepsFence('stages: [done]\nitems: [{id: api, owner: this, collaborators: [this, a, a]}]')).toMatchObject({ok:true,value:{items:[{owner:'this',collaborators:['a']}]}});
+    expect(parseStepsFence('stages: [done]\nitems: [{id: api, collaborators: [{id: a}]}]')).toMatchObject({ok:false});
+  });
+
+  it('keeps sibling fields intact for a block list and refuses to erase assignment notes', () => {
+    const source = sheet(['  - id: api', '    owner: this', '    collaborators:', '      - ui', '      - qa', '    stage: built']);
+    const edited = assignRunSheetStep(source, 'api', ['this', 'ui'])!;
+    expect(parseRunSheet(edited).steps[0].items[0]).toMatchObject({stage:'built',collaborators:['ui']});
+    expect(assignRunSheetStep(source.replace('- ui','- ui # contact'), 'api', ['this'])).toBeNull();
+  });
+
+  it('inserts a missing block-style field and targets the correct steps fence', () => {
+    const input = sheet(['  - {id: ui}']) + '```steps\nstages: [started, done]\nitems:\n  - id: test\n    title: Test\n```';
+    expect(moveRunSheetStep(input, 'test', 'started')).toBe(input.replace('title: Test', 'title: Test\n    stage: started'));
+  });
+
+  it('keeps fully estimated checklists accepted and protects commented or ambiguous stages', () => {
+    const complete = sheet(['  - {id: api, progress: 100}'])
+      .replace('stages: [built, reviewed, shipped]', 'stages: [started, done]').replace('acceptedAt: reviewed', 'acceptedAt: done');
+    expect(runSheetDependencies(parseRunSheet(complete))[0]).toMatchObject({ accepted: true, stage: 'done' });
+    expect(moveRunSheetStep(complete, 'api', 'started')).toBeNull();
+    const comment = sheet(['  - id: api', '    stage: built # keep']);
+    expect(moveRunSheetStep(comment, 'api', null)).toBeNull();
+    expect(moveRunSheetStep(comment.replace('shipped', 'built'), 'api', 'reviewed')).toBeNull();
+  });
+
+  it('rejects ambiguous, failed, waiting and unsupported transitions', () => {
+    const input = sheet(['  - {id: api}', '  - {id: qa, dependsOn: api}']);
+    expect(moveRunSheetStep(input, 'api', 'done')).toBeNull();
+    expect(moveRunSheetStep(input, 'qa', 'reviewed')).toBeNull();
+    expect(moveRunSheetStep(sheet(['  - {id: api}'], 'red'), 'api', 'shipped')).toBeNull();
+    expect(moveRunSheetStep(sheet(['  - {id: api}', '  - {id: api}']), 'api', 'built')).toBeNull();
+  });
+});
+
+describe('run sheet prerequisites', () => {
+  function analyze(items: string[], gate = 'green') {
+    const doc = parseRunSheet(['---', 'runSheet: {}', '---', '```steps', 'stages: [built, reviewed, shipped]',
+      'acceptedAt: reviewed', 'items:', ...items.map(value => '  - ' + value), '```', '```ship', 'repos:',
+      '  - repo: api', '    gate: {step: api, result: ' + gate + ', summary: API tests}', '```'].join('\n'));
+    return runSheetDependencies(doc);
+  }
+
+  it('waits for all parallel inputs, respects acceptedAt and reopens on a failed gate', () => {
+    const items = ['{id: ui, stage: reviewed}', '{id: api, stage: built}', '{id: qa, dependsOn: [ui, api, ui]}'];
+    expect(analyze(items)[2].waiting).toEqual(['api']);
+    items[1] = '{id: api, stage: reviewed}';
+    expect(analyze(items)[2].waiting).toEqual([]);
+    expect(analyze(items, 'red')[2].waiting).toEqual(['api']);
+    expect(analyze(items, 'red')[1].issues).toContain('Failed check · api · API tests');
+  });
+
+  it('flags cycles, self-links and missing or ambiguous IDs without blocking independent work', () => {
+    const states = analyze(['{id: a, dependsOn: b}', '{id: b, dependsOn: a}', '{id: c, dependsOn: c}',
+      '{id: dup}', '{id: dup}', '{id: d, dependsOn: [absent, dup]}', '{id: e}']);
+    expect(states.slice(0, 3).every(s => s.issues.includes('Dependency cycle'))).toBe(true);
+    expect(states[5].issues.join(' ')).toMatch(/absent.*dup/);
+    expect(states[3].issues).toContain('Duplicate step ID · dup');
+    expect(states[6]).toMatchObject({ issues: [], waiting: [] });
+    expect(parseStepsFence('stages: [done]\nitems: [{id: x, dependsOn: [{id: y}]}]').ok).toBe(false);
+  });
+
+  it('keeps a dependent waiting when an accepted prerequisite has a broken reference', () => {
+    const states = analyze(['{id: api, stage: reviewed, dependsOn: unknown}', '{id: qa, dependsOn: api}']);
+    expect(states[0].accepted).toBe(false);
+    expect(states[1].waiting).toEqual(['api']);
+  });
+});
 
 const FIXTURE = `---
 runSheet:

@@ -16,7 +16,7 @@ import {
 } from '@nimbalyst/extension-sdk/harness';
 import { SDK_NATIVE_TOOLS } from '../providers/claudeCode/toolPolicy';
 import { MCP_EXTENSION_DEV } from '../services/mcpTopology';
-import { stackHash, type HarnessStack } from './harnessStack';
+import { selectedHarness, stackHash, type HarnessStack } from './harnessStack';
 import { normalizeToolCall, OPENCODE_TOOL_TABLE } from './normalizeToolCall';
 import { bashTouchesProtected, isRecord, isProtectedTarget, mcpTouchesProtected, writeTargets } from './protectedTargets';
 
@@ -249,8 +249,18 @@ export class HarnessGate {
     if (harnesses === null) return deny('harness:error', 'The harness stack of this session has an error.');
 
     let ask: HarnessDecision | null = null;
-    for (const harness of harnesses) {
-      const result = evaluateToolCall(harness, call, { workspaceRoot: call.cwd });
+    for (const [index, harness] of harnesses.entries()) {
+      const selection = stack.layers[index].selection;
+      const result = evaluateToolCall(harness, call, { workspaceRoot: call.cwd, role: selection?.role });
+      if (selection?.mode === 'monitor') {
+        if (result.ruleId)
+          await this.deps.writeRow(
+            sessionId,
+            'log',
+            `Harness monitor · ${result.ruleId} · ${result.decision} · ${call.tool}`,
+          );
+        continue;
+      }
       const ruleId = result.ruleId ?? 'unknown';
       const reason = result.reason ?? '';
       if (result.decision === 'deny') return deny(ruleId, reason);
@@ -285,7 +295,13 @@ export class HarnessGate {
         brokenReason = `Harness file ${layer.path} has an error: ${parsed.errors[0]?.message ?? 'it is empty'}`;
         break;
       }
-      harnesses.push(parsed.harness);
+      try {
+        harnesses.push(selectedHarness(layer, parsed.harness));
+      } catch (error) {
+        harnesses=null;
+        brokenReason = String(error);
+        break;
+      }
     }
     this.compiled.delete(sessionId);
     this.compiled.set(sessionId, { hash, harnesses });

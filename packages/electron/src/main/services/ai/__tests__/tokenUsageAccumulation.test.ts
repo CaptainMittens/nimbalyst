@@ -92,6 +92,32 @@ const codexTurn = (uncachedInput: number, cached: number, output: number): Provi
 const allTokens = (u: { inputTokens: number; outputTokens: number; cacheReadInputTokens?: number; cacheCreationInputTokens?: number }) =>
   u.inputTokens + u.outputTokens + (u.cacheReadInputTokens ?? 0) + (u.cacheCreationInputTokens ?? 0);
 
+describe('Command Center daily usage', () => {
+  it('preserves reported zero, tracks missing prices and counts cache exactly once across midnight', () => {
+    const turn = { ...claudeTurn(2, 3, 5, 7), sessionId: 'owner', now: new Date(2026, 11, 18, 23, 59).getTime() };
+    const first = accumulateClaudeCodeTurnUsage(undefined, { ...turn, modelUsage: { model: { costUSD: 0 } } });
+    const next = accumulateClaudeCodeTurnUsage(first, { ...turn, now: turn.now + 120000 });
+    const last = accumulateClaudeCodeTurnUsage(next, { ...turn, now: turn.now + 180000, modelUsage: {} });
+    expect(last.dailyUsage?.days).toMatchObject([
+      { tokens: 17, costUSD: 0, unpriced: false },
+      { tokens: 34, costUSD: 0.25, unpriced: true },
+    ]);
+    const branch = accumulateClaudeCodeTurnUsage(last, { ...turn, sessionId: 'branch', now: turn.now + 200000 });
+    expect(branch.dailyUsage?.days).toMatchObject([{ tokens: 17, costUSD: 0.25 }]);
+    const weekLater = accumulateClaudeCodeTurnUsage(last, { ...turn, now: new Date(2026, 11, 26).getTime() });
+    expect(weekLater.dailyUsage?.days).toMatchObject([{ tokens: 17 }]);
+  });
+
+  it('uses the existing Codex delta and never prices cumulative thread history', () => {
+    const sessionId = 'fork';
+    const first = accumulateProviderTurnUsage(undefined, { ...codexTurn(100, 30, 50), sessionId, isResumedThread: true });
+    const next = accumulateProviderTurnUsage(first, { ...codexTurn(110, 50, 60), sessionId });
+    const replay = accumulateProviderTurnUsage(next, { ...codexTurn(110, 50, 60), sessionId });
+    expect(replay.dailyUsage?.days).toMatchObject([{ tokens: 40, unpriced: true }]);
+    expect(replay.dailyUsage?.days[0].costUSD).toBeUndefined();
+  });
+});
+
 describe('accumulateProviderTurnUsage (openai-codex, thread-cumulative)', () => {
   it('diffs cumulative snapshots without double counting cached input', () => {
     // Turn 1: 19146 input of which 9984 cached, 5 output.

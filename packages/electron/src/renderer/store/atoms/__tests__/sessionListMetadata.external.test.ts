@@ -23,6 +23,28 @@ import { vi } from 'vitest';
 import { store } from '../../index';
 import { sessionRegistryAtom } from '../sessions';
 import { initSessionListListeners } from '../../listeners/sessionListListeners';
+import { sessionListChangeAtom } from '../sessionListChange';
+
+it('signals metadata changes for inactive projects without replacing the current registry', () => {
+  const handlers = new Map<string, (...args: any[]) => void>();
+  vi.stubGlobal('window', { electronAPI: { on: (channel: string, handler: any) => {
+    handlers.set(channel, handler);
+    return () => handlers.delete(channel);
+  } } });
+  const registry = store.get(sessionRegistryAtom);
+  const dispose = initSessionListListeners();
+  try {
+    handlers.get('sessions:refresh-list')!({ workspacePath: '/elsewhere' });
+    expect(store.get(sessionListChangeAtom)?.workspacePath).toBe('/elsewhere');
+    handlers.get('sessions:session-updated')!('other', { phase: 'complete' });
+    expect(store.get(sessionListChangeAtom)?.sessionId).toBe('other');
+    handlers.get('sessions:child-added')!({ workspacePath: '/other', parentSessionId: 'other', childSessionId: 'new' });
+    expect(store.get(sessionListChangeAtom)?.workspacePath).toBe('/other');
+    handlers.get('sessions:session-created')!({ workspacePath: '/branch', id: 'forked' });
+    expect(store.get(sessionListChangeAtom)).toEqual({ workspacePath: '/branch', sessionId: 'forked' });
+    expect(store.get(sessionRegistryAtom)).toBe(registry);
+  } finally { dispose(); vi.unstubAllGlobals(); }
+});
 it('routes targeted external metadata updates into the registry without changing sibling entries', () => {
   const handlers = new Map<string, (...args: any[]) => void>();
   vi.stubGlobal('window', { electronAPI: { on: (channel: string, handler: any) => { handlers.set(channel, handler); return () => {}; } } });

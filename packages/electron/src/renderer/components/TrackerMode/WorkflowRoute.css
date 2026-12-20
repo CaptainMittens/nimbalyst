@@ -1,0 +1,281 @@
+.session-command-center {
+  & .wf-editor {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+  }
+  & .wf-editor header {
+    margin-block: 10px 16px;
+  }
+  & .cc-workflow h2 {
+    margin: 0;
+  }
+  & .wf-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(306px, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+  & .wf-grid > * {
+    min-width: 0;
+  }
+  & .wf-inspector,
+  & .wf-map {
+    --path: color-mix(in srgb, var(--nim-primary) 75%, var(--nim-text));
+    --side: color-mix(in srgb, #a278fa 75%, var(--nim-text));
+    background: var(--nim-bg-secondary);
+    border: 1px solid var(--nim-border);
+    border-radius: 13px;
+  }
+  & .wf-inspector {
+    display: grid;
+    gap: 10px;
+    padding: 16px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  & .wf-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px;
+    border-bottom: 1px solid var(--nim-border);
+    padding: 14px;
+  }
+  & .wf-inspector .wf-title {
+    padding: 0 0 10px;
+  }
+  & .cc-workflow label {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+  & .cc-workflow select,
+  & .cc-workflow textarea,
+  & .cc-workflow pre {
+    min-width: 0;
+    width: 100%;
+    box-sizing: border-box;
+    color: var(--nim-text);
+    background: var(--nim-bg);
+    font: inherit;
+    font-size: 12px;
+    border: 1px solid var(--nim-border);
+    border-radius: 6px;
+    padding: 8px;
+    white-space: pre-wrap;
+    resize: vertical;
+  }
+  & .cc-workflow summary,
+  & .cc-live-route summary {
+    font-size: 12px;
+  }
+  & .cc-live-route {
+    margin-top: 6px;
+  }
+  & .cc-live-route .wf-map {
+    margin: 10px auto;
+    max-width: 850px;
+  }
+  & .wf-inspector hr {
+    width: 100%;
+    border: 0;
+    border-top: 1px solid var(--nim-border);
+  }
+  & .wf-key {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    padding: 10px 14px;
+    color: var(--nim-text-muted);
+    font-size: 11px;
+    border-bottom: 1px solid var(--nim-border);
+  }
+  & .wf-key span::before {
+    content: '';
+    display: inline-block;
+    margin-right: 7px;
+    width: 20px;
+    vertical-align: middle;
+    border-top: 2px solid var(--path);
+  }
+  & .wf-key span:last-child::before {
+    border-top: 2px dashed var(--side);
+  }
+  & .wf-scroll {
+    overflow: auto;
+    padding: 18px 10px;
+    background: radial-gradient(circle, var(--nim-border) 1px, transparent 1px) 0 0/16px 16px var(--nim-bg);
+    border-radius: 0 0 13px 13px;
+  }
+  & .wf-stage {
+    display: grid;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+  }
+  & .wf-lane {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 0;
+    padding: 0 5px;
+    --line: var(--path);
+  }
+  & .wf-lane[data-side='true'] {
+    --line: var(--side);
+  }
+  & .wf-kind,
+  & .wf-end {
+    font-size: 10px;
+    color: var(--line);
+    font-weight: 600;
+    margin: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  & .wf-end {
+    text-transform: none;
+  }
+  & .wf-card {
+    width: 100%;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    text-align: left;
+    gap: 12px;
+    align-items: center;
+    padding: 14px;
+    border-radius: 11px;
+  }
+  & .wf-card[draggable='true'] {
+    cursor: grab;
+  }
+  & .wf-card[aria-current='step'] {
+    border-color: var(--line);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--line) 19%, transparent);
+  }
+  & .wf-card strong,
+  & .wf-card small {
+    display: block;
+  }
+  & .wf-card strong {
+    font-size: 13px;
+  }
+  & .wf-card b,
+  & .wf-card em {
+    font-variant-numeric: tabular-nums;
+    color: var(--line);
+    background: color-mix(in srgb, currentColor 11%, transparent);
+    padding: 5px 8px;
+    border-radius: 7px;
+    font-style: normal;
+    font-weight: 600;
+  }
+  & .wf-card em {
+    font-size: 11px;
+  }
+  & .wf-card[data-state='Accepted'] {
+    --line: var(--nim-success);
+  }
+  & .wf-card:is([data-state='Needs approval'], [data-state='Ask first']) em {
+    color: var(--nim-warning);
+  }
+  & .wf-lane[data-side='true'] .wf-card {
+    border-style: dashed;
+    border-color: var(--side);
+  }
+  & .wf-lane:not(:only-child) .wf-card {
+    grid-template-columns: auto 1fr;
+    padding: 10px;
+    gap: 6px;
+  }
+  & .wf-lane:not(:only-child) .wf-card span {
+    grid-column: 1/-1;
+    grid-row: 2;
+  }
+  & .wf-lane:not(:only-child) .wf-card em {
+    justify-self: end;
+  }
+  & .wf-junction {
+    display: block;
+    width: 100%;
+    height: 32px;
+  }
+  & .wf-tail {
+    flex: 1;
+    border-left: 2px solid var(--path);
+  }
+  & .wf-link {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--line, var(--path));
+  }
+  & .wf-link::before,
+  & .wf-link::after {
+    content: '';
+    height: 14px;
+    border-left: 2px solid currentColor;
+  }
+  & .wf-link::after {
+    height: 17px;
+    width: 10px;
+    border: none;
+    background: currentColor;
+    clip-path: polygon(40% 0, 60% 0, 60% 60%, 100% 60%, 50% 100%, 0 60%, 40% 60%);
+  }
+  & .wf-link[data-gate='true'] {
+    color: var(--nim-warning);
+  }
+  & .wf-kind::before {
+    content: '▼';
+    display: block;
+    text-align: center;
+    margin-top: -7px;
+  }
+  @container command-center (max-width:790px) {
+    & .wf-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    & .wf-scroll {
+      max-height: 48vh;
+      --lane-width: 108px;
+    }
+  }
+  @container command-center (max-width:460px) {
+    & .wf-card {
+      grid-template-columns: auto 1fr;
+      gap: 5px;
+      padding: 9px;
+    }
+    & .wf-card em {
+      grid-column: 2;
+      justify-self: start;
+    }
+    & .wf-scroll {
+      padding-inline: 4px;
+      --lane-width: 96px;
+    }
+    & .wf-lane:not(:only-child) {
+      padding-inline: 3px;
+    }
+    & .wf-lane:not(:only-child) .wf-card {
+      grid-template-columns: minmax(0, 1fr);
+      padding: 6px;
+      gap: 5px;
+    }
+    & .wf-lane:not(:only-child) .wf-card em {
+      grid-column: 1;
+      justify-self: start;
+    }
+    & .wf-lane:not(:only-child) .wf-card b {
+      justify-self: start;
+    }
+    & .wf-lane:not(:only-child) .wf-card strong {
+      font-size: 12px;
+    }
+  }
+}

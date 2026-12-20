@@ -6,6 +6,7 @@
  * from enabled extensions.
  */
 
+import { sessionHarness } from '../services/sessionHarnessBridge';
 import type { JSX } from 'react';
 import { useState, useEffect } from 'react';
 import { getExtensionLoader } from '@nimbalyst/runtime';
@@ -43,7 +44,10 @@ export function ExtensionHostComponents(): JSX.Element {
   return (
     <>
       {hostComponents.map((info) => {
-        const Component = info.component;
+        const Component: ComponentType<{ sessionHarness?: typeof sessionHarness }> = info.component;
+        if (info.extensionId === 'com.nimbalyst.agent-harness' && info.componentName === 'SessionHarnessControl') {
+          return <Component key={info.extensionId} sessionHarness={sessionHarness} />;
+        }
         return (
           <Component key={`${info.extensionId}-${info.componentName}`} />
         );

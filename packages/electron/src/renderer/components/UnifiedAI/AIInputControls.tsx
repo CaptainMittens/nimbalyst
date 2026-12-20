@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import { registerHarnessSlot } from '../../services/sessionHarnessBridge';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import type { AIInputProps } from './AIInput';
 import { ModeTag } from './ModeTag';
 import { ModelSelector } from './ModelSelector';
@@ -44,6 +45,17 @@ interface AIInputControlsProps
   modelPickerOpenRequest: number;
   focusInput: () => void;
   onActionInsert: (body: string, picker?: ActionPickerSettings) => void;
+}
+
+function SessionHarnessSlot({ id, workspacePath }: { id: string; workspacePath: string }) {
+  const anchor = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (anchor.current) return registerHarnessSlot(anchor.current, id, workspacePath);
+    return undefined;
+  }, [id, workspacePath]);
+  return (
+    <span ref={anchor} className="session-harness-slot empty:hidden inline-flex" data-testid="session-harness-slot" />
+  );
 }
 
 export function AIInputControls({
@@ -156,9 +168,6 @@ export function AIInputControls({
           />
         </span>
       )}
-      {workspacePath && !sessionHasMessages && (
-        <HarnessLayerPicker workspacePath={workspacePath} />
-      )}
       {onOpenCodeRoleChange && workspacePath && (
         <OpenCodeRoleSelector
           workspacePath={workspacePath}
@@ -181,6 +190,10 @@ export function AIInputControls({
           disabledTitle={reasoningControlsDisabledTitle}
           modelId={currentModel}
         />
+      )}
+      {workspacePath && (sessionId ?
+        <SessionHarnessSlot id={sessionId} workspacePath={workspacePath} /> :
+        !sessionHasMessages && <HarnessLayerPicker workspacePath={workspacePath} />
       )}
       {showThinkingToggle && onThinkingModeChange && thinkingMode && (
         <ThinkingModeSelector

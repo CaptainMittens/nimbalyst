@@ -8,6 +8,7 @@ import { findUnreadableShell, parseHarness } from '@nimbalyst/extension-sdk/harn
 import { initShellParserFromPackages } from '@nimbalyst/extension-sdk/harness/node';
 import { GATE_BUDGET_MS, HarnessGate, decideWithGate, getHarnessGate, setHarnessGate } from '../HarnessGate';
 import type { HarnessInput } from '../HarnessGate';
+import { childStack } from '../harnessStack';
 import type { HarnessStack } from '../harnessStack';
 
 // Keep the real parser and shell reader, but wrap them so a test can count calls and make one fail.
@@ -307,5 +308,42 @@ describe('HarnessGate for a session with no harness', () => {
   it('39 decideWithGate with no gate set and an unreadable stack gives no-decision when not harnessed', async () => {
     setHarnessGate(null);
     expect(await decideWithGate(rm, async () => { throw new Error('x'); })).toEqual({ kind: 'no-decision' });
+  });
+});
+describe('session toolbar selection', () => {
+  it('recompiles a subset of the same snapshot and never weakens a base layer', async () => {
+    const current = layer({ rules: [rmRule('block', 'deny'), rmRule('confirm', 'ask')] });
+    const stack = { layers: [current] };
+    const gate = makeGate({ stack });
+    const selection = { mode: 'enforce' as const, ruleIds: ['confirm'], revision: 'a' };
+    current.selection = selection;
+    expect((await gate.decide(rm)).kind).toBe('ask');
+    current.selection = { ...selection, ruleIds: ['block'] };
+    expect((await gate.decide(rm)).kind).toBe('deny');
+    current.selection = { ...selection, mode: 'monitor' };
+    expect((await gate.decide(rm)).kind).toBe('no-decision');
+    expect(deps.writeRow).toHaveBeenCalledWith('s1', 'log', expect.stringContaining('confirm'));
+    stack.layers.push(NO_RM.layers[0]);
+    expect((await gate.decide(rm)).kind).toBe('deny');
+  });
+  it('uses the selected role without weakening a full workspace default in child sessions', async () => {
+    const rule = { ...rmRule('check-role', 'deny'), if: { tool: 'Bash', role: ['writer'] } };
+    const base = layer({ roles: { writer: {}, reader: {} }, rules: [rule] });
+    const subset = {
+      ...base,
+      selection: { role: 'reader', mode: 'enforce' as const, revision: 'a', ruleIds: ['check-role'] },
+    };
+    const gate = makeGate({ stack: { layers: [subset] } });
+    expect((await gate.decide(rm)).kind).toBe('no-decision');
+    subset.selection.role = 'writer';
+    expect((await gate.decide(rm)).kind).toBe('deny');
+    expect(childStack({ layers: [subset] }, base, null).layers).toHaveLength(2);
+  });
+  it('rejects missing rule ids instead of silently allowing the call', async () => {
+    const current = { ...NO_RM.layers[0], selection: { mode: 'enforce' as const, ruleIds: ['gone'], revision: 'a' } };
+    expect(await makeGate({ stack: { layers: [current] } }).decide(BASH)).toMatchObject({
+      kind: 'deny',
+      ruleId: 'harness:error',
+    });
   });
 });

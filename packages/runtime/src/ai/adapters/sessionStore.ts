@@ -59,6 +59,9 @@ export interface SessionMeta {
   linkedTrackerItemIds?: string[];
   /** Last persisted context-window fill (metadata.tokenUsage.currentContext). */
   contextUsage?: SessionContextUsage;
+  dailyUsage?: NonNullable<SessionData['tokenUsage']>['dailyUsage'];
+  /** This session's own timestamp, excluding activity inherited from descendants. */
+  recap?: { updatedAt: number; error: boolean };
   // Branch tracking - SEPARATE from hierarchical parentSessionId
   branchedFromSessionId?: string;
   branchPointMessageId?: number;
@@ -141,6 +144,8 @@ export interface UpdateSessionMetadataPayload
 
 export interface SessionListOptions {
   includeArchived?: boolean;
+  includeDailyUsage?: boolean;
+  includeRecap?: boolean;
 }
 
 export interface SessionSearchOptions extends SessionListOptions {

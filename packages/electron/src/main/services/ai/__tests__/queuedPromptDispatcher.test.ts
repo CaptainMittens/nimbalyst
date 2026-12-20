@@ -10,9 +10,28 @@ import {
 import { MAX_COALESCED_PROMPTS, mergeClaimedRun, selectCoalescibleRun } from '../coalesceQueuedPrompts';
 import { attributeQueuedPrompt } from '@nimbalyst/runtime/ai/server/promptAttribution';
 import { beginSessionStop } from '../sessionStopGeneration';
+import { setQueuePaused } from '../queuePause';
 import { QUEUED_PROMPT_STOPPED_MESSAGE } from '../../PGLiteQueuedPromptsStore';
 
 describe('queuedPromptDispatcher', () => {
+  it('leaves pending prompts unclaimed during a queue pause and permits a later drive', async () => {
+    const claim = vi.fn(async () => null);
+    const options = {
+      sessionId: 'paused', workspacePath: '/w', source: 'renderer-trigger',
+      targetWindow: { isDestroyed: () => false } as Electron.BrowserWindow,
+      processingSet: new SessionProcessingGuard(),
+      queueStore: { listPending: async () => [{ id: 'q1', prompt: 'hello' }], claim, complete: vi.fn(), fail: vi.fn() },
+      sendMessageHandler: vi.fn(), continueQueuedPromptChain: vi.fn(), startSession: vi.fn(),
+      logInfo: vi.fn(), logError: vi.fn(), onPromptClaimed: vi.fn(),
+    };
+    setQueuePaused('paused', true);
+    try {
+      expect(await tryClaimAndDispatchNextQueuedPrompt(options)).toBe(false);
+      expect(claim).not.toHaveBeenCalled();
+    } finally { setQueuePaused('paused', false); }
+    await tryClaimAndDispatchNextQueuedPrompt(options);
+    expect(claim).toHaveBeenCalledWith('q1');
+  });
   it('preserves the MCP App sender and keeps its text separate from the composer', () => {
     const provenance = { actor: 'mcp-app', origin: 'mcp-app', serverName: 'fixture.app', toolCallId: 'tool-1' };
     const app = { id: 'app', prompt: 'Selected blue', documentContext: { promptProvenance: provenance } };

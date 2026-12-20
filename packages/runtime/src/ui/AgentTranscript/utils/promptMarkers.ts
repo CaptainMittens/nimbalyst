@@ -79,7 +79,7 @@ function summarizeAnsweredQuestion(message: TranscriptViewMessage): AnsweredQues
 }
 
 /** The transcript row that renders a tool call: the assistant row after its tool group. */
-function enclosingRowIndex(messages: TranscriptViewMessage[], index: number): number {
+export function enclosingRowIndex(messages: TranscriptViewMessage[], index: number): number {
   let rowIndex = index;
   while (rowIndex < messages.length && isToolLikeMessage(messages[rowIndex])) rowIndex++;
   return messages[rowIndex]?.type === 'assistant_message' ? rowIndex : index;

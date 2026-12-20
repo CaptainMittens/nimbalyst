@@ -289,7 +289,7 @@ export class ProjectFileService {
   }
 }
 
-function sha256(content: string): string {
+export function sha256(content: string): string {
   return createHash('sha256').update(content).digest('hex');
 }
 

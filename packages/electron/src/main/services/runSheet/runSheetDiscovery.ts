@@ -16,9 +16,101 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { hasRunSheetFrontmatter, RUN_SHEET_DIR, type RunSheetResolution } from '../../../shared/runSheet';
+import { isCheckLogPath, type CheckLog, type ProjectRunSheets } from '../../../shared/runSheet';
+import { constants } from 'node:fs';
+import { isPathInWorkspace } from '../../../shared/pathUtils';
+
+// Resolve relative paths against the checkout that owns the sheet. A log is
+// untrusted text, never a command, a URL to fetch or a path to open externally.
+export async function readCheckLog(sheet: string, log: string): Promise<CheckLog | null> {
+  if (!isCheckLogPath(log)) return null;
+  try {
+    const root = path.resolve(path.dirname(sheet), '../..');
+    const file = path.resolve(root, log);
+    if (!isPathInWorkspace(file, root)) return null;
+    const actualRoot = await fs.realpath(root);
+    const actual = await fs.realpath(file);
+    if (actual !== path.resolve(actualRoot, path.relative(root, file))) return null;
+    if (!(await fs.stat(actual)).isFile()) return null;
+    const handle = await fs.open(actual, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      if (!(await handle.stat()).isFile()) return null;
+      const limit = 256 * 1024;
+      const { buffer, bytesRead } = await handle.read(Buffer.alloc(limit + 1), 0, limit + 1, 0);
+      const data = buffer.subarray(0, Math.min(bytesRead, limit));
+      if (data.includes(0)) return null;
+      return { text: data.toString('utf8'), truncated: bytesRead > limit };
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+export interface BoardSheetSession {
+  id: string;
+  isArchived?: boolean;
+  remoteHostDeviceId?: string;
+  worktreeId?: string | null;
+}
+
+/** Look in each orchestration directory once, even with thousands of sessions.
+ * Only exact filenames for the workspace's visible local sessions are eligible. */
+export async function readProjectRunSheets(
+  workspacePath: string, sessions: BoardSheetSession[], worktrees: Map<string, string>,
+): Promise<ProjectRunSheets> {
+  const result: ProjectRunSheets = { sheets: [], incomplete: false };
+  const roots = new Map<string, Map<string, string>>();
+  for (const session of sessions) {
+    if (session.isArchived || session.remoteHostDeviceId) continue;
+    const root = session.worktreeId ? worktrees.get(session.worktreeId) : workspacePath;
+    if (!root) continue;
+    const files = roots.get(root) ?? new Map<string, string>();
+    files.set(session.id + '.md', session.id);
+    roots.set(root, files);
+  }
+  // Bound background reads. Oversize sheets can still be opened individually.
+  let remaining = 8 * 1024 * 1024;
+  for (const [root, files] of roots) {
+    const directory = path.join(root, RUN_SHEET_DIR);
+    try {
+      const actual = await fs.realpath(directory);
+      if (actual !== path.join(await fs.realpath(root), RUN_SHEET_DIR)) {
+        result.incomplete = true;
+        continue;
+      }
+      for (const entry of await fs.readdir(actual, { withFileTypes: true })) {
+        const coordinatorSessionId = files.get(entry.name);
+        if (!entry.isFile() || !coordinatorSessionId) continue;
+        try {
+          const file = path.join(actual, entry.name);
+          const { size } = await fs.stat(file);
+          if (size > Math.min(remaining, 1024 * 1024)) {
+            result.incomplete = true;
+            continue;
+          }
+          remaining -= size;
+          const markdown = await fs.readFile(file, 'utf8');
+          if (hasRunSheetFrontmatter(markdown)) result.sheets.push({ coordinatorSessionId, markdown });
+        } catch {
+          result.incomplete = true;
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') result.incomplete = true;
+    }
+  }
+  return result;
+}
 
 /** The `ai_sessions` facts the run sheet services read. */
 export interface RunSheetSessionRow {
+  title?: string;
+  provider?: string;
+  worktreeId?: string | null;
+  sessionType?: string;
+  isArchived?: boolean;
   id: string;
   /** The workspace the session is stored under. */
   workspacePath: string;

@@ -2,6 +2,13 @@ import { registerSessionPromptResponseHandler } from './sessionPromptResponseHan
 import { remoteSessions } from '../services/ai/remoteSessions';
 import { database } from '../database/PGLiteDatabaseWorker';
 import { projectSessionList, readSessionLaunchCounts } from './sessionListProjection';
+import { resolveSenderRequestedWorkspace } from '../window/windowState';
+import { RECAP_CHANNEL } from '../../shared/commandCenterRecap';
+import { commandCenterRecap } from './commandCenterRecap';
+import { withInboxRequests } from '../services/commandCenterRequests';
+import { listProjectRunSheets } from '../services/runSheet/runSheetService';
+import { sessionControls } from '../services/ai/commandCenterControls';
+import type { BoardSheetSession } from '../services/runSheet/runSheetDiscovery';
 import { SessionManager, ProviderFactory } from '@nimbalyst/runtime/ai/server';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
@@ -44,7 +51,7 @@ import { forkClaudeProviderSession, forkSessionFromMessage } from '../services/a
 
 // Several listeners refresh the list on one event; eight identical calls in the
 // same millisecond each materialized every session row before the OOM abort.
-const sessionListFlight = createTrailingSingleFlight<string, unknown>();
+const sessionListFlight = createTrailingSingleFlight<string, { success: boolean; sessions: BoardSheetSession[] }>();
 
 // Initialize session manager
 const sessionManager = new SessionManager();
@@ -444,10 +451,38 @@ export async function registerSessionHandlers() {
         }
     });
 
+    safeHandle(RECAP_CHANNEL, commandCenterRecap);
     // List sessions for workspace
-    type ListOptions = { includeArchived?: boolean; includeUncommittedCounts?: boolean };
-    safeHandle('sessions:list', (event, workspacePath: string, options?: ListOptions) =>
-        sessionListFlight(`${workspacePath}\u0000${options?.includeArchived ? 1 : 0}\u0000${options?.includeUncommittedCounts !== false}`, () => listSessions(workspacePath, options)));
+    type ListOptions = { includeArchived?: boolean; includeUncommittedCounts?: boolean; includeRunSheets?: boolean; includeDailyUsage?: boolean; includeControls?: boolean; includeRecap?: boolean; includeRequests?: boolean };
+    safeHandle('sessions:list', async (event, workspacePath: string, options?: ListOptions) => {
+        const allowed = () => !!workspacePath && resolveSenderRequestedWorkspace(event, workspacePath) === workspacePath;
+        const unavailable = { success: false, sessions: [], error: 'Project is not open in this window' };
+        const scoped = options?.includeRunSheets || options?.includeDailyUsage || options?.includeControls || options?.includeRecap || options?.includeRequests;
+        if (scoped && !allowed()) return unavailable;
+        const key = [workspacePath, !!options?.includeArchived, options?.includeUncommittedCounts !== false, !!options?.includeDailyUsage, !!options?.includeRecap].join('\u0000');
+        const base = await sessionListFlight(key, () => listSessions(workspacePath, options));
+        if (scoped && !allowed()) return unavailable;
+        const controlled = !options?.includeControls ? base : {
+            ...base,
+            sessions: base.sessions.map(session => {
+                const meta = session as typeof session & { provider?: string; sessionType?: string };
+                if (!meta.provider || meta.remoteHostDeviceId || meta.isArchived || meta.sessionType === 'workstream') return session;
+                return { ...session, controls: sessionControls(meta.id, meta.provider) };
+            }),
+        };
+        // Keep prompt summaries out of the shared list and ordinary navigation calls.
+        const list = options?.includeRequests && controlled.success
+            ? { ...controlled, sessions: await Promise.all(controlled.sessions.map(withInboxRequests)) }
+            : controlled;
+        if (options?.includeRequests && !allowed()) return unavailable;
+        // Only share the base session list across windows. Planning data belongs to this request.
+        if (!options?.includeRunSheets || !list.success) return list;
+        const runSheets = await listProjectRunSheets(workspacePath, list.sessions).catch(error => {
+            console.error('[SessionHandlers] Could not read project run sheets', error);
+            return { sheets: [], incomplete: true };
+        });
+        return allowed() ? { ...list, runSheets } : unavailable;
+    });
 
     async function listSessions(workspacePath: string, options?: ListOptions) {
         try {

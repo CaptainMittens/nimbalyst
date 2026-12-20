@@ -446,6 +446,10 @@ describe("MessageStreamingHandler OpenCode context usage", () => {
       inputTokens: 1_000,
       outputTokens: 200,
       totalTokens: 1_200,
+      dailyUsage: {
+        sessionId: "opencode-usage-session",
+        days: [{ day: expect.any(Number), tokens: 1_200, unpriced: true, costUSD: undefined }],
+      },
       cacheReadInputTokens: 0,
       cacheCreationInputTokens: 0,
       contextWindow: 200_000,

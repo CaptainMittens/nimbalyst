@@ -122,6 +122,9 @@ describe('logClaudeCliContextUsage', () => {
     expect(tokenUsage.currentContext).toEqual({ tokens: 3 + 83066 + 239, contextWindow: 1_000_000 });
     expect(tokenUsage.inputTokens).toBe(13); // cumulative 10 + 3 new input
     expect(tokenUsage.outputTokens).toBe(47); // cumulative 5 + 42 output
+    expect(tokenUsage.dailyUsage).toMatchObject({
+      sessionId: 's1', days: [{ tokens: 3 + 83066 + 239 + 42, unpriced: true }],
+    });
     expect(h.notifyTokenUsage).toHaveBeenCalledWith('s1', tokenUsage);
   });
 

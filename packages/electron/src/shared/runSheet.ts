@@ -9,6 +9,12 @@ export interface RunSheetResolution {
   filePath: string;
 }
 
+/** Included only when the Command Center requests planning data. */
+export interface ProjectRunSheets {
+  sheets: Array<{ coordinatorSessionId: string; markdown: string }>;
+  incomplete: boolean;
+}
+
 /** Files examined in order, including missing sheets that would take precedence. */
 export type RunSheetResolveResult = { candidatePaths: string[] } & (RunSheetResolution | { filePath: null });
 
@@ -18,9 +24,36 @@ export interface RunSheetResolveRequest {
 }
 
 export const RUN_SHEET_CHANNELS = {
+  assignStep: 'run-sheet:assign-step',
+  moveStep: 'run-sheet:move-step',
+  checkLog: 'run-sheet:check-log',
   /** invoke: (RunSheetResolveRequest) => RunSheetResolveResult */
   resolve: 'run-sheet:resolve',
 } as const;
+
+export interface CheckLog {
+  text: string;
+  truncated: boolean;
+}
+
+export interface MoveStepRequest {
+  workspacePath: string;
+  coordinatorSessionId: string;
+  stepId: string;
+  stage: string | null;
+  expected: string;
+}
+
+export interface AssignStepRequest extends Omit<MoveStepRequest, 'stage'> {
+  /** Primary session first, then the other local sessions sharing the same task. */
+  sessionIds: string[];
+}
+
+export type MoveStepResult = { success: true } | { success: false; message: string };
+
+export function isCheckLogPath(value: string): boolean {
+  return !/[\r\n\0]/.test(value) && !value.includes('://') && /\.(log|txt|out)$/i.test(value);
+}
 
 /**
  * The coordinator session id a sheet path names, or null when the path is not

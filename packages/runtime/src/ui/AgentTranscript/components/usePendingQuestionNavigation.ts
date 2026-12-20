@@ -61,12 +61,13 @@ export function revealedQuestionsFor(sessionId: string): Set<string> {
   return revealed;
 }
 
-export function usePendingQuestionNavigation({ messages, sessionId, ready, vlistRef, scrollContainerRef }: {
+export function usePendingQuestionNavigation({ messages, sessionId, ready, vlistRef, scrollContainerRef, jumpToRow }: {
   messages: TranscriptViewMessage[];
   sessionId: string;
   ready: boolean;
   vlistRef: RefObject<VListHandle | null>;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
+  jumpToRow: (index: number, align: 'start', onInterrupt: () => void) => () => boolean;
 }) {
   const pendingQuestions = useMemo(() => findPendingQuestions(messages), [messages]);
   const frameRef = useRef<number | null>(null);
@@ -81,7 +82,11 @@ export function usePendingQuestionNavigation({ messages, sessionId, ready, vlist
   const jumpToQuestion = useCallback((question: PendingQuestion) => {
     cancelJump();
     if (!vlistRef.current) return;
-    vlistRef.current.scrollToIndex(question.rowIndex, { align: 'start' });
+    const isCurrent = jumpToRow(question.rowIndex, 'start', () => {
+      // Record the interruption before a new chunk can restart the jump.
+      revealedQuestionsFor(sessionId).add(question.id);
+      cancelJump();
+    });
     // VList must mount the row first. A row can contain many tools, so its top
     // alone is not enough: align the actual card within this scroll container.
     let attempts = 0;
@@ -90,6 +95,7 @@ export function usePendingQuestionNavigation({ messages, sessionId, ready, vlist
       const latest = latestRef.current;
       const target = latest.pendingQuestions.find(candidate => candidate.id === question.id);
       if (latest.sessionId !== sessionId || !target || !vlistRef.current) return;
+      if (!isCurrent()) return;
       const container = scrollContainerRef.current;
       const card = Array.from(container?.querySelectorAll<HTMLElement>('[data-transcript-tool-id]') ?? [])
         .find(element => element.dataset.transcriptToolId === target.id);
@@ -107,7 +113,7 @@ export function usePendingQuestionNavigation({ messages, sessionId, ready, vlist
       }
     };
     frameRef.current = requestAnimationFrame(revealCard);
-  }, [cancelJump, scrollContainerRef, sessionId, vlistRef]);
+  }, [cancelJump, jumpToRow, scrollContainerRef, sessionId, vlistRef]);
 
   useEffect(() => {
     if (!ready) {

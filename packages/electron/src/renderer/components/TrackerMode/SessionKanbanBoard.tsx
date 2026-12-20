@@ -58,6 +58,7 @@ import { SessionContextMenu } from '../AgenticCoding/SessionContextMenu';
 import { sessionArchiveSubtreeIds } from '../AgenticCoding/sessionArchiveSelection';
 import { WorktreeIcon } from '../common/WorktreeIcon';
 import { SessionTranscriptPeek } from '../AgenticCoding/SessionTranscriptPeek';
+import { SessionCommandCenter } from './SessionCommandCenter';
 import { ArchiveWorktreeDialog } from '../AgentMode/ArchiveWorktreeDialog';
 import { useArchiveWorktreeDialog } from '../../hooks/useArchiveWorktreeDialog';
 import { saveSessionArchived } from '../../utils/saveSessionArchived';
@@ -853,7 +854,7 @@ function UnphasedColumn({ sessions, onSelect, onArchive, onRename, onDropToPhase
 // SessionKanbanToolbar
 // ============================================================
 
-function SessionKanbanToolbar({ selectedCount, onClearSelection }: { selectedCount: number; onClearSelection: () => void }) {
+function SessionKanbanToolbar({ selectedCount, onClearSelection, onCommandCenter }: { selectedCount: number; onClearSelection: () => void; onCommandCenter: () => void }) {
   const filter = useAtomValue(sessionKanbanFilterAtom);
   const setFilter = useSetAtom(sessionKanbanFilterAtom);
   const totalCount = useAtomValue(sessionKanbanTotalCountAtom);
@@ -963,7 +964,11 @@ function SessionKanbanToolbar({ selectedCount, onClearSelection }: { selectedCou
     : filter.search;
 
   return (
-    <div className="flex items-center gap-2 px-3 py-1.5 border-b border-nim bg-nim shrink-0" data-testid="kanban-toolbar">
+    <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 border-b border-nim bg-nim shrink-0" data-testid="kanban-toolbar">
+      <button type="button" onClick={onCommandCenter}
+        className="flex items-center gap-1 px-2 py-1 text-xs rounded border border-nim text-nim hover:bg-nim-hover">
+        <MaterialSymbol icon="dashboard" size={14} /> AI Command Center
+      </button>
       {/* Search with tag typeahead */}
       <div className="relative flex-1 max-w-[280px]">
         <MaterialSymbol
@@ -1272,7 +1277,14 @@ interface SessionKanbanBoardProps {
   onSessionOpen?: (sessionId: string) => void;
 }
 
-export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessionSelect, onSessionOpen }) => {
+export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = (props) => {
+  const [showCenter, setShowCenter] = useState(false);
+  return showCenter
+    ? <SessionCommandCenter onBack={() => setShowCenter(false)} />
+    : <ProjectKanban {...props} onCommandCenter={() => setShowCenter(true)} />;
+};
+
+function ProjectKanban({ onSessionSelect, onSessionOpen, onCommandCenter }: SessionKanbanBoardProps & { onCommandCenter: () => void }) {
   const grouped = useAtomValue(sessionsByPhaseAtom);
   const setPhase = useSetAtom(setSessionPhaseAtom);
   const updateSessionStore = useSetAtom(updateSessionStoreAtom);
@@ -1806,7 +1818,7 @@ export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessio
       tabIndex={0}
       onKeyDown={handleKeyDown}
     >
-      <SessionKanbanToolbar selectedCount={selectedIds.size} onClearSelection={() => setSelectedIds(new Set())} />
+      <SessionKanbanToolbar selectedCount={selectedIds.size} onClearSelection={() => setSelectedIds(new Set())} onCommandCenter={onCommandCenter} />
 
       {isEmpty ? (
         <div className="flex-1 flex items-center justify-center text-nim-muted" data-testid="kanban-empty-state">

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { flushNextClaudeCliQueuedPrompt, type FlushQueuedPrompt } from '../claudeCliQueueFlush';
 import { beginSessionStop } from '../sessionStopGeneration';
+import { setQueuePaused } from '../queuePause';
 import { QUEUED_PROMPT_STOPPED_MESSAGE } from '../../PGLiteQueuedPromptsStore';
 
 function harness(pending: FlushQueuedPrompt[]) {
@@ -21,6 +22,15 @@ function harness(pending: FlushQueuedPrompt[]) {
 }
 
 describe('flushNextClaudeCliQueuedPrompt', () => {
+  it('holds the paused CLI queue without affecting another session', async () => {
+    const h = harness([{id:'q', prompt:'later'}]);
+    setQueuePaused('paused', true);
+    try {
+      expect(await flushNextClaudeCliQueuedPrompt({sessionId:'paused', workspacePath:'/w'},h.deps)).toBe(false);
+      expect(h.claim).not.toHaveBeenCalled();
+      expect(await flushNextClaudeCliQueuedPrompt({sessionId:'other', workspacePath:'/w'},h.deps)).toBe(true);
+    } finally { setQueuePaused('paused', false); }
+  });
   it('claims + submits the oldest pending prompt and marks it completed', async () => {
     const h = harness([
       { id: 'q1', prompt: 'first', attachments: [{ filepath: '/tmp/a.png' }] },

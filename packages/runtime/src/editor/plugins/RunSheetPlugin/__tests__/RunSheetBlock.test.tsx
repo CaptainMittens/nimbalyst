@@ -197,6 +197,18 @@ items:
     expect(editorState.nodes.get('k1')?.source).toBe(source);
   });
 
+  it('opens a collaborator from the same Planning step without duplicating it', () => {
+    onPage(PATH);
+    const { host } = makeHost({ qa: { sessionId: 'qa', exists: true, title: 'Check API', state: 'running' } });
+    setRunSheetHost(host);
+    renderBlock('steps', 'stages: [done]\nitems: [{id: api, owner: this, collaborators: [qa, qa]}]');
+    expect(screen.getAllByTestId('run-sheet-step')).toHaveLength(1);
+    const chips = screen.getAllByTestId('run-sheet-owner');
+    expect(chips).toHaveLength(2);
+    fireEvent.click(chips[1]);
+    expect(host.openSession).toHaveBeenCalledWith('qa', PATH);
+  });
+
   it('opens the owner session on click', () => {
     onPage(PATH);
     const { host } = makeHost(

@@ -28,11 +28,15 @@ export interface RunSheetStepChild {
 }
 
 export interface RunSheetStep {
+  /** Explicit prerequisite step IDs within this sheet. Order alone implies no dependency. */
+  dependsOn?: string[];
   /** Always a string, whatever YAML made of it (`3`, `3.1`, `a`). */
   id: string;
   title: string;
   /** A session id, or `this` for the coordinator. Absent when unassigned. */
   owner?: string;
+  /** Other sessions sharing this step's stage and evidence. The owner receives issues. */
+  collaborators?: string[];
   /**
    * The highest stage reached, by name from the block's `stages`. Absent,
    * `planned`, or a name not in `stages` all mean no stage reached.
@@ -96,6 +100,8 @@ export interface RunSheetFindingsBlock {
 }
 
 export interface RunSheetGate {
+  /** The step this check verifies. A sheet-wide gate need not name one. */
+  step?: string;
   /** Free text; `green` and `red` get a color. */
   result: string;
   /** When the gate ran, as written (ISO date-time). Always a string. */

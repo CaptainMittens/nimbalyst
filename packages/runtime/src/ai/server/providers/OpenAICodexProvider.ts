@@ -50,7 +50,7 @@ import { decideWithGate } from '../harness/HarnessGate';
 import { hasSessionStore } from '../../adapters/sessionStore';
 import { getSessionHarness } from '../harness/getSessionHarness';
 import { HarnessUnsupportedError } from '../harness/harnessProviderSupport';
-import { stackHash, type HarnessStack } from '../harness/harnessStack';
+import { selectedHarness, stackHash, type HarnessStack } from '../harness/harnessStack';
 import { isRecord } from '../harness/protectedTargets';
 import type { McpElicitationResponse } from '../protocols/codexAppServer/types';
 import type { UserDecisionRequirement } from '../permissions/permissionPromptPolicy';
@@ -1759,9 +1759,10 @@ export class OpenAICodexProvider extends BaseAgentProvider {
    */
   private harnessConfigOverrides(stack: HarnessStack): Record<string, unknown> {
     for (const layer of stack.layers) {
+      if (layer.selection?.mode==='monitor') continue;
       const harness = parseHarness(layer.text).harness;
       if (!harness) continue;
-      const { decision } = evaluateToolCall(harness, { tool: 'WebSearch', input: {}, cwd: '' }, {});
+      const { decision } = evaluateToolCall(selectedHarness(layer,harness), { tool: 'WebSearch', input: {}, cwd: '' }, {role:layer.selection?.role});
       if (decision === 'deny' || decision === 'ask') return { web_search: 'disabled' };
     }
     return {};

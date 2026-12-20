@@ -262,6 +262,32 @@ it('resumes interrupted migration using backed-up original manager containers', 
   expect((await store.get('leaf'))?.metadata?.preTreeParentSessionId).toBe('wrapper');
 });
 
+it('keeps a child update out of its parent recap and reports session errors', async () => {
+  const store = createPGLiteSessionStore(createSQLiteStoreAdapter(sqlite));
+  await sqlite.query(`INSERT INTO ai_sessions (id, provider, workspace_id, title, status, updated_at, parent_session_id) VALUES
+    ('parent','claude-code','/p','Parent','idle','2026-12-01T00:00:00Z',NULL),
+    ('child','claude-code','/p','Child','error','2026-12-02T00:00:00Z','parent')`);
+  const sessions = projectSessionList(await store.list('/p', {includeRecap:true}), new Map());
+  expect(sessions.find(s=>s.id==='parent')?.recap).toEqual({updatedAt:Date.parse('2026-12-01T00:00:00Z'),error:false});
+  expect(sessions.find(s=>s.id==='child')?.recap?.error).toBe(true);
+  expect((await store.list('/p')).some(s=>s.recap)).toBe(false);
+});
+
+it('returns daily snapshots only on request and only for the recording session', async () => {
+  const store = createPGLiteSessionStore(createSQLiteStoreAdapter(sqlite));
+  const dailyUsage = { sessionId: 'owner', days: [{ day: 1760000000000, tokens: 17, costUSD: 0, unpriced: false }] };
+  for (const id of ['owner', 'branch']) {
+    await sqlite.query(
+      "INSERT INTO ai_sessions (id, provider, workspace_id, title, metadata) VALUES ($1, 'claude-code', '/p', $1, $2)",
+      [id, JSON.stringify({tokenUsage: { dailyUsage, totalTokens: 500 }})],
+    );
+  }
+  expect((await store.list('/p')).some(s => s.dailyUsage)).toBe(false);
+  const sessions = projectSessionList(await store.list('/p', {includeDailyUsage: true}), new Map());
+  expect(sessions.find(s => s.id === 'owner')?.dailyUsage).toEqual(dailyUsage);
+  expect(sessions.find(s => s.id === 'branch')?.dailyUsage).toBeUndefined();
+});
+
 it('carries the persisted context fill from list and search through both list projections', async () => {
   const insert = (id: string, title: string, metadata: object) => sqlite.query(
     `INSERT INTO ai_sessions (id, provider, workspace_id, title, metadata) VALUES ($1, 'claude-code', '/p', $2, $3)`,

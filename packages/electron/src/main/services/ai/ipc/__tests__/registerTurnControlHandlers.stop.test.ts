@@ -30,13 +30,15 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
-  BrowserWindow: { getAllWindows: () => [] },
+  BrowserWindow: { getAllWindows: () => [], fromWebContents: () => ({ isDestroyed: () => false }) },
+  dialog: { showMessageBox: async () => ({ response: 1 }) },
   Notification: class { static isSupported() { return false; } on() {} show() {} },
 }));
 vi.mock('electron-log/main', () => ({
   default: { scope: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) },
 }));
 vi.mock('../../../../window/WindowManager', () => ({ findWindowByWorkspace: () => null }));
+vi.mock('../../../../window/windowState', () => ({ resolveSenderRequestedWorkspace: () => '/ws' }));
 vi.mock('../../../notificationIcons', () => ({ resolveNotificationIcon: () => undefined }));
 vi.mock('../../../../utils/ipcRegistry', () => ({
   safeHandle: (channel: string, handler: (...args: any[]) => any) => { mocks.handlers.set(channel, handler); },
@@ -72,6 +74,7 @@ import { createPGLiteQueuedPromptsStore } from '../../../PGLiteQueuedPromptsStor
 import { createPGLiteSessionWakeupsStore } from '../../../PGLiteSessionWakeupsStore';
 import { SessionWakeupScheduler } from '../../../SessionWakeupScheduler';
 import { registerTurnControlHandlers } from '../registerTurnControlHandlers';
+import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStateManager';
 import { stopClaudeCliTurn } from '../../stopSessionQueuedWork';
 import { createSessionWakeupExecutor } from '../../../sessionWakeupExecutor';
 import { QUEUED_PROMPT_STOPPED_MESSAGE } from '../../../PGLiteQueuedPromptsStore';
@@ -174,7 +177,7 @@ describe('ai:cancelRequest (#1744)', () => {
     }
   });
 
-  it('marks queued prompts stopped and cancels scheduled wakeups, leaving other sessions alone', async () => {
+  it.each(['desktop', 'board'])('%s marks queued prompts stopped and cancels scheduled wakeups, leaving other sessions alone', async (source) => {
     const store = mocks.queueStore;
     await store.create({ id: 'q1', sessionId: 's1', prompt: 'first queued' });
     await store.create({ id: 'q2', sessionId: 's1', prompt: 'second queued' });
@@ -198,8 +201,19 @@ describe('ai:cancelRequest (#1744)', () => {
     } as unknown as AIServiceContext;
     registerTurnControlHandlers(ctx);
 
-    const result = await mocks.handlers.get('ai:cancelRequest')!({}, 's1');
-    expect(result).toEqual({ success: true, stoppedPromptIds: ['q1', 'q2'] });
+    if (source === 'board') {
+      mocks.session = {id:'s1',provider:'claude-code',workspacePath:'/ws'};
+      const state = vi.spyOn(getSessionStateManager(),'getSessionState').mockReturnValue({hostTurnId:'running',status:'running'} as never);
+      try {
+        const result = await mocks.handlers.get('ai:command-center-control')!({sender:{}}, {
+          sessionId:'s1',workspacePath:'/ws',action:'stop',hostTurnId:'running',
+        });
+        expect(result.success).toBe(true);
+      } finally { state.mockRestore(); }
+    } else {
+      const result = await mocks.handlers.get('ai:cancelRequest')!({}, 's1');
+      expect(result).toEqual({ success: true, stoppedPromptIds: ['q1', 'q2'] });
+    }
     expect(mocks.provider.abort).toHaveBeenCalledOnce();
 
     // Nothing is left for the queue driver to run, and neither prompt can be claimed.

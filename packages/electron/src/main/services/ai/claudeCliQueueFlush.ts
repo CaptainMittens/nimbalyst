@@ -17,6 +17,7 @@
  */
 
 import { releaseUndeliveredClaim } from './releaseUndeliveredClaim';
+import { isQueuePaused } from './queuePause';
 import { isSessionStopping, runWhenSessionStopEnds, sessionStopGeneration, stoppedSince } from './sessionStopGeneration';
 import { QUEUED_PROMPT_STOPPED_MESSAGE } from '../PGLiteQueuedPromptsStore';
 import type { ChatAttachment } from '@nimbalyst/runtime/ai/server/types';
@@ -84,6 +85,7 @@ export async function flushNextClaudeCliQueuedPrompt(
   if (pending.length === 0) return false;
 
   if (deps.isEligible && !await deps.isEligible(args.sessionId)) return false;
+  if (isQueuePaused(args.sessionId)) return false;
   // #1744: nothing is claimed while a Stop is running. Its sweep owns what is
   // pending now; a prompt queued after the sweep is flushed once it ends.
   if (isSessionStopping(args.sessionId)) {

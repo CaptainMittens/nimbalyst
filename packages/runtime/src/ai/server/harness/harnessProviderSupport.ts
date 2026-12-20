@@ -14,7 +14,7 @@ import type { HarnessStack } from './harnessStack';
  * old `sdk` transport apart. `opencode` is on the list because its harness plugin calls the
  * Nimbalyst endpoint before each tool call.
  */
-const HARNESS_SUPPORTED_PROVIDERS: readonly string[] = ['claude-code', 'openai-codex', 'opencode'];
+export const HARNESS_SUPPORTED_PROVIDERS: readonly string[] = ['claude-code', 'openai-codex', 'opencode'];
 
 /** Providers that run no agent and no tool calls, so a harness has nothing to block there. */
 const NO_TOOL_PROVIDERS: readonly string[] = ['system'];

@@ -145,6 +145,24 @@ describe('pending question navigation', () => {
     vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
   });
 
+  it('keeps an explicit jump to an earlier request when the list becomes ready', () => {
+    const ref = React.createRef<React.ElementRef<typeof RichTranscriptView>>();
+    const messages = [question(0), makeMessage(1, { text: 'First' }), question(2), makeMessage(3, { text: 'Second' })];
+    render(<RichTranscriptView ref={ref} sessionId={session} sessionStatus="idle" messages={messages}
+      provider="claude-code" persistScrollState={false} />);
+    act(() => {
+      const callbacks = [...frames.values()];
+      frames.clear();
+      callbacks.forEach(callback => callback(0));
+    });
+    act(() => ref.current!.scrollToMessage(1, 'question-0'));
+    flushFrames();
+    expect(vlistState.scrollToIndex).toHaveBeenLastCalledWith(1, { align: 'start' });
+    fireEvent.click(screen.getByLabelText('Jump to question'));
+    flushFrames();
+    expect(vlistState.scrollToIndex).toHaveBeenLastCalledWith(3, { align: 'start' });
+  });
+
   it.each(['AskUserQuestion', 'mcp__nimbalyst__PromptForUserInput', 'RequestUserInput'])(
     'reveals %s inside its grouped row once and stays reachable after later output', toolName => {
       const messages = [makeMessage(0, { text: 'Before' }), question(1, toolName), makeMessage(2, { text: 'After' })];
@@ -168,6 +186,24 @@ describe('pending question navigation', () => {
       expect(screen.queryByLabelText('Jump to question')).toBeNull();
     },
   );
+
+  it('respects scrolling between the question jump and card alignment, even if another chunk arrives', () => {
+    const messages = [question(0), makeMessage(1, { text: 'Continuation' })];
+    const { rerender } = render(view(messages));
+    flushFrames();
+    vlistState.scrollBy.mockClear();
+    rerender(view([...messages, question(2)]));
+    expect(vlistState.scrollToIndex).toHaveBeenLastCalledWith(2, { align: 'start' });
+    fireEvent.wheel(screen.getByTestId('mock-vlist'), { deltaY: -120 });
+    vlistState.scrollToIndex.mockClear();
+    rerender(view([...messages, question(2), makeMessage(3, { text: 'More output' })]));
+    flushFrames();
+    expect(vlistState.scrollToIndex).not.toHaveBeenCalled();
+    expect(vlistState.scrollBy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText('Jump to question'));
+    flushFrames();
+    expect(vlistState.scrollBy).toHaveBeenCalledOnce();
+  });
 
   it('handles orphan regrouping, a second question, and session switches without replaying old arrivals', () => {
     const { rerender } = render(view([question(0)]));

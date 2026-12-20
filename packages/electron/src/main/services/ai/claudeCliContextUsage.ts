@@ -23,6 +23,7 @@ import { CLAUDE_CODE_NATIVE_1M_VARIANTS, claudeCodeFamilyKeyword, normalizeClaud
 import { SessionManager } from '@nimbalyst/runtime/ai/server';
 import type { SessionData } from '@nimbalyst/runtime/ai/server/types';
 import type { AssembledUsage } from './claudeCliObservation/claudeApiMessageAssembler';
+import { dailyCounters } from './tokenUsageAccumulation';
 
 type TokenUsage = NonNullable<SessionData['tokenUsage']>;
 
@@ -175,7 +176,9 @@ function broadcastTokenUsage(sessionId: string, tokenUsage: TokenUsage): void {
 const productionDeps: LogClaudeCliContextUsageDeps = {
   loadSession: async (sessionId) => {
     const session = await AISessionsRepository.get(sessionId);
-    return session ? { model: session.model, tokenUsage: session.tokenUsage } : null;
+    // The desktop repository returns persisted usage inside metadata.
+    const stored = (session?.metadata as { tokenUsage?: TokenUsage } | undefined)?.tokenUsage;
+    return session ? { model: session.model, tokenUsage: stored ?? session.tokenUsage } : null;
   },
   updateTokenUsage: (sessionId, tokenUsage) =>
     getSessionManager().updateSessionTokenUsage(sessionId, tokenUsage),
@@ -201,6 +204,7 @@ export async function logClaudeCliContextUsage(
       observed1mForSession(input.sessionId, session?.model),
     );
     const tokenUsage = buildClaudeCliTokenUsage(session?.tokenUsage, input.usage, contextWindow);
+    Object.assign(tokenUsage, dailyCounters(tokenUsage, input, fillTokens + (input.usage.outputTokens || 0)));
     await deps.updateTokenUsage(input.sessionId, tokenUsage);
     deps.notifyTokenUsage(input.sessionId, tokenUsage);
   } catch (err) {

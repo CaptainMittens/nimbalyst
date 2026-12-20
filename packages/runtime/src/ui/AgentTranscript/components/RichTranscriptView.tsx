@@ -12,7 +12,7 @@ import { TranscriptSearchBar } from './TranscriptSearchBar';
 import { setSessionIsAtBottom, getSessionIsAtBottom } from '../../../store/atoms/transcriptScroll';
 import { isAppleMobileWebKit } from '../../../utils/platform';
 import { usePendingPermissionNavigation } from './usePendingPermissionNavigation';
-import { newestPendingQuestion, usePendingQuestionNavigation } from './usePendingQuestionNavigation';
+import { newestPendingQuestion, revealedQuestionsFor, usePendingQuestionNavigation } from './usePendingQuestionNavigation';
 import { useElapsedTimeRef } from './CustomToolWidgets/useElapsedTime';
 import type { SubagentChildContext, TranscriptToolShared } from './TranscriptToolCard';
 import { TranscriptMessageRow, computeTranscriptRowInfos, type TranscriptRowInfo } from './TranscriptMessageRow';
@@ -142,6 +142,14 @@ const injectRichTranscriptStyles = () => {
     }
     .rich-transcript-vlist::-webkit-scrollbar-thumb:hover {
       background-color: var(--nim-scrollbar-thumb-hover);
+    }
+
+    /* virtua disables hit testing on its inner container while scrolling.
+       Keep the desktop cursor on the actual message, link or control. */
+    @media (hover: hover) and (pointer: fine) {
+      .rich-transcript-vlist .rich-transcript-message {
+        pointer-events: auto;
+      }
     }
 
     /* VList inner container styling */
@@ -473,6 +481,7 @@ const TOUCH_SCROLL_SETTLE_MS = 150;
 
 /** Keys that scroll a focused transcript up. */
 const SCROLL_UP_KEYS = new Set(['ArrowUp', 'PageUp', 'Home']);
+const SCROLL_DOWN_KEYS = new Set(['ArrowDown', 'PageDown', 'End', ' ']);
 
 /**
  * Follow mode after a scroll event. Reaching the end, or heading down into the
@@ -487,7 +496,7 @@ export function nextTranscriptFollowState(
   movedUp: boolean,
   pointerHeld: boolean
 ): boolean {
-  if (distanceFromBottom <= 1) return true;
+  if (distanceFromBottom <= 0) return true;
   if (movedUp && pointerHeld) return false;
   return isFollowing || (!movedUp && isTranscriptAtBottom(distanceFromBottom));
 }
@@ -582,6 +591,15 @@ export const RichTranscriptView = React.forwardRef<
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const viewRootRef = useRef<HTMLDivElement>(null);
   const vlistRef = useRef<VListHandle>(null);
+  // Only the latest jump may align a card after its row mounts.
+  const navigationRef = useRef<{ onInterrupt?: () => void } | null>(null);
+  const jumpToRow = useCallback((index: number, align: 'start' | 'center', onInterrupt?: () => void) => {
+    const jump = { onInterrupt };
+    navigationRef.current = jump;
+    vlistRef.current?.scrollToIndex(index, { align });
+    return () => navigationRef.current === jump;
+  }, []);
+  useEffect(() => () => { navigationRef.current = null; }, [sessionId]);
   // Set when a scroll gesture hits a false top (see isAtFalseTranscriptTop);
   // onScrollEnd finishes the trip to the first row once virtua applies its jump.
   const hitFalseTopRef = useRef(false);
@@ -600,7 +618,7 @@ export const RichTranscriptView = React.forwardRef<
   const { pendingPermissionIndices, pendingPermissionsVisibleRef, showPermissionBanner, setShowPermissionBanner } =
     usePendingPermissionNavigation({ messages, sessionId, sessionStatus, isProcessing, currentTeammates, vlistRef });
   const { pendingQuestions, jumpToNewestQuestion, hasQuestionToReveal } = usePendingQuestionNavigation({
-    messages, sessionId, vlistRef, scrollContainerRef, ready: isScrollReady && isContainerVisible,
+    messages, sessionId, vlistRef, scrollContainerRef, jumpToRow, ready: isScrollReady && isContainerVisible,
   });
   // Following holds while a question waits above, except past the newest one
   // when that question was already shown as the view pinned to the end (pane
@@ -670,10 +688,25 @@ export const RichTranscriptView = React.forwardRef<
   // once its rows are measured and then lets go, so resuming follow replaces
   // the jump with a single smooth aim at the end, where the reader already is.
   const releaseNavigationScroll = useCallback(() => {
+    navigationRef.current = null;
     const scroller = scrollContainerRef.current?.querySelector<HTMLElement>('.rich-transcript-vlist');
     vlistRef.current?.scrollToIndex(Number.MAX_SAFE_INTEGER, {
       align: 'end', offset: scroller?.scrollHeight ?? 0, smooth: true,
     });
+  }, []);
+
+  // Supersede a jump once, right where the reader took control. Repeating
+  // this on every wheel event would interrupt trackpad momentum.
+  const interruptNavigation = useCallback(() => {
+    const list = vlistRef.current;
+    if (!navigationRef.current || !list) return;
+    navigationRef.current.onInterrupt?.();
+    navigationRef.current = null;
+    const scroller = scrollContainerRef.current?.querySelector<HTMLElement>('.rich-transcript-vlist');
+    if (!scroller) return;
+    const top = scroller.scrollTop;
+    const index = list.findItemIndex(top);
+    list.scrollToIndex(index, { align: 'start', offset: top - list.getItemOffset(index), smooth: true });
   }, []);
 
   // Finger lifted: momentum keeps scrolling without a pointer. Count the reader
@@ -694,6 +727,7 @@ export const RichTranscriptView = React.forwardRef<
   // resizing in the same frame cannot pin the reader back to the end.
   const handleScrollIntent = useCallback((event: React.WheelEvent<HTMLDivElement> | React.KeyboardEvent<HTMLDivElement> | React.PointerEvent<HTMLDivElement>) => {
     if (event.type === 'pointerdown') {
+      interruptNavigation();
       pointerHeldRef.current = true;
       if (touchSettleTimerRef.current) {
         clearTimeout(touchSettleTimerRef.current);
@@ -713,13 +747,19 @@ export const RichTranscriptView = React.forwardRef<
       endEvents.forEach(type => window.addEventListener(type, end));
       return;
     }
-    const scrollsUp = 'deltaY' in event
-      ? event.deltaY < 0 && !event.ctrlKey
-      : 'key' in event && (SCROLL_UP_KEYS.has(event.key) || (event.key === ' ' && event.shiftKey)) &&
-        !(event.target as HTMLElement).closest('input, textarea, select, [contenteditable="true"]');
+    let scrollsUp: boolean;
+    if ('deltaY' in event) {
+      if (!event.deltaY || event.ctrlKey) return;
+      scrollsUp = event.deltaY < 0;
+    } else {
+      if (!('key' in event) || (event.target as HTMLElement).closest('input, textarea, select, [contenteditable="true"]')) return;
+      scrollsUp = SCROLL_UP_KEYS.has(event.key) || (event.key === ' ' && event.shiftKey);
+      if (!scrollsUp && !SCROLL_DOWN_KEYS.has(event.key)) return;
+    }
+    interruptNavigation();
     const scroller = event.currentTarget.querySelector<HTMLElement>('.rich-transcript-vlist');
     if (scrollsUp && scroller && scroller.scrollTop > 0) setAtBottomState(false);
-  }, [setAtBottomState]);
+  }, [interruptNavigation, setAtBottomState]);
 
   // Save VList cache when switching sessions or unmounting.
   // This lets returning to a session skip expensive re-measurement of all item sizes.
@@ -923,8 +963,14 @@ export const RichTranscriptView = React.forwardRef<
   React.useImperativeHandle(ref, () => ({
     scrollToMessage: (index: number, toolCallId?: string) => {
       if (!vlistRef.current) return;
+      // A deliberate card jump wins over the initial auto-jump, even if
+      // scroll readiness is published one frame later. The manual button
+      // and questions arriving after this jump stay independent.
+      if (toolCallId && newestQuestionIdRef.current) {
+        revealedQuestionsFor(sessionId).add(newestQuestionIdRef.current);
+      }
       setAtBottomState(false);
-      vlistRef.current.scrollToIndex(index, { align: toolCallId ? 'start' : 'center' });
+      const isCurrent = jumpToRow(index, toolCallId ? 'start' : 'center');
       // Highlight after scroll settles
       setTimeout(() => {
         // A question card can sit deep inside a long tool group; bring the
@@ -934,7 +980,7 @@ export const RichTranscriptView = React.forwardRef<
           ? Array.from(container?.querySelectorAll<HTMLElement>('[data-transcript-tool-id]') ?? [])
             .find(element => element.dataset.transcriptToolId === toolCallId)
           : undefined;
-        if (card && container && vlistRef.current) {
+        if (card && container && vlistRef.current && isCurrent()) {
           vlistRef.current.scrollBy(card.getBoundingClientRect().top - container.getBoundingClientRect().top - 8);
         }
         const messageDiv = card ?? messageRefs.current.get(index);
@@ -948,9 +994,9 @@ export const RichTranscriptView = React.forwardRef<
     },
     scrollToTop: () => {
       setAtBottomState(false);
-      vlistRef.current?.scrollToIndex(0, { align: 'start' });
+      jumpToRow(0, 'start');
     }
-  }), [setAtBottomState]);
+  }), [jumpToRow, setAtBottomState, sessionId]);
 
   // Reset scroll-ready state when session changes or container hides
   useEffect(() => {
@@ -1220,7 +1266,7 @@ export const RichTranscriptView = React.forwardRef<
           onClose={() => setShowSearchBar(false)}
           onScrollToMessage={(index) => {
             setAtBottomState(false);
-            vlistRef.current?.scrollToIndex(index, { align: 'center' });
+            jumpToRow(index, 'center');
           }}
         />
 
@@ -1302,7 +1348,7 @@ export const RichTranscriptView = React.forwardRef<
                       hitFalseTopRef.current = false;
                       // Programmatic scrollToIndex applies jumps immediately and
                       // re-measures until stable, so it lands on the real first row.
-                      vlistRef.current?.scrollToIndex(0, { align: 'start' });
+                      jumpToRow(0, 'start');
                     }}
                     onScroll={(offset) => {
                       // Track if we're at the bottom for auto-scroll using per-session atom
@@ -1393,7 +1439,7 @@ export const RichTranscriptView = React.forwardRef<
                 onClick={() => {
                   const targetIdx = pendingPermissionIndices[0];
                   setAtBottomState(false);
-                  vlistRef.current?.scrollToIndex(targetIdx, { align: 'center' });
+                  jumpToRow(targetIdx, 'center');
                 }}
                 className="pointer-events-auto flex items-center gap-2 px-4 py-2 bg-[var(--nim-primary)] text-white rounded-full shadow-lg text-sm font-medium cursor-pointer border-none transition-all hover:brightness-110"
               >

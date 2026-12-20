@@ -7,19 +7,12 @@ import { safeHandle, safeOn } from '../utils/ipcRegistry';
 import { getAppSetting } from '../utils/store';
 import { BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import { getWindowId } from '../window/WindowManager';
-import { listWindowsWithProject } from '../window/windowState';
+import { projectFiles, broadcastProjectFileWrite } from '../services/projectFileAccess';
 import { resolveProjectFileRoot } from '../window/captureWindowWorkspace';
-import { dirtyEditorRegistry } from '../services/DirtyEditorRegistry';
-import { ProjectFileService } from '../services/ProjectFileService';
 import { database } from '../database/PGLiteDatabaseWorker';
 import { reconcilePendingTagsForFile } from '../history/pendingTagReconciler';
 import { scheduleDailyMaintenance } from '../services/databaseRetentionMaintenance';
-import type { ProjectFileEdit, ProjectFileWriteReceipt } from '@nimbalyst/runtime';
-
-const projectFiles = new ProjectFileService(
-    historyManager,
-    (filePath) => dirtyEditorRegistry.isDirty(filePath),
-);
+import type { ProjectFileEdit } from '@nimbalyst/runtime';
 
 /**
  * The workspace this sender is allowed to read and write inside.
@@ -51,12 +44,6 @@ function getAuthorizedWorkspaceRoot(event: IpcMainInvokeEvent, requested: string
             : 'Project file access requires the project the editor is open in.');
     }
     return workspaceRoot;
-}
-
-function broadcastProjectFileWrite(workspaceRoot: string, receipt: ProjectFileWriteReceipt): void {
-    for (const window of listWindowsWithProject(workspaceRoot)) {
-        window.webContents.send('project-fs:changed', receipt);
-    }
 }
 
 export async function registerHistoryHandlers() {

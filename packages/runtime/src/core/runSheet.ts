@@ -14,6 +14,7 @@
  */
 
 import yaml from 'js-yaml';
+import { computeReadinessForItems, createTrackerCoreContext, DEPENDENCY_BLOCKER_KEY } from '@nimbalyst/tracker-core';
 import { isMap, isNode, isScalar, isSeq, parseDocument, type YAMLMap } from 'yaml';
 
 import {
@@ -119,8 +120,21 @@ function readStep(raw: unknown, index: number): RunSheetStep {
   const id = text(raw.id);
   if (id === undefined) throw new FenceError(`Item ${index + 1} has no id.`);
   const step: RunSheetStep = { id, title: text(raw.title) ?? '' };
+  if (raw.dependsOn !== undefined) {
+    const refs = Array.isArray(raw.dependsOn) ? raw.dependsOn : [raw.dependsOn];
+    if (refs.some(ref => !text(ref))) throw new FenceError(`Step ${id} dependsOn must contain step IDs.`);
+    step.dependsOn = [...new Set(textList(refs))];
+  }
   const owner = text(raw.owner);
   if (owner !== undefined) step.owner = owner;
+  if (raw.collaborators !== undefined) {
+    if (!Array.isArray(raw.collaborators) || raw.collaborators.some(id => !text(id))) {
+      throw new FenceError(`Step ${id} collaborators must be a list of session IDs.`);
+    }
+    const others = [...new Set(textList(raw.collaborators))].filter(id => id !== owner);
+    if (others.length && !owner) throw new FenceError(`Step ${id} needs an owner before adding collaborators.`);
+    if (others.length) step.collaborators = others;
+  }
   const stage = text(raw.stage);
   if (stage !== undefined) step.stage = stage;
   const progress = int(raw.progress);
@@ -198,6 +212,7 @@ function readGate(raw: unknown, repo: string): RunSheetGate | undefined {
   const result = text(raw.result);
   if (result === undefined) throw new FenceError(`The gate for ${repo} has no result.`);
   const gate: RunSheetGate = { result };
+  if (text(raw.step)) gate.step = text(raw.step);
   const at = text(raw.at);
   if (at !== undefined) gate.at = at;
   const summary = text(raw.summary);
@@ -478,6 +493,76 @@ export function rollupRunSheet(doc: RunSheetDoc): RunSheetRollup {
 }
 
 // ---------------------------------------------------------------------------
+// Task dependencies
+// ---------------------------------------------------------------------------
+
+const sheetContext = createTrackerCoreContext(type => ({
+  type,
+  fields: [
+    { name: 'dependsOn', type: 'relationship', relationshipTypeKey: DEPENDENCY_BLOCKER_KEY },
+    { name: 'status', type: 'select', options: [{ value: 'done', category: 'done' }, { value: 'open', category: 'started' }] },
+  ],
+}));
+
+/** A task belongs to one sheet. Never resolve an ID in another coordinator's plan. */
+export function runSheetDependencies(doc: RunSheetDoc, rollup = rollupRunSheet(doc)) {
+  const counts = new Map<string, number>();
+  const failures = new Map<string, string[]>();
+  for (const { repo, gate } of doc.ship.flatMap(block => block.repos)) {
+    if (gate?.step && gate.result === 'red') {
+      const messages = failures.get(gate.step) ?? [];
+      messages.push(`Failed check · ${repo} · ${gate.summary || 'See the run sheet'}`);
+      failures.set(gate.step, messages);
+    }
+  }
+  const tasks = doc.steps.flatMap(block => block.items.map(step => ({ step, block }))).map(({ step, block }, index) => {
+    counts.set(step.id, (counts.get(step.id) ?? 0) + 1);
+    const state = rollup.steps[index];
+    const issues = [...(failures.get(step.id) ?? [])];
+    if (state.blocked) issues.push(step.evidence || 'Marked blocked');
+    if (state.inFixRound) issues.push('Unresolved review finding');
+    return { step, block, issues, accepted: state.accepted && !issues.length };
+  });
+  // Omit ambiguous IDs so tracker-core reports them as unresolved rather
+  // than silently selecting whichever block happened to be parsed last.
+  const graph = computeReadinessForItems(sheetContext, tasks.filter(t => counts.get(t.step.id) === 1), {
+    getId: t => t.step.id,
+    getType: () => 'step',
+    getStatus: t => t.accepted ? 'done' : 'open',
+    getTitle: t => t.step.title,
+    getFieldValue: t => t.step.dependsOn,
+    getReference: t => ({ ref: t.step.id, refStatus: 'local' }),
+  });
+  const accepted = new Set<string>();
+  for (const task of tasks) {
+    const result = graph.get(task.step.id);
+    if (counts.get(task.step.id)! > 1) task.issues.push('Duplicate step ID · ' + task.step.id);
+    if (result?.inCycle) task.issues.push('Dependency cycle');
+    if (result?.unresolvedBlockerIds.length) {
+      task.issues.push('Missing or ambiguous prerequisite · ' + result.unresolvedBlockerIds.join(', '));
+    }
+    if (task.issues.length) task.accepted = false;
+    if (task.accepted) accepted.add(task.step.id);
+  }
+  return tasks.map(task => {
+    // Preserve declared order and apply invalid references discovered by the graph.
+    const waiting = task.accepted ? [] : (task.step.dependsOn ?? []).filter(id => counts.get(id) === 1 && !accepted.has(id));
+    const state = task.issues.length ? 'Blocked' : waiting.length ? 'Waiting' : task.accepted ? 'Accepted' : task.step.stage || 'Planned';
+    const { stages } = task.block;
+    const estimatedDone = task.step.progress === 100 && stages.length === 2 && stages[0] === 'started' && stages[1] === 'done';
+    const stage = estimatedDone && task.accepted ? 'done' :
+      task.step.stage && stages.includes(task.step.stage) ? task.step.stage : null;
+    const acceptedAt = stages[acceptedStageIndex(task.block)];
+    const moveLock = task.issues[0] || (waiting.length ? 'Waiting for prerequisites' :
+      doc.errors.length ? 'Fix the incomplete run sheet first' :
+      new Set(stages).size !== stages.length || stages.includes('blocked') ? 'Ambiguous stage names' :
+      !stage && task.step.stage && task.step.stage !== 'planned' ? 'Unrecognized stage' :
+      estimatedDone ? 'The 100% estimate controls completion' : undefined);
+    return { ...task, waiting, state, stage, acceptedAt, moveLock };
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Stable comparison
 // ---------------------------------------------------------------------------
 
@@ -509,7 +594,7 @@ function beforeNewline(body: string, at: number): number {
   return at - (body[at - 2] === '\r' ? 2 : 1);
 }
 
-function editFields(body: string, node: unknown, fields: Record<string, string | undefined>): Edit[] | null {
+function editFields(body: string, node: unknown, fields: Record<string, string | string[] | undefined>): Edit[] | null {
   if (!isMap(node) || !node.range || node.anchor || node.tag) return null;
   const [start, end] = node.range;
   const flow = !!node.flow;
@@ -519,19 +604,30 @@ function editFields(body: string, node: unknown, fields: Record<string, string |
   const indent = start - body.lastIndexOf('\n', start - 1) - 1;
   let insertAt = end;
   for (const [name, next] of Object.entries(fields)) {
+    const replacement = Array.isArray(next) ? JSON.stringify(next) : next === undefined ? undefined : yamlScalar(next, flow);
     const index = node.items.findIndex(({ key }) => isScalar(key) && key.value === name);
     if (index < 0) {
-      if (next !== undefined) missing.push(name + ': ' + yamlScalar(next, flow));
+      if (replacement !== undefined) missing.push(name + ': ' + replacement);
       continue;
     }
     const { key, value } = node.items[index];
+    // Replace only the sequence itself. Never discard inline notes, tags or anchors.
+    if (Array.isArray(next)) {
+      if (!isSeq(value) || !value.range || value.tag || value.anchor ||
+          value.items.some(item => !isScalar(item) || item.anchor || item.tag)) return null;
+      const [from, end] = value.range;
+      const to = beforeNewline(body, end);
+      if (body.slice(from, to).includes('#')) return null;
+      edits.push({ start: from, end: to, text: JSON.stringify(next) });
+      continue;
+    }
     if (!isScalar(key) || !key.range || !isScalar(value) || !value.range || value.anchor || value.tag) return null;
     const [from, to, after] = value.range;
     if (from === to || body.slice(from, to).includes('\n') || value.type?.startsWith('BLOCK_')) return null;
     if (!flow && body.slice(key.range[1], from).includes('\n')) return null;
     if (!flow && (name === 'state' || name === 'done')) insertAt = after;
-    if (next !== undefined) {
-      edits.push({ start: from, end: to, text: yamlScalar(next, flow) });
+    if (replacement !== undefined) {
+      edits.push({ start: from, end: to, text: replacement });
       continue;
     }
     // Removing a reason must never swallow a neighbouring field or a comment.
@@ -588,6 +684,17 @@ export function runSheetEditTargets(body: string) {
     }
   }
   return {
+    assignments(id: string, owner: string, collaborators: string[]): Edit[] | null {
+      const row = rows.get(id);
+      if (!row) return null;
+      return editFields(body, row, {
+        ...(text(row.get('owner')) !== owner ? { owner } : {}),
+        ...(collaborators.length || row.has('collaborators') ? { collaborators } : {}),
+      });
+    },
+    stage(id: string, next: string | null): Edit[] | null {
+      return editFields(body, rows.get(id), { stage: next ?? undefined });
+    },
     child(id: string, childIndex: number, done: boolean): Edit[] | null {
       const steps = rows.get(id)?.get('steps', true);
       if (!isSeq(steps) || steps.anchor) return null;
@@ -613,6 +720,53 @@ function applyEdits(body: string, edits: Edit[]): string {
     body = body.slice(0, start) + text + body.slice(end);
   }
   return body;
+}
+
+/** Change only one unambiguous stage, leaving the rest of the coordinator's document intact. */
+export function moveRunSheetStep(markdown: string, stepId: string, stage: string | null): string | null {
+  return editRunSheetStep(markdown, stepId, (task, targets) => {
+    if (task.moveLock || task.stage === stage || (stage !== null && !task.block.stages.includes(stage))) return null;
+    if (stage === null) delete task.step.stage;
+    else task.step.stage = stage;
+    return targets.stage(stepId, stage);
+  });
+}
+
+/** The first session owns the step. Assignment can change even while a prerequisite is pending. */
+export function assignRunSheetStep(markdown: string, stepId: string, sessions: string[]): string | null {
+  if (!sessions.length || sessions.some(id => !id || text(id) !== id) || new Set(sessions).size !== sessions.length) return null;
+  return editRunSheetStep(markdown, stepId, ({ step }, targets) => {
+    const [owner, ...others] = sessions;
+    if (owner === step.owner && stable(others) === stable(step.collaborators ?? [])) return null;
+    step.owner = owner;
+    if (others.length) step.collaborators = others;
+    else delete step.collaborators;
+    return targets.assignments(stepId, owner, others);
+  });
+}
+
+function editRunSheetStep(markdown: string, stepId: string, update: (
+  task: ReturnType<typeof runSheetDependencies>[number], targets: ReturnType<typeof runSheetEditTargets>
+) => Edit[] | null): string | null {
+  const doc = parseRunSheet(markdown);
+  if (!doc.isRunSheet || doc.errors.length) return null;
+  const matches = runSheetDependencies(doc).filter(item => item.step.id === stepId);
+  if (matches.length !== 1) return null;
+  const task = matches[0];
+  const blocks = scanMarkdownFences(markdown).filter(fence => fence.language === RUN_SHEET_STEPS_LANGUAGE);
+  const fence = blocks[doc.steps.indexOf(task.block)];
+  if (!fence || fence.closeLine === null) return null;
+
+  // Take the raw lines, including CRLF where present. The scanner normalizes its body.
+  const lines = markdown.split('\n');
+  const body = lines.slice(fence.bodyStartLine, fence.bodyEndLine).join('\n') + '\n';
+  const edits = update(task, runSheetEditTargets(body));
+  if (!edits) return null;
+  const changed = applyEdits(body, edits);
+  const prefix = lines.slice(0, fence.bodyStartLine).join('\n') + '\n';
+  const result = prefix + changed + lines.slice(fence.bodyEndLine).join('\n');
+  // Compare the complete parsed sheet, including neighboring steps, gates and findings.
+  return stable(parseRunSheet(result)) === stable(doc) ? result : null;
 }
 
 export function setStepChildDone(body: string, stepId: string, childIndex: number, done: boolean): string | null {

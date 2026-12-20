@@ -1,3 +1,5 @@
+import { registerSessionHarness } from './registerSessionHarness';
+import { registerCommandCenterControl } from './registerCommandCenterControl';
 import { sessionInbox } from '../sessionInboxService';
 import { safeHandle } from '../../../utils/ipcRegistry';
 import { logger } from '../../../utils/logger';
@@ -37,6 +39,9 @@ import { resetMcpAppMessages } from '../mcpAppMessageLimit';
  * stop, resume and report a harnessed session (harnessStop.ts).
  */
 export function registerTurnControlHandlers(ctx: AIServiceContext): void {
+  registerCommandCenterControl(ctx, (id, current) => cancelSessionRequest(ctx, id, undefined, current),
+    (provider, id, message) => steer(provider, id, message, true));
+  registerSessionHarness(ctx);
   // The harness stop path interrupts the running turn through the same AIService method.
   setHarnessInterrupter((sessionId) => ctx.interruptCurrentTurn(sessionId));
 
@@ -74,7 +79,11 @@ export function registerTurnControlHandlers(ctx: AIServiceContext): void {
         turn !== manager.getSessionState(sessionId) || turn.status !== 'running')) {
       return { delivered: false };
     }
-    const provider = ProviderFactory.getProvider(session.provider as AIProviderType, sessionId);
+    return steer(session.provider, sessionId, message, turnBound);
+  });
+
+  async function steer(providerType: string, sessionId: string, message: string, turnBound: boolean) {
+    const provider = ProviderFactory.getProvider(providerType as AIProviderType, sessionId);
     if (!provider || !provider.getAgentCapabilities().midTurnInput || typeof provider.steerCurrentTurn !== 'function') {
       return { delivered: false };
     }
@@ -90,7 +99,7 @@ export function registerTurnControlHandlers(ctx: AIServiceContext): void {
       logger.main.warn(`[AIService] steerCurrentTurn failed for session ${sessionId} (#1978):`, error);
       return { delivered: false };
     }
-  });
+  }
 
   // #1252: compact via the provider's real RPC. The renderer used to send
   // the literal string "/compact" as a user turn, which only ever worked for
@@ -212,6 +221,7 @@ export async function cancelSessionRequest(
   ctx: CancelSessionRequestContext,
   sessionId: string,
   chunksReceived?: number,
+  current?: () => boolean,
 ): Promise<{ success: boolean; error?: string; stoppedPromptIds?: string[] }> {
   // console.log(`[AIService] ai:cancelRequest received for sessionId: ${sessionId}`);
   // Abort the provider for the specific session
@@ -224,7 +234,7 @@ export async function cancelSessionRequest(
   const endStop = beginSessionStop(sessionId);
   try {
     cancelMcpAppActions(sessionId);
-    return await runSessionStop(ctx, sessionId, chunksReceived);
+    return await runSessionStop(ctx, sessionId, chunksReceived, current);
   } finally {
     endStop();
   }
@@ -234,6 +244,7 @@ async function runSessionStop(
   ctx: CancelSessionRequestContext,
   sessionId: string,
   chunksReceived?: number,
+  current?: () => boolean,
 ): Promise<{ success: boolean; error?: string; stoppedPromptIds?: string[] }> {
 
   // Use repository directly - we just need session metadata (provider type),
@@ -245,6 +256,8 @@ async function runSessionStop(
     return { success: false, error: 'Session not found' };
   }
 
+  const stale = { success: false, error: 'Turn changed during Stop. Check the session and queue.' };
+  if (current && !current()) return stale;
   // A turn still in setup has no provider stream to abort yet. Without this
   // it went on to call the provider after the user had cancelled.
   if (cancelTurnSetup(sessionId)) {
@@ -274,6 +287,7 @@ async function runSessionStop(
     // Ctrl-C lands after its Enter and stops the turn it starts (#1744). It is
     // this Stop's only interrupt: the phone Stop does not run the escalation.
     await claudeCliTypingSettled(sessionId);
+    if (current && !current()) return stale;
     terminalManager.writeToTerminal(sessionId, '\x03');
     ctx.analytics.sendEvent('ai_stream_interrupted', {
       provider: 'claude-code-cli',
@@ -328,6 +342,7 @@ async function runSessionStop(
     // stopped as well instead of re-sent.
     const stoppedPromptIds = await stopQueuedWork();
 
+    if (current && !current()) return stale;
     provider.abort();
     // console.log(`[AIService] Cancelled request for session ${sessionId}`);
     ctx.analytics.sendEvent('cancel_ai_request', {provider: providerType})
@@ -341,6 +356,7 @@ async function runSessionStop(
   await sessionInbox.end(sessionInbox.current(sessionId), false).catch(err => logger.main.error('[AIService] Inbox retirement failed during cancellation:', err));
   console.warn(`[AIService] Cancel: no active provider for session ${sessionId} - clearing stale running state`);
   const stoppedPromptIds = await stopQueuedWork();
+  if (current && !current()) return stale;
   await ctx.forceSessionIdleOnCancel(sessionId);
   return { success: true, stoppedPromptIds };
 }

@@ -15,6 +15,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { store } from '@nimbalyst/runtime/store';
+import { sessionListChangeAtom } from '../atoms/sessionListChange';
 import {
   sessionStoreAtom,
   refreshPendingPromptsAtom,
@@ -716,6 +717,23 @@ describe('notification click navigation', () => {
 });
 
 describe('lifecycle: session:streaming', () => {
+  it('signals turn and prompt boundaries without reloading the board per streamed chunk', () => {
+    const sessionId = uniqueSessionId('live-board');
+    const handle = handlers.get('ai-session-state:event')!;
+    const changes = vi.fn();
+    const stop = store.sub(sessionListChangeAtom, changes);
+    try {
+      handle({ type: 'session:started', sessionId, workspacePath: WS });
+      expect(store.get(sessionListChangeAtom)).toMatchObject({ sessionId, workspacePath: WS });
+      handle({ type: 'session:streaming', sessionId, workspacePath: WS });
+      expect(changes).toHaveBeenCalledTimes(1);
+      handlers.get('ai:askUserQuestion')!({ sessionId, questionId: 'q', questions: [] });
+      handlers.get('ai:askUserQuestionAnswered')!({ sessionId, questionId: 'q' });
+      expect(changes).toHaveBeenCalledTimes(3);
+      handle({ type: 'session:completed', sessionId, workspacePath: WS });
+      expect(changes).toHaveBeenCalledTimes(4);
+    } finally { stop(); }
+  });
   it('keeps the last observed turn per session and forgets it on completion', () => {
     const sessionId = uniqueSessionId('steer-target');
     const handle = handlers.get('ai-session-state:event')!;

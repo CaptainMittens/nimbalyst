@@ -24,6 +24,7 @@
 
 import { canvasWorkingSetRegistry } from '@nimbalyst/runtime/canvas/canvasPresence';
 import { store } from '@nimbalyst/runtime/store';
+import { sessionListChangeAtom } from './atoms/sessionListChange';
 import {
   sessionProcessingAtom,
   sessionProcessingStateAtom,
@@ -340,6 +341,10 @@ export function initSessionStateListeners(): () => void {
       type === 'session:completed' ||
       type === 'session:error' ||
       type === 'session:interrupted';
+    // Reconcile on turn boundaries, never on individual streamed chunks.
+    if (isTerminalEvent || type === 'session:started' || type === 'session:waiting') {
+      store.set(sessionListChangeAtom, { sessionId, workspacePath: ownedWorkspacePath ?? undefined });
+    }
     if (isTerminalEvent) {
       store.set(sessionHostTurnIdAtom(sessionId), null);
       // A session that has stopped is not editing anything, whether it stopped
@@ -777,6 +782,7 @@ export function initSessionStateListeners(): () => void {
   const handleTitleUpdated = (data: { sessionId: string; title: string }) => {
     const { sessionId, title } = data;
     if (!sessionId || !title) return;
+    store.set(sessionListChangeAtom, { sessionId });
 
     // Update session with new title
     // This automatically syncs both sessionStoreAtom and sessionRegistryAtom
@@ -793,6 +799,7 @@ export function initSessionStateListeners(): () => void {
   const handleAskUserQuestion = (data: { sessionId: string; questionId: string; questions?: any[] }) => {
     const { sessionId, questionId } = data;
     if (!sessionId) return;
+    store.set(sessionListChangeAtom, { sessionId });
     store.set(sessionHasPendingInteractivePromptAtom(sessionId), true);
 
     // Push prompt data directly into the prompts atom so voice mode
@@ -816,6 +823,7 @@ export function initSessionStateListeners(): () => void {
   const handleAskUserQuestionResolved = (data: { sessionId: string; questionId?: string }) => {
     const { sessionId } = data;
     if (!sessionId) return;
+    store.set(sessionListChangeAtom, { sessionId });
     // Remove the resolved prompt, then derive the aggregate flag from what is
     // left. Hard-clearing it here took the "waiting for your response"
     // indicator down whenever ANY prompt settled -- answering or cancelling Q1
@@ -841,6 +849,7 @@ export function initSessionStateListeners(): () => void {
   const handleExitPlanModeConfirm = (data: { sessionId: string; requestId: string }) => {
     const { sessionId, requestId } = data;
     if (!sessionId) return;
+    store.set(sessionListChangeAtom, { sessionId });
     store.set(sessionHasPendingInteractivePromptAtom(sessionId), true);
     const prompt: PendingPrompt = {
       id: requestId,
@@ -861,6 +870,7 @@ export function initSessionStateListeners(): () => void {
   const handleExitPlanModeResolved = (data: { sessionId: string; approved?: boolean; requestId?: string }) => {
     const { sessionId, approved } = data;
     if (!sessionId) return;
+    store.set(sessionListChangeAtom, { sessionId });
     store.set(sessionHasPendingInteractivePromptAtom(sessionId), false);
     if (data.requestId) {
       const current = store.get(sessionPendingPromptsAtom(sessionId));
@@ -885,6 +895,7 @@ export function initSessionStateListeners(): () => void {
   const handleToolPermission = (data: { sessionId: string; requestId: string; toolName?: string; description?: string }) => {
     const { sessionId, requestId } = data;
     if (!sessionId) return;
+    store.set(sessionListChangeAtom, { sessionId });
     store.set(sessionHasPendingInteractivePromptAtom(sessionId), true);
     const prompt: PendingPrompt = {
       id: requestId,
@@ -905,6 +916,7 @@ export function initSessionStateListeners(): () => void {
   const handleToolPermissionResolved = (data: { sessionId: string; requestId: string }) => {
     const { sessionId, requestId } = data;
     if (!sessionId || !requestId) return;
+    store.set(sessionListChangeAtom, { sessionId });
     store.set(refreshPendingPromptsAtom, sessionId, requestId);
   };
 
@@ -922,6 +934,7 @@ export function initSessionStateListeners(): () => void {
   }) => {
     const { sessionId, proposalId } = data;
     if (!sessionId || data.autoApproved) return;
+    store.set(sessionListChangeAtom, { sessionId });
     store.set(sessionHasPendingInteractivePromptAtom(sessionId), true);
     const prompt: PendingPrompt = {
       id: proposalId,
@@ -948,6 +961,7 @@ export function initSessionStateListeners(): () => void {
   const handleGitCommitProposalResolved = (data: { sessionId: string; proposalId: string }) => {
     const { sessionId, proposalId } = data;
     if (!sessionId) return;
+    store.set(sessionListChangeAtom, { sessionId });
     store.set(sessionHasPendingInteractivePromptAtom(sessionId), false);
     const current = store.get(sessionPendingPromptsAtom(sessionId));
     store.set(sessionPendingPromptsAtom(sessionId), current.filter(p => p.promptId !== proposalId));
@@ -962,6 +976,7 @@ export function initSessionStateListeners(): () => void {
   const handleRequestUserInput = (data: { sessionId: string; promptId: string; args: any }) => {
     const { sessionId, promptId, args } = data;
     if (!sessionId || !promptId) return;
+    store.set(sessionListChangeAtom, { sessionId });
     store.set(sessionHasPendingInteractivePromptAtom(sessionId), true);
     const prompt: PendingPrompt = {
       id: promptId,
@@ -982,6 +997,7 @@ export function initSessionStateListeners(): () => void {
   const handleRequestUserInputResolved = (data: { sessionId: string; promptId: string }) => {
     const { sessionId, promptId } = data;
     if (!sessionId) return;
+    store.set(sessionListChangeAtom, { sessionId });
     store.set(sessionHasPendingInteractivePromptAtom(sessionId), false);
     const current = store.get(sessionPendingPromptsAtom(sessionId));
     store.set(sessionPendingPromptsAtom(sessionId), current.filter(p => p.promptId !== promptId));

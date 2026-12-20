@@ -27,7 +27,8 @@
 import { test, expect, _electron } from '@playwright/test';
 import type { ElectronApplication, Page } from '@playwright/test';
 import { execFileSync, spawn } from 'child_process';
-import { randomUUID } from 'crypto';
+import { openAIChatWithSession } from '../utils/testHelpers';
+import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -203,6 +204,41 @@ test('3 Claude Code: echo hi is not denied', async () => {
   expect(r?.hookSpecificOutput?.permissionDecision).not.toBe('deny');
 });
 
+test('session selection changes the real hook and detach preserves workspace rules', async () => {
+  const text = NO_RM_HARNESS.replaceAll('no-rm', 'no-echo').replace('^rm ', '^echo ');
+  const name = 'no-echo.harness';
+  await fs.writeFile(path.join(workspacePath, name), text);
+  const target = { workspacePath, sessionId };
+  const change = {
+    version: 1,
+    revision: randomUUID(),
+    mode: 'enforce',
+    fileRef: { folder: 'workspace', name },
+    sourceDigest: createHash('sha256').update(text).digest('hex'),
+    ruleIds: ['no-echo'],
+  };
+  const channel = 'ai:session-harness';
+  expect(await invoke(channel, target)).toMatchObject({ baseLayers: 1, assignment: null });
+  // Accept only our two harness dialogs inside the temporary test application.
+  await electronApp.evaluate(({ dialog }) => {
+    const show = dialog.showMessageBox;
+    let left = 2;
+    dialog.showMessageBox = (async (...args: unknown[]) => {
+      const options = args.at(-1) as { message?: string };
+      if (options?.message !== 'Change live harness rules for this session?') return Reflect.apply(show, dialog, args);
+      if (!--left) dialog.showMessageBox = show;
+      return { response: 1, checkboxChecked: false };
+    }) as typeof show;
+  });
+  const saved = await invoke(channel, { ...target, expected: null, next: change });
+  expect((await pre('Bash', { command: 'echo hi' })).hookSpecificOutput.permissionDecisionReason).toContain('no-echo');
+  await invoke(channel, { ...target, expected: saved.assignment.revision, next: null });
+  expect((await pre('Bash', { command: 'echo hi' }))?.hookSpecificOutput?.permissionDecision).not.toBe('deny');
+  expect((await pre('Bash', { command: 'rm -rf build' })).hookSpecificOutput.permissionDecisionReason).toContain(
+    'no-rm',
+  );
+});
+
 test('4 Codex: the hook script denies rm -rf build with no-rm', async () => {
   const { codexHookScript, codexEnv } = await page.evaluate(
     (payload) => (window as any).electronAPI.invoke('test:harness-endpoints', payload),
@@ -290,4 +326,16 @@ test('6 OpenCode: the real CLI loads the plugin and posts its own process id', a
     child.kill();
     await fs.rm(otherFolder, { recursive: true, force: true }).catch(() => undefined);
   }
+});
+
+test('enabled Agent Harness plugin receives the current session toolbar slot', async () => {
+  test.skip(!process.env.NIMBALYST_E2E_EXTENSIONS_DIR, 'Requires a temporary directory with the enabled Agent Harness plugin.');
+  await openAIChatWithSession(page);
+  const chip = page.locator('.session-harness-slot .ah-chat-chip:visible').first();
+  await chip.click();
+  const menu = page.getByRole('dialog', { name: 'Session harness' });
+  await menu.getByLabel('Enforce', { exact: true }).check();
+  await expect(menu.getByLabel('no-rm', { exact: true })).toBeChecked();
+  await page.keyboard.press('Escape');
+  await expect(chip).toBeFocused();
 });

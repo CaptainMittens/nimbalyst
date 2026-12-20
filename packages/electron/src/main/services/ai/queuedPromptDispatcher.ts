@@ -1,6 +1,7 @@
 import type { DocumentContext } from '@nimbalyst/runtime/ai/server/types';
 import { attributeQueuedPrompt } from '@nimbalyst/runtime/ai/server/promptAttribution';
 import { releaseUndeliveredClaim } from './releaseUndeliveredClaim';
+import { isQueuePaused } from './queuePause';
 import { mergeClaimedRun, selectCoalescibleRun } from './coalesceQueuedPrompts';
 import {
   isSessionStopping,
@@ -387,7 +388,7 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
     const nextPrompt = run[0];
     logInfo(`[AIService] ${source}: processing prompt ${nextPrompt.id} for session ${sessionId}`);
 
-    if (options.signal?.aborted) return false;
+    if (options.signal?.aborted || isQueuePaused(sessionId)) return false;
     // #1744: nothing is claimed while a Stop is running. Its sweep owns what is
     // pending now; anything queued after the sweep is dispatched once it ends.
     if (isSessionStopping(sessionId)) {
@@ -411,7 +412,7 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
     // the row behind it forward would deliver the run out of order.
     const claimedRun = [claimedHead];
     for (const queued of run.slice(1)) {
-      if (options.signal?.aborted) break;
+      if (options.signal?.aborted || isQueuePaused(sessionId)) break;
       const claimedNext = await queueStore.claim(queued.id);
       if (!claimedNext) break;
       claimedRun.push(claimedNext);

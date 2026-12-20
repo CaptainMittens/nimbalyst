@@ -2,6 +2,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
+import { sessionHarness } from '../../../services/sessionHarnessBridge';
 import { AIInputControls } from '../AIInputControls';
 
 vi.mock('@nimbalyst/runtime/ui/icons/MaterialSymbol', () => ({
@@ -31,6 +32,22 @@ describe('AIInputControls harness picker', () => {
   });
 
   afterEach(cleanup);
+
+  it('binds the extension slot to an existing chat and retires the old identity on switch', () => {
+    const notify = vi.fn();
+    const unsubscribe = sessionHarness.subscribe(notify);
+    const view = render(<AIInputControls {...PROPS} workspacePath="/w" sessionId="first" sessionHasMessages />);
+    const first = sessionHarness.slots()[0];
+    expect(first).toMatchObject({ id: 'first', workspacePath: '/w' });
+    expect(first.row.isConnected).toBe(true);
+    view.rerender(<AIInputControls {...PROPS} workspacePath="/w" sessionId="second" sessionHasMessages />);
+    expect(sessionHarness.slots().map((slot) => slot.id)).toEqual(['second']);
+    expect(sessionHarness.slots()[0].key).not.toBe(first.key);
+    view.unmount();
+    expect(sessionHarness.slots()).toEqual([]);
+    expect(notify).toHaveBeenCalled();
+    unsubscribe();
+  });
 
   it('AIInputControls shows the picker with workspacePath set and no messages', () => {
     render(<AIInputControls {...PROPS} workspacePath="/w" sessionHasMessages={false} />);

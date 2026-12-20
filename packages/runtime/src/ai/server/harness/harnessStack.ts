@@ -22,10 +22,40 @@ export type HarnessLayer = {
   sha256: string;
   /** The full text of the file when the snapshot was taken. */
   text: string;
+  selection?: { mode: 'monitor' | 'enforce'; revision: string; ruleIds: string[]; role?: string };
 };
 
 /** The layers of one session, in order. */
-export type HarnessStack = { layers: HarnessLayer[] };
+export type HarnessStack = { layers: HarnessLayer[]; picker?: unknown };
+
+/** Filter only explicit toolbar layers. An invalid snapshot must never become an empty allow. */
+export function selectedHarness(layer: HarnessLayer, parsed: NonNullable<ReturnType<typeof parseHarness>['harness']>) {
+  const selection = layer.selection;
+  if (!selection) return parsed;
+  const { role, ruleIds, mode } = selection;
+  if (mode !== 'monitor' && mode !== 'enforce') throw new Error('Invalid harness mode.');
+  if (role && !Object.hasOwn(parsed.roles ?? {}, role)) throw new Error('Unknown harness role.');
+  const ids = new Set(ruleIds);
+  const eligible = (parsed.rules ?? []).filter((rule) => rule.when === 'before-tool');
+  if (eligible.some((rule) => rule.locked && !ids.has(rule.id)))
+    throw new Error('Include every locked before-tool rule.');
+  const rules = eligible.filter((rule) => ids.has(rule.id));
+  if (
+    !ids.size ||
+    ids.size !== ruleIds.length ||
+    rules.length !== ids.size ||
+    new Set(rules.map((r) => r.id)).size !== ids.size
+  )
+    throw new Error('Select valid, unique before-tool rules.');
+  for (const rule of rules) {
+    if (rule.when !== 'before-tool') continue;
+    const c = rule.if;
+    if (c.phase || c.phase_before) throw new Error('Live checks have no phase. Remove phase-dependent rules.');
+    if ((c.role || c.role_not) && !role) throw new Error('Choose a role for role-dependent rules.');
+    if (!Object.keys(c).length) throw new Error('Live rules require a condition.');
+  }
+  return { ...parsed, rules };
+}
 
 /** The exact warning text that `parseHarness` gives for an `extends` key. */
 const EXTENDS_WARNING = 'extends is not supported yet';
@@ -94,7 +124,7 @@ export function childStack(
   own: HarnessLayer | null,
 ): HarnessStack {
   const layers: HarnessLayer[] = parent.layers.map((layer) => ({ ...layer, source: 'parent' as const }));
-  if (workspaceDefault && !layers.some((layer) => layer.sha256 === workspaceDefault.sha256)) {
+  if (workspaceDefault && !layers.some((layer) => !layer.selection && layer.sha256 === workspaceDefault.sha256)) {
     layers.push(workspaceDefault);
   }
   if (own) layers.push(own);
@@ -130,6 +160,9 @@ export function forkStack(source: HarnessStack): HarnessStack {
  */
 export function stackHash(stack: HarnessStack): string {
   const hash = createHash('sha256');
-  for (const layer of stack.layers) hash.update(layer.sha256).update('\n');
+  for (const layer of stack.layers) {
+    hash.update(layer.sha256).update('\n');
+    if (layer.selection) hash.update(JSON.stringify(layer.selection)).update('\n');
+  }
   return hash.digest('hex');
 }

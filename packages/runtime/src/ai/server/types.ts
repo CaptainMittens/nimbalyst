@@ -562,6 +562,11 @@ export interface SessionData {
     contextWindow?: number;   // Max context window size for the model (legacy, use currentContext)
     categories?: TokenUsageCategory[]; // Breakdown parsed from /context output (legacy, use currentContext)
     costUSD?: number;         // Total cost in USD (from SDK modelUsage)
+    /** Local calendar days for completed turns. Never infer these from lifetime totals. */
+    dailyUsage?: {
+      sessionId: string;
+      days: Array<{ day: number; tokens?: number; costUSD?: number; unpriced: boolean }>;
+    };
     webSearchRequests?: number; // Number of web searches performed (from SDK modelUsage)
     // Current context window snapshot (from SDK modelUsage for Claude Code)
     // This is separate from cumulative tokens - resets on compaction

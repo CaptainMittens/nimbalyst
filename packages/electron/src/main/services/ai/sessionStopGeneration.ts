@@ -22,6 +22,13 @@
 const generations = new Map<string, number>();
 const inProgress = new Map<string, number>();
 const afterStop = new Map<string, Map<string, () => unknown>>();
+// Durable schedules must record a Stop before the next restart, even if the
+// user closes the window before the scheduler's next poll.
+const stopListeners = new Set<(sessionId: string) => void>();
+export function onSessionStop(listener: (sessionId: string) => void) {
+  stopListeners.add(listener);
+  return () => stopListeners.delete(listener);
+}
 
 /**
  * Begin a Stop. Call before the Stop's first await, and call the returned
@@ -31,6 +38,11 @@ const afterStop = new Map<string, Map<string, () => unknown>>();
 export function beginSessionStop(sessionId: string): () => void {
   generations.set(sessionId, (generations.get(sessionId) ?? 0) + 1);
   inProgress.set(sessionId, (inProgress.get(sessionId) ?? 0) + 1);
+  for (const listener of stopListeners) {
+    try { listener(sessionId); } catch (error) {
+      console.error('Could not persist a workflow Stop', error);
+    }
+  }
   let ended = false;
   return () => {
     if (ended) return;

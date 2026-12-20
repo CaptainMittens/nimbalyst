@@ -46,6 +46,7 @@ vi.mock('../../RepositoryManager', () => ({
   getQueuedPromptsStore: () => ({ failAllPendingForSession: async () => 0 }),
 }));
 
+import { writeSessionStack } from '../sessionHarnessStorage';
 import { SQLiteDatabase } from '../../../database/sqlite/SQLiteDatabase';
 import { createPGLiteSessionStore } from '../../PGLiteSessionStore';
 import {
@@ -105,6 +106,13 @@ describe.each(['pglite', 'sqlite'] as const)('harness stop SQL on %s', (backend)
   beforeEach(() => {
     clearHarnessStoppedFlag('h1');
     setHarnessInterrupter(async () => ({ success: true }));
+  });
+
+  it('replaces only the protected harness key of the requested session', async () => {
+    await insert('h1', { keep: 1, stoppedBy: { reason: 'paused' } });
+    await writeSessionStack('h1',{ layers: [] });
+    expect(await rawMetadata('h1')).toEqual({ keep: 1, stoppedBy: { reason: 'paused' }, harness: { layers: [] } });
+    await expect(writeSessionStack('absent', { layers: [] })).rejects.toThrow();
   });
 
   it('stop writes metadata.stoppedBy and keeps every other key', async () => {

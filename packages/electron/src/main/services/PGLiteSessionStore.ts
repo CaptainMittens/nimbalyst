@@ -32,6 +32,7 @@ import type {
 } from '@nimbalyst/runtime';
 import { filterSessionsForPersonalSync } from '@nimbalyst/runtime/sync';
 import { readSessionContextUsage } from '@nimbalyst/runtime/ai/sessionContextUsage';
+import { readDailyUsage } from './ai/tokenUsageAccumulation';
 
 type PGliteLike = {
   query<T = any>(sql: string, params?: any[]): Promise<{ rows: T[] }>;
@@ -938,7 +939,7 @@ export function createPGLiteSessionStore(
       // query off the raw log.
       const { rows } = await db.query<any>(
         `SELECT s.id, s.provider, s.model, s.session_type, s.mode, s.agent_role, s.created_by_session_id, s.title, s.workspace_id,
-                s.worktree_id, s.parent_session_id, s.created_at, s.updated_at, s.is_archived, s.is_pinned,
+                s.worktree_id, s.parent_session_id, s.created_at, s.updated_at, s.is_archived, s.is_pinned, s.status,
                 s.branched_from_session_id, s.branch_point_message_id, s.branched_at, ${sessionListMetadataSql()},
                 COALESCE(child_stats.child_count, 0) as child_count
          FROM ai_sessions s
@@ -1012,6 +1013,8 @@ export function createPGLiteSessionStore(
           // Linked tracker item IDs from metadata JSONB
           linkedTrackerItemIds: Array.isArray(metadata.linkedTrackerItemIds) ? metadata.linkedTrackerItemIds : undefined,
           contextUsage: readSessionContextUsage(metadata.tokenUsage),
+          ...(options?.includeDailyUsage && { dailyUsage: readDailyUsage(metadata.tokenUsage?.dailyUsage, row.id) }),
+          ...(options?.includeRecap && { recap: { updatedAt: toMillis(row.updated_at)!, error: row.status === 'error' } }),
         } satisfies SessionMeta & { hasPendingInteractivePrompt?: boolean; phase?: string; tags?: string[]; linkedTrackerItemIds?: string[] };
       });
       return sessions.sort((a, b) => b.updatedAt - a.updatedAt);

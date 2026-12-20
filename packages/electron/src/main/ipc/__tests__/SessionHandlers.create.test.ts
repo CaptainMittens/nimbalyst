@@ -34,9 +34,143 @@ vi.mock('@nimbalyst/runtime/plugins/DocumentLinkPlugin', () => ({}));
 
 import { getCachedUncommittedFiles } from '../../utils/gitUncommittedFiles';
 import { registerSessionHandlers } from '../SessionHandlers';
+import { resolveSenderRequestedWorkspace } from '../../window/windowState';
+import { listProjectRunSheets } from '../../services/runSheet/runSheetService';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { setQueuePaused } from '../../services/ai/queuePause';
+import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
+
+vi.mock('../../window/windowState', () => ({ resolveSenderRequestedWorkspace: vi.fn() }));
+vi.mock('../../services/runSheet/runSheetService', () => ({ listProjectRunSheets: vi.fn() }));
+
+const recap = vi.hoisted(() => ({ user: 'alice', files: new Map<string, unknown>() }));
+vi.mock('../../services/StytchAuthService', () => ({
+  getAuthState: () => ({ isAuthenticated: true, user: { user_id: recap.user } }),
+}));
+vi.mock('../../utils/privateSettingsStore', () => ({
+  default: class {
+    constructor(private options: {name: string}) {}
+    get(key: string) { return recap.files.get(this.options.name + ':' + key); }
+    set(key: string, value: unknown) { recap.files.set(this.options.name + ':' + key, value); }
+  },
+}));
 
 // The import runs at collection, outside any timeout; registration takes milliseconds.
 beforeAll(() => registerSessionHandlers());
+
+it('isolates recap reviews by account and project and rejects stale or unauthorized saves', async () => {
+  const call = (input = {}) => h.handlers.get('sessions:recap')!({}, {
+    workspacePath:'/one',account:'alice',action:'read', ...input,
+  });
+  vi.mocked(resolveSenderRequestedWorkspace).mockImplementation((_event, path) => path ?? null);
+  const entry = {id:'a', updatedAt:10, phase:'complete'};
+  const save = {action:'mark',revision:0,entries:[entry,{id:'b',updatedAt:1}]};
+  expect(await call()).toMatchObject({success:true,revision:0,entries:[]});
+  expect(await call(save)).toMatchObject({success:true,revision:1,lastReviewedAt:expect.any(Number)});
+  expect(await call(save)).toMatchObject({success:false});
+  expect(await call({...save,revision:1,entries:[{...entry,updatedAt:20}]})).toMatchObject({success:true});
+  expect(await call()).toMatchObject({entries:[{id:'a',updatedAt:20},{id:'b',updatedAt:1}]});
+  expect(await call({workspacePath:'/two'})).toMatchObject({entries:[]});
+  recap.user='bob';
+  expect(await call()).toMatchObject({success:false});
+  expect(await call({account:'bob'})).toMatchObject({entries:[]});
+  recap.user='alice';
+  vi.mocked(resolveSenderRequestedWorkspace).mockReturnValue(null);
+  expect(await call({...save,revision:2})).toMatchObject({success:false});
+});
+
+it('projects individual open requests only for eligible sessions in an authorized inbox', async () => {
+  const list = h.handlers.get('sessions:list')!;
+  const options = { includeRequests: true, includeUncommittedCounts: false };
+  const pending = { id: 'local', provider: 'claude-code', hasPendingInteractivePrompt: true };
+  const entries = [pending, { ...pending, id: 'remote', remoteHostDeviceId: 'other' },
+    { ...pending, id: 'archived', isArchived: true }, { ...pending, id: 'folder', sessionType: 'workstream' },
+    { ...pending, id: 'idle', hasPendingInteractivePrompt: false }];
+  const question = (id: string, status = 'running') => ({
+    type: 'tool_call', createdAt: new Date(3000),
+    toolCall: { toolName: 'mcp__nimbalyst__AskUserQuestion', providerToolCallId: id, status,
+      arguments: { questions: [{ question: 'Which layout?' }], unrelated: 'private payload' } },
+  });
+  const getViewMessages = vi.fn().mockResolvedValue([
+    question('abandoned'), {type:'user_message'}, question('first'), question('first'),
+    question('closed'), question('closed', 'completed'), question('second'),
+  ]);
+  const available = vi.spyOn(TranscriptMigrationRepository, 'hasService').mockReturnValue(true);
+  const service = vi.spyOn(TranscriptMigrationRepository, 'getService').mockReturnValue({getViewMessages} as never);
+  const sessions = vi.mocked(AISessionsRepository.list);
+  try {
+    vi.mocked(resolveSenderRequestedWorkspace).mockReturnValue(null);
+    expect((await list({}, '/project', options)).success).toBe(false);
+    vi.mocked(resolveSenderRequestedWorkspace).mockReturnValue('/project');
+    sessions.mockResolvedValueOnce(entries as never);
+    const board = await list({}, '/project', options);
+    expect(getViewMessages).toHaveBeenCalledTimes(1);
+    expect(getViewMessages).toHaveBeenCalledWith('local', 'claude-code');
+    const requests = board.sessions[0].requests;
+    expect(requests).toHaveLength(2);
+    expect(requests[0].summary).toContain('Which layout?');
+    expect(requests[0].key).not.toBe(requests[1].key);
+    expect(JSON.stringify(requests)).not.toContain('private payload');
+    sessions.mockResolvedValueOnce(entries as never);
+    expect((await list({}, '/project', {includeUncommittedCounts:false})).sessions[0].requests).toBeUndefined();
+    expect(getViewMessages).toHaveBeenCalledTimes(1);
+    sessions.mockResolvedValueOnce(entries as never);
+    getViewMessages.mockRejectedValueOnce(new Error('unavailable'));
+    const fallback = await list({}, '/project', options);
+    expect(fallback.sessions[0]).toMatchObject({hasPendingInteractivePrompt:true});
+    expect(fallback.sessions[0].requests).toBeUndefined();
+    sessions.mockResolvedValueOnce(entries as never);
+    getViewMessages.mockImplementationOnce(async () => {
+      vi.mocked(resolveSenderRequestedWorkspace).mockReturnValue(null);
+      return [question('private')];
+    });
+    expect(await list({}, '/project', options)).toMatchObject({success:false,sessions:[]});
+  } finally {
+    available.mockRestore();
+    service.mockRestore();
+  }
+});
+
+it('scopes queue controls to the requesting board and omits them from navigation', async () => {
+  const list = h.handlers.get('sessions:list')!;
+  const options = {includeControls:true, includeUncommittedCounts:false};
+  vi.mocked(resolveSenderRequestedWorkspace).mockReturnValue(null);
+  expect(await list({}, '/closed', options)).toMatchObject({success:false});
+  vi.mocked(resolveSenderRequestedWorkspace).mockReturnValue('/project');
+  const entries = [{id:'root',provider:'claude-code'},{id:'group',provider:'claude-code',sessionType:'workstream'}];
+  vi.mocked(AISessionsRepository.list).mockResolvedValueOnce(entries as never).mockResolvedValueOnce(entries as never);
+  setQueuePaused('root',true);
+  try {
+    const board = await list({},'/project',options);
+    expect(board.sessions[0].controls).toMatchObject({queuePaused:true,canRedirect:false});
+    expect(board.sessions[1].controls).toBeUndefined();
+    const navigation = await list({},'/project',{includeUncommittedCounts:false});
+    expect(navigation.sessions[0].controls).toBeUndefined();
+  } finally {setQueuePaused('root',false);}
+});
+
+it('rejects a daily usage read outside the window even without run sheets', async () => {
+  vi.mocked(resolveSenderRequestedWorkspace).mockReturnValue(null);
+  const result = await h.handlers.get('sessions:list')!({}, '/closed', { includeDailyUsage: true, includeUncommittedCounts: false });
+  expect(result).toMatchObject({ success: false, sessions: [] });
+});
+
+it('loads run sheets only for a project open in the requesting window', async () => {
+  const list = h.handlers.get('sessions:list')!;
+  const options = { includeRunSheets: true, includeUncommittedCounts: false };
+  vi.mocked(resolveSenderRequestedWorkspace).mockReturnValue(null);
+  expect(await list({}, '/elsewhere', options)).toMatchObject({ success: false });
+  expect(listProjectRunSheets).not.toHaveBeenCalled();
+  vi.mocked(resolveSenderRequestedWorkspace).mockReturnValue('/project');
+  vi.mocked(listProjectRunSheets).mockResolvedValue({ sheets: [], incomplete: false });
+  expect(await list({}, '/project', options)).toMatchObject({ success: true, runSheets: { sheets: [] } });
+  expect(listProjectRunSheets).toHaveBeenCalledOnce();
+  vi.mocked(listProjectRunSheets).mockImplementationOnce(async () => {
+    vi.mocked(resolveSenderRequestedWorkspace).mockReturnValue(null);
+    return { sheets: [], incomplete: false };
+  });
+  expect(await list({}, '/project', options)).toMatchObject({ success: false, sessions: [] });
+});
 
 it('serves navigation lists while a count-bearing request for the same workspace waits on Git', async () => {
   let release!: (files: Set<string>) => void;

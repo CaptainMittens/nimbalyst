@@ -6,6 +6,7 @@ import {
   agentBubbleStateAtom,
   agentSessionAttentionAtom,
   hasUnansweredInteractivePrompt,
+  findUnansweredInteractivePrompt,
   sessionHasPendingInteractivePromptAtom,
   sessionListWorkspaceAtom,
   sessionProcessingAtom,
@@ -129,6 +130,19 @@ describe('hasUnansweredInteractivePrompt', () => {
     toolCall: { toolName: 'mcp__nimbalyst__AskUserQuestion', ...(result ? { result } : {}) },
   });
   const userMessage = { type: 'user_message', text: 'what about X?' };
+
+  it('targets the newest answerable card, excluding closed, abandoned and recently answered permissions', () => {
+    const permission = {
+      type: 'interactive_prompt',
+      interactivePrompt: { promptType: 'permission_request', status: 'pending', requestId: 'p' },
+      toolCall: { toolName: 'ToolPermission' },
+    };
+    const closed = { ...permission, interactivePrompt: { ...permission.interactivePrompt, status: 'approved' } };
+    expect(findUnansweredInteractivePrompt([prompt(), userMessage, permission, closed])).toBe(2);
+    expect(findUnansweredInteractivePrompt([prompt(), userMessage, permission, closed], ['p'])).toBeNull();
+    expect(findUnansweredInteractivePrompt([prompt(), permission], ['p'])).toBe(0);
+    expect(findUnansweredInteractivePrompt([], [], 100)).toBe('live');
+  });
 
   it('is pending while an interactive tool call has no result', () => {
     expect(hasUnansweredInteractivePrompt([userMessage, prompt()])).toBe(true);

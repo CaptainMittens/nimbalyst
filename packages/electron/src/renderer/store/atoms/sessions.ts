@@ -362,7 +362,8 @@ export function isInteractivePromptTool(toolName: string): boolean {
 }
 
 /**
- * Whether any interactive prompt in this transcript is still answerable.
+ * Index of the newest answerable prompt, 'live' for a prompt that has
+ * arrived before its row, or null if none remain.
  *
  * "No result yet" is not sufficient on its own. Typing a new prompt while a
  * prompt widget is up aborts the turn, and the abort leaves the tool_use
@@ -379,7 +380,7 @@ export function isInteractivePromptTool(toolName: string): boolean {
  * backgrounded at the harness's 120s tool timeout outlives its turn and stays
  * answerable (see #1341 and `isStrandedPromptAck` in TranscriptProjector).
  */
-export function hasUnansweredInteractivePrompt(
+export function findUnansweredInteractivePrompt(
   messages: Array<{
     type?: string;
     createdAt?: Date;
@@ -388,12 +389,12 @@ export function hasUnansweredInteractivePrompt(
   }>,
   resolvedPermissions: readonly string[] = [],
   livePromptAt = 0,
-): boolean {
+): number | 'live' | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
     // Everything before the last user message was superseded by it.
     if (msg.type === 'user_message') {
-      return !!msg.createdAt && livePromptAt > new Date(msg.createdAt).getTime();
+      return msg.createdAt && livePromptAt > new Date(msg.createdAt).getTime() ? 'live' : null;
     }
     // A canonical permission can also carry a synthetic ToolPermission call.
     // Skip the entire row, and use the same fallback ID as ToolPermissionWidget.
@@ -404,16 +405,23 @@ export function hasUnansweredInteractivePrompt(
         : undefined;
     if (typeof requestId === 'string' && resolvedPermissions.includes(requestId)) continue;
     // Interactive prompts projected from canonical events
-    if (msg.type === 'interactive_prompt' && msg.interactivePrompt?.status === 'pending') return true;
+    if (msg.type === 'interactive_prompt' && msg.interactivePrompt?.status) {
+      if (msg.interactivePrompt.status === 'pending') return i;
+      continue;
+    }
     // Interactive tools stored as tool_calls (from TranscriptTransformer)
-    if (msg.toolCall?.toolName && isInteractivePromptTool(msg.toolCall.toolName) && !msg.toolCall.result) return true;
+    if (msg.toolCall?.toolName && isInteractivePromptTool(msg.toolCall.toolName) && !msg.toolCall.result) return i;
   }
-  return livePromptAt > 0;
+  return livePromptAt > 0 ? 'live' : null;
+}
+
+export function hasUnansweredInteractivePrompt(...args: Parameters<typeof findUnansweredInteractivePrompt>): boolean {
+  return findUnansweredInteractivePrompt(...args) !== null;
 }
 
 // A resolve event can beat the transcript update by several refreshes.
 // Keep a bounded history per session across transcript remounts.
-const recentPermissionAnswersAtom = atomFamily((_sessionId: string) => atom<string[]>([]));
+export const recentPermissionAnswersAtom = atomFamily((_sessionId: string) => atom<string[]>([]));
 
 // Only the badge disregards earlier live events. Voice mode still uses the
 // original prompt list, and the transcript can still show durable questions.

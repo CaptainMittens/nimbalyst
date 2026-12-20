@@ -38,6 +38,8 @@
  *     report whatever their ProtocolEvent usage carries.
  */
 import type { SessionData, StreamChunk } from '@nimbalyst/runtime/ai/server/types';
+import { z } from 'zod';
+import { usageDay, type DailyUsage } from '../../../shared/dailyUsage';
 
 export type StoredTokenUsage = NonNullable<SessionData['tokenUsage']>;
 type ChunkUsage = NonNullable<StreamChunk['usage']>;
@@ -69,7 +71,52 @@ function withCacheWriteSplit(current: StoredTokenUsage, usage: ChunkUsage | unde
   };
 }
 
-export interface ClaudeCodeTurnUsageInput {
+const usageSchema = z.object({
+  sessionId: z.string(),
+  days: z.array(z.object({
+    day: z.number().int(),
+    tokens: z.number().int().nonnegative().optional(),
+    costUSD: z.number().nonnegative().optional(),
+    unpriced: z.boolean(),
+  })).max(7),
+});
+
+export function readDailyUsage(raw: unknown, sessionId: string): DailyUsage | undefined {
+  if (!raw) return undefined;
+  const parsed = usageSchema.safeParse(raw);
+  if (!parsed.success || parsed.data.sessionId !== sessionId) return undefined;
+  if (new Set(parsed.data.days.map(d => d.day)).size !== parsed.data.days.length) return undefined;
+  return parsed.data;
+}
+
+interface UsageSource {
+  sessionId?: string;
+  now?: number;
+}
+
+// Keep a bounded snapshot on the existing tokenUsage write. Branches can copy
+// metadata, so never carry a different session's counters into a new turn.
+export function dailyCounters(base: StoredTokenUsage, source: UsageSource, tokens: number | undefined, models?: ModelUsage) {
+  const { sessionId, now = Date.now() } = source;
+  if (!sessionId) return {};
+  const day = usageDay(now);
+  const start = usageDay(now, 6);
+  const previous = readDailyUsage(base.dailyUsage, sessionId)?.days ?? [];
+  const days = previous.filter(row => row.day >= start && row.day < day);
+  const current = previous.find(row => row.day === day);
+  const prices = Object.values(models ?? {}).map(model => model.costUSD);
+  const reported = prices.filter((cost): cost is number => typeof cost === 'number' && Number.isFinite(cost) && cost >= 0);
+  const costUSD = reported.length ? reported.reduce((sum, cost) => sum + cost, current?.costUSD ?? 0) : current?.costUSD;
+  days.push({
+    day,
+    tokens: tokens === undefined ? current?.tokens : (current?.tokens ?? 0) + tokens,
+    costUSD,
+    unpriced: !!current?.unpriced || !reported.length || reported.length < prices.length,
+  });
+  return { dailyUsage: { sessionId, days: days.slice(-7) } };
+}
+
+export interface ClaudeCodeTurnUsageInput extends UsageSource {
   usage: ChunkUsage | undefined;
   modelUsage: ModelUsage;
   contextFillTokens: number | undefined;
@@ -87,7 +134,7 @@ export function accumulateClaudeCodeTurnUsage(
   // deduplicates by message.id. Do NOT sum modelUsage tokens for these -- the SDK
   // over-counts them from duplicated assistant events (each message is emitted 2-3x,
   // one event per content block), inflating the tooltip totals. See NIM-689.
-  // Cost still derives from modelUsage (the only per-model cost source; not displayed).
+  // Cost derives from modelUsage, the only per-model cost source.
   const newInputTokens = count(turn.usage?.input_tokens);
   const newOutputTokens = count(turn.usage?.output_tokens);
   let newCostUSD = 0;
@@ -102,6 +149,8 @@ export function accumulateClaudeCodeTurnUsage(
     ...withCache(base, count(turn.usage?.cache_read_input_tokens), count(turn.usage?.cache_creation_input_tokens)),
     ...withCacheWriteSplit(base, turn.usage),
     costUSD: (base.costUSD || 0) + newCostUSD,
+    ...dailyCounters(base, turn, turn.usage && newInputTokens + newOutputTokens +
+      count(turn.usage.cache_read_input_tokens) + count(turn.usage.cache_creation_input_tokens), turn.modelUsage),
     // Both figures go, not just the fill. The meter falls back to
     // cumulative `totalTokens` over whatever denominator survives,
     // so clearing the fill alone turns a stale 90% into a confident
@@ -119,7 +168,7 @@ export function accumulateClaudeCodeTurnUsage(
   };
 }
 
-export interface ProviderTurnUsageInput {
+export interface ProviderTurnUsageInput extends UsageSource {
   usage: ChunkUsage;
   /** True for 'openai-codex', whose usage is cumulative for the provider thread. */
   threadCumulative: boolean;
@@ -144,6 +193,9 @@ export function accumulateProviderTurnUsage(
 
   return {
     ...next,
+    ...dailyCounters(base, turn, next.inputTokens - base.inputTokens + next.outputTokens - base.outputTokens +
+      next.cacheReadInputTokens - count(base.cacheReadInputTokens) +
+      next.cacheCreationInputTokens - count(base.cacheCreationInputTokens)),
     // A compaction just replaced the conversation with a summary, so
     // every fill figure in hand describes context that no longer
     // exists -- including the one this chunk reports, which is read

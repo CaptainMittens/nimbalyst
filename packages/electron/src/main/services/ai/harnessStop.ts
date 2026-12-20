@@ -11,6 +11,7 @@
  * this module writes and clears the key with its own SQL, the way the extension owner
  * bag is written (`OWNER_METADATA_MERGE_SQL`).
  */
+import { isUpdatingHarness } from './sessionHarness';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { assertHarnessSupported, getSessionHarness } from '@nimbalyst/runtime/ai/server/harness';
@@ -268,6 +269,7 @@ export async function checkHarnessTurnGate(
   } else {
     await hydrateStoppedFlag(sessionId);
   }
+  if (isUpdatingHarness(sessionId)) throw new Error('Finish the harness change before sending a message.');
   if (isHarnessStopped(sessionId)) return 'stopped';
   assertHarnessSupported(provider, await getSessionHarness(sessionId));
   return 'ok';

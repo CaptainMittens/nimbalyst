@@ -207,6 +207,39 @@ describe('RichTranscriptView scroll-to-bottom overlay', () => {
     }
   });
 
+  it('respects a one-pixel trackpad scroll away from the bottom', () => {
+    const { scroller, scrollTo, pins, stream, resize } = mountStreaming();
+    scrollTo(2700);
+    const mark = pins.length;
+    fireEvent.wheel(scroller, { deltaY: -1 });
+    scrollTo(2699);
+    stream();
+    resize();
+    expect(pins.slice(mark)).toEqual([]);
+  });
+
+  it.each(['wheel', 'keyboard', 'drag'])('lets the reader leave a message jump by %s while streaming', (gesture) => {
+    const { scroller, pins, ref, scrollTo, stream, resize, JUMP_TARGET_OFFSET } = mountStreaming();
+    scrollTo(2700);
+    act(() => ref.current!.scrollToMessage(0));
+    scrollTo(JUMP_TARGET_OFFSET);
+    resize();
+    expect(pins.at(-1)).toBe(JUMP_TARGET_OFFSET);
+
+    const mark = pins.length;
+    if (gesture === 'wheel') fireEvent.wheel(scroller, { deltaY: -234 });
+    if (gesture === 'keyboard') fireEvent.keyDown(scroller, { key: 'PageDown' });
+    if (gesture === 'drag') fireEvent.pointerDown(scroller);
+    expect(vlistState.scrollToIndex).toHaveBeenLastCalledWith(0, {
+      align: 'start', offset: JUMP_TARGET_OFFSET, smooth: true,
+    });
+    scrollTo(JUMP_TARGET_OFFSET + (gesture === 'wheel' ? -234 : 234));
+    if (gesture === 'drag') fireEvent.pointerUp(window);
+    stream();
+    resize();
+    expect(pins.slice(mark)).toEqual([]);
+  });
+
   it('drops an outstanding jump when the reader returns to the end mid-stream', () => {
     const { container, pins, ref, scrollTo, stream, resize, JUMP_TARGET_OFFSET } = mountStreaming();
     scrollTo(2700);

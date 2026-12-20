@@ -1,5 +1,6 @@
 import { track } from '../../analytics/track';
 import { RemoteSessionTranscript } from './RemoteSessionTranscript';
+import { useCommandCenterRequest } from './useCommandCenterRequest';
 /**
  * SessionTranscript - Encapsulated transcript + input for a single session
  *
@@ -400,7 +401,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   const inputRef = useRef<AIInputRef>(null);
   // Guards the await between Enter and the composer clearing against a second send.
   const submittingRef = useRef(false);
-  const transcriptPanelRef = useRef<{ scrollToMessage: (index: number) => void; scrollToTop: () => void }>(null);
+  const transcriptPanelRef = useRef<{ scrollToMessage: (index: number, toolCallId?: string) => void; scrollToTop: () => void }>(null);
   const loadToolCallDiffs = useCallback(
     (toolCallItemId: string, toolCallTimestamp?: number): Promise<ToolCallDiffLoadResult> =>
       window.electronAPI.invoke(
@@ -2511,6 +2512,8 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     transcriptPanelRef.current?.scrollToMessage(targetIdx);
     setScrollToTeammate(null);
   }, [scrollToTeammate, setScrollToTeammate, sessionId, messages]);
+
+  useCommandCenterRequest(workspacePath, sessionId, sessionData, transcriptPanelRef);
 
   // Scroll-to-message: when PromptQuickOpen selects a prompt, scroll to the
   // matching user message by timestamp.
