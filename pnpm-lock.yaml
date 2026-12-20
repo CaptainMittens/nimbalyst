@@ -763,6 +763,9 @@ importers:
       chokidar:
         specifier: ^4.0.3
         version: 4.0.3
+      dagre-d3-es:
+        specifier: 7.0.14
+        version: 7.0.14
       diff:
         specifier: ^5.2.0
         version: 5.2.2

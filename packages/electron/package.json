@@ -90,6 +90,7 @@
     "better-sqlite3": "13.0.3",
     "chardet": "^2.1.1",
     "chokidar": "^4.0.3",
+    "dagre-d3-es": "7.0.14",
     "diff": "^5.2.0",
     "electron-log": "^5.4.3",
     "electron-store": "^8.2.0",
