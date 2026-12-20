@@ -198,8 +198,10 @@ describe('TrackerQuickCreatePopup', () => {
 
     // The whole point of the feature: still up, still on Bug, ready for the next
     // one — no second trip through the type picker.
-    const next = screen.getByTestId('tracker-quick-create-title') as HTMLInputElement;
-    expect(next.value).toBe('');
+    // The title clears in a later React render, so wait for it.
+    await waitFor(() => {
+      expect((screen.getByTestId('tracker-quick-create-title') as HTMLInputElement).value).toBe('');
+    });
     expect(screen.getByTestId('tracker-quick-create-type-chip').textContent).toContain('Bug');
   });
 

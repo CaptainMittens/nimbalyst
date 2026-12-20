@@ -107,7 +107,8 @@ it('opens the section Trash from the Pages sidebar and restores a page with what
   const rows = [...dialog.querySelectorAll('[data-trash-document-id]')];
   expect(rows.map((row) => row.getAttribute('data-trash-document-id'))).toEqual(['orphan', 'arch']);
   const archRow = within(rows[1] as HTMLElement);
-  archRow.getByText(/Other Person/);
+  // The member name loads after the row first renders.
+  await archRow.findByText(/Other Person/);
   archRow.getByText(/1 page inside/);
 
   await act(async () => { fireEvent.click(archRow.getByRole('button', { name: 'Restore' })); });

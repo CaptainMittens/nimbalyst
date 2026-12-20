@@ -63,11 +63,12 @@ describe('AccountOrgList', () => {
       'app-settings:get',
       ORG_WELCOME_DISMISSED_SETTING_KEY,
     ));
-    expect(invoke).toHaveBeenCalledWith(
+    // The route is written after the get resolves, so wait for it too.
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith(
       'app-settings:set',
       ORG_WINDOW_PENDING_ROUTE_SETTING_KEY,
       pendingGeneralRoute('org-1'),
-    );
+    ));
     // NIM-2322: Manage administers in place. The queued destination is still
     // written, so opening the organization's messages later lands on #general.
     await waitFor(() => expect(openDialog).toHaveBeenCalledWith(

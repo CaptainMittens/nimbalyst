@@ -84,7 +84,8 @@ describe('CommentThread', () => {
 
     await waitFor(() => screen.getByTestId('comment-row-msg-001'));
     expect(screen.getByTestId('comment-row-msg-003').getAttribute('data-actor-kind')).toBe('agent');
-    screen.getByTestId('comment-composer-input');
+    // The composer mounts in a later render than the rows, so wait for it.
+    await screen.findByTestId('comment-composer-input');
   });
 
   it('renders no reactions affordance at all when the adapter omits react', async () => {
@@ -172,6 +173,7 @@ describe('CommentThread', () => {
     const { fixtureAdapter } = renderThread();
     await waitFor(() => screen.getByTestId('comment-row-msg-001'));
 
+    await screen.findByTestId('comment-composer-input');
     typeIntoComposer('ack');
     fireEvent.click(screen.getByTestId('comment-composer-send'));
 
@@ -190,13 +192,15 @@ describe('CommentThread', () => {
     };
     renderThread({ adapter });
     await waitFor(() => screen.getByTestId('comment-thread-empty'));
+    await screen.findByTestId('comment-composer-input');
 
     typeIntoComposer('accepted optimistically');
     fireEvent.click(screen.getByTestId('comment-composer-send'));
 
     await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
     expect(screen.getByTestId('comment-row-pending').textContent).toContain('Sending');
-    expect(composerText()).toBe('');
+    // The composer clears in a later render than the create call.
+    await waitFor(() => expect(composerText()).toBe(''));
   });
 
   it('restores a persisted conversation draft after unmount and clears it on send', async () => {
@@ -316,8 +320,9 @@ describe('CommentThread', () => {
     renderThread({ capabilities: READ_ONLY_CAPABILITIES });
     await waitFor(() => screen.getByTestId('comment-row-msg-001'));
 
+    const title = await screen.findByTestId('comment-composer-restriction-title');
     expect(screen.queryByTestId('comment-composer-input')).toBeNull();
-    expect(screen.getByTestId('comment-composer-restriction-title').textContent).toContain('read-only');
+    expect(title.textContent).toContain('read-only');
   });
 });
 
@@ -461,6 +466,7 @@ describe('CommentThread scroll position', () => {
     // to the end, or the message you just wrote is off screen.
     list.scrollTop = 0;
     fireEvent.scroll(list);
+    await screen.findByTestId('comment-composer-input');
     typeIntoComposer('ack');
     fireEvent.click(screen.getByTestId('comment-composer-send'));
 

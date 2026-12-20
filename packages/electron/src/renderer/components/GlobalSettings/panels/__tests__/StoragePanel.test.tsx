@@ -646,7 +646,8 @@ describe('StoragePanel storage accounting', () => {
     const analyze = await screen.findByTestId('storage-analyze');
     expect(screen.queryByTestId('storage-analysis')).toBeNull();
     fireEvent.click(analyze);
-    expect((await screen.findByTestId('storage-analysis-progress')).textContent).toContain('25%');
+    // The percentage arrives with the first progress poll, after the box first shows.
+    await waitFor(() => expect(screen.getByTestId('storage-analysis-progress').textContent).toContain('25%'));
     expect((screen.getByTestId('storage-analyze') as HTMLButtonElement).disabled).toBe(true);
 
     pending.resolve(ANALYSIS);
@@ -787,7 +788,7 @@ describe('StoragePanel storage accounting', () => {
     confirmMock.mockResolvedValue(true);
     render(<StoragePanel />);
     fireEvent.click(await screen.findByTestId('storage-analyze'));
-    expect((await screen.findByTestId('storage-analysis-progress')).textContent).toContain('Measuring tables and indexes');
+    await waitFor(() => expect(screen.getByTestId('storage-analysis-progress').textContent).toContain('Measuring tables and indexes'));
 
     fireEvent.click(screen.getByTestId('storage-cleanup-estimate'));
     fireEvent.click(await screen.findByTestId('storage-cleanup-run'));

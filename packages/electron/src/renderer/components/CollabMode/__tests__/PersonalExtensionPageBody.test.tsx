@@ -6,7 +6,7 @@
  */
 import React, { useEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import type { EditorHost } from '@nimbalyst/runtime';
 
 const onEdit = vi.fn();
@@ -71,7 +71,8 @@ describe('PersonalExtensionPageBody', () => {
         page={{ title: 'Architecture', documentType: 'excalidraw', fileExtension: '.excalidraw' }}
       />,
     );
-    expect((await screen.findByTestId('stub-drawing')).textContent).toBe('{"elements":[1]}');
+    // The stub shows an empty div first and fills it once the content loads.
+    await waitFor(() => expect(screen.getByTestId('stub-drawing').textContent).toBe('{"elements":[1]}'));
     await vi.waitFor(() => expect(onEdit).toHaveBeenCalledWith('{"elements":[1,2]}'));
     await new Promise((resolve) => setTimeout(resolve, 900));
     expect(onEdit).toHaveBeenCalledTimes(1);

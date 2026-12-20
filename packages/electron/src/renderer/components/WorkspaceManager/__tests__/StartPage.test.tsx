@@ -49,6 +49,7 @@ const { ONBOARDING_SETUP_DRAFT_KEY } = await import('../../../utils/onboardingCo
 const { Provider } = await import('jotai');
 const { store } = await import('@nimbalyst/runtime/store');
 const { EmptyWindowApp } = await import('../EmptyWindowApp');
+const { openSettingsCommandAtom } = await import('../../../store/atoms/settingsNavigation');
 const { windowModeAtom } = await import('../../../store/atoms/windowMode');
 
 const recent = [{ path: '/projects/alpha', name: 'alpha', lastOpened: Date.now(), exists: true }];
@@ -58,6 +59,8 @@ beforeEach(() => {
   ipc.results.clear();
   settingsProps.length = 0;
   window.localStorage.clear();
+  // An earlier test leaves a command here; the shell ignores a command with the same timestamp.
+  store.set(openSettingsCommandAtom, null);
   api.workspaceManager.getRecentWorkspaces.mockResolvedValue([]);
   api.workspaceManager.openWorkspace.mockResolvedValue({ success: true, action: 'adopted' });
 });
@@ -128,7 +131,7 @@ describe('StartPage for a returning user', () => {
 
     await waitFor(() => expect(api.workspaceManager.openWorkspace).toHaveBeenCalledWith('/projects/alpha', { method: 'recent' }));
     expect(screen.queryByRole('radio', { name: /developer/i })).toBeNull();
-    expect(events('start_page_shown')).toEqual([{ setupPending: false, recentCountBucket: '1-3' }]);
+    await waitFor(() => expect(events('start_page_shown')).toEqual([{ setupPending: false, recentCountBucket: '1-3' }]));
   });
 
   it('reaches Remove from Recent from the row menu button, not only by right-click', async () => {

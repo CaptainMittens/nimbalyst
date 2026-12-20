@@ -253,9 +253,13 @@ describe("export menu item", () => {
     // export of the same animation succeed, and nothing on screen would show
     // that it had regressed.
     const harness = hostHarness({ existingExport: { sha256: "abc123" } });
-    render(<AnimationEditor host={harness.host} />);
+    const view = render(<AnimationEditor host={harness.host} />);
 
-    await waitFor(() => expect(harness.menuItems.length).toBeGreaterThan(0));
+    // The menu is registered before the file loads; export only after the document shows.
+    await waitFor(() => {
+      expect(harness.menuItems.length).toBeGreaterThan(0);
+      expect(view.container.querySelector(".anim-track")).not.toBeNull();
+    });
     clickMenuItem(harness.menuItems, "Export as HTML…");
 
     await waitFor(() => expect(harness.fsWrite).toHaveBeenCalledTimes(1));

@@ -44,6 +44,8 @@ it('edits the inspected instructions, retains custom text while off, and restore
   await waitFor(() => expect(invoke).toHaveBeenCalledWith('mcp-config:set-claude-instructions', 'claude-code', off, saved, '/project'));
   fireEvent.click(await screen.findByRole('button', { name: 'Turn on' }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith('mcp-config:set-claude-instructions', 'claude-code', saved, off, '/project'));
+  // Restore sends the current preference as "previous", so wait until the panel shows it as on.
+  await screen.findByRole('button', { name: 'Turn off' });
   fireEvent.click(await screen.findByRole('button', { name: 'Restore default' }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith('mcp-config:set-claude-instructions', 'claude-code', { enabled: true }, saved, '/project'));
 });

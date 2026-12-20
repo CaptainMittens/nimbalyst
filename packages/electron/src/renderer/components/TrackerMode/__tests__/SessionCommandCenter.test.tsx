@@ -1429,6 +1429,8 @@ describe('AI Command Center', () => {
     await screen.findByRole('button', { name: 'Needs me · 0' });
     expect(screen.getAllByText('Required before')).toHaveLength(2);
     ui = 'checked';
+    // Refresh stays disabled until the first reload ends, so wait for it to be enabled.
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await screen.findByText('0 of 4 sessions');
     expect(navigateToNotificationSession).not.toHaveBeenCalled();
