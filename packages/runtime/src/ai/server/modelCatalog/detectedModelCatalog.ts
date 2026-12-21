@@ -31,6 +31,19 @@ import {
 /** A saved list older than this is still served, and marked stale. */
 export const SAVED_LIST_STALE_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * A mark from `requestExplicitCheck` works for this long. A mark that nobody
+ * used must not start a vendor check later.
+ */
+const EXPLICIT_MARK_MS = 30_000;
+
+/**
+ * A run, or a source factory, that has not ended after this long counts as
+ * failed, so one stuck source cannot hold its provider or the queue. It is
+ * longer than every source's own limit (Claude 20 s, Codex 15 s, agy 10 s).
+ */
+const RUN_TIMEOUT_MS = 60_000;
+
 export interface ModelCatalogPersistence {
   loadAll(): { lists: SavedModelList[]; firstSeen: FirstSeenRecord[] };
   saveList(record: SavedModelList): void;
@@ -118,8 +131,11 @@ const sources = new Map<string, SourceFactory>();
 const detectionsInFlight = new Map<string, Promise<DetectionResult>>();
 /** One `checkProvider` per provider at a time, so callers that share a check announce once. */
 const checksInFlight = new Map<string, Promise<DetectionResult>>();
-/** Providers whose next `runDetection` counts as a click (`requestExplicitCheck`). */
-const explicitChecks = new Set<string>();
+/**
+ * Providers whose next `runDetection` counts as a click, and when the click
+ * came (`requestExplicitCheck`).
+ */
+const explicitChecks = new Map<string, number>();
 const backgroundQueue: BackgroundRequest[] = [];
 let drainingBackgroundQueue = false;
 
@@ -170,15 +186,18 @@ export function hasDetectionSource(provider: string): boolean {
 /**
  * Mark the next `runDetection` for this provider as a click: it runs even when
  * auto-check is off, and the mark is used up. "Check now" sets it, then makes
- * the registry read the provider's models again.
+ * the registry read the provider's models again. The mark lasts 30 seconds. If
+ * the read never reaches `runDetection`, a later ordinary read must not use it.
+ * The age of a mark comes from the wall clock, not from a `now` argument.
  */
 export function requestExplicitCheck(provider: string): void {
-  explicitChecks.add(provider);
+  explicitChecks.set(provider, Date.now());
 }
 
 /**
  * Check one source and record the result. Never throws. Two callers for the same
- * provider share one run.
+ * provider share one run. A run that has not ended after 60 seconds counts as
+ * `check-failed`, so one stuck source cannot hold its provider.
  *
  * With auto-check off, a run that is not explicit does not call the source (and
  * does not ask for its cache key): it returns the state as it is, so a cold read
@@ -199,7 +218,9 @@ export function runDetection(
   options: { explicit?: boolean } = {}
 ): Promise<DetectionResult> {
   const { provider } = source;
-  const marked = explicitChecks.delete(provider);
+  const markedAt = explicitChecks.get(provider);
+  explicitChecks.delete(provider);
+  const marked = markedAt !== undefined && Date.now() - markedAt <= EXPLICIT_MARK_MS;
 
   const running = detectionsInFlight.get(provider);
   if (running) return running;
@@ -221,16 +242,32 @@ async function detectAndRecord(
   now: number | undefined
 ): Promise<DetectionResult> {
   const { provider } = source;
+  const deadline = startDeadline(RUN_TIMEOUT_MS);
   let cacheKey: string | undefined;
-  let models: DetectedModelRecord[];
   try {
-    cacheKey = await source.getCacheKey();
-    models = await source.detect();
+    cacheKey = await Promise.race([source.getCacheKey(), deadline.expired]);
+    const models = await Promise.race([source.detect(), deadline.expired]);
+    getEntry(provider).checking = false;
+    return recordReportedList(provider, models, { cacheKey, persist: true }, now);
   } catch (thrown) {
     return recordFailedRun(provider, cacheKey, toDetectionError(thrown), now);
+  } finally {
+    deadline.clear();
   }
-  getEntry(provider).checking = false;
-  return recordReportedList(provider, models, { cacheKey, persist: true }, now);
+}
+
+/**
+ * A promise that fails after `ms`, and a way to stop its timer. One deadline
+ * covers the cache key and the detection together. Every path of a run calls
+ * `clear`. A late answer from a source that was cut off is dropped.
+ */
+function startDeadline(ms: number): { expired: Promise<never>; clear: () => void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    const message = `The check did not finish within ${ms / 1000} seconds`;
+    timer = setTimeout(() => reject(new ModelDetectionError('check-failed', message)), ms);
+  });
+  return { expired, clear: () => clearTimeout(timer) };
 }
 
 function recordFailedRun(
@@ -253,6 +290,8 @@ function recordFailedRun(
  * Check the provider's registered source, as a click does, and announce when
  * the list in use changed. It runs at once, even when auto-check is off.
  * With no registered source it returns the current state and changes nothing.
+ * A source factory that has not answered after 60 seconds counts as
+ * `check-failed`, as a run does.
  */
 export function checkProvider(provider: string, now?: number): Promise<DetectionResult> {
   const factory = sources.get(provider);
@@ -271,11 +310,15 @@ async function checkWithFactory(
   factory: SourceFactory,
   now: number | undefined
 ): Promise<DetectionResult> {
+  // The factory has its own deadline. The run that follows starts another one.
+  const deadline = startDeadline(RUN_TIMEOUT_MS);
   let source: DetectionSource;
   try {
-    source = await factory();
+    source = await Promise.race([factory(), deadline.expired]);
   } catch (thrown) {
     return { state: recordCheckFailure(provider, toDetectionError(thrown), now), changed: false };
+  } finally {
+    deadline.clear();
   }
   const result = await runDetection(source, now, { explicit: true });
   if (result.changed) {
@@ -318,9 +361,15 @@ async function drainBackgroundQueue(): Promise<void> {
   drainingBackgroundQueue = true;
   try {
     for (let request = backgroundQueue.shift(); request; request = backgroundQueue.shift()) {
-      const answered = isAnswered(request);
-      if (!answered && isBackgroundCheckDue(request.provider, request.maxAgeMs, request.now)) {
-        await checkProvider(request.provider, request.now);
+      // One request that throws must not stop the requests behind it.
+      try {
+        const answered = isAnswered(request);
+        if (!answered && isBackgroundCheckDue(request.provider, request.maxAgeMs, request.now)) {
+          await checkProvider(request.provider, request.now);
+        }
+      } catch (thrown) {
+        const label = `[DetectedModelCatalog] background check for ${request.provider} failed:`;
+        console.error(label, thrown);
       }
     }
   } finally {
@@ -333,6 +382,12 @@ async function drainBackgroundQueue(): Promise<void> {
  * refresh) or that a check found. `persist: false` keeps the list out of the
  * store, for a provider that saves its own. Returns whether the list in use
  * changed; the caller decides whether to announce.
+ *
+ * A list that is not an array of records with a string `rowId`, and a list with
+ * no models, is a failed check: the list in use stays, nothing is saved, and the
+ * attempt is recorded. Nothing changes before that test. Keys with the value
+ * `undefined` are dropped from each record, as the JSON store drops them, so a
+ * list equals its saved copy.
  */
 export function recordReportedList(
   provider: string,
@@ -340,20 +395,32 @@ export function recordReportedList(
   options: { cacheKey: string; persist: boolean },
   now?: number
 ): DetectionResult {
+  const problem = listProblem(models);
+  if (problem) return recordFailedRun(provider, options.cacheKey, problem, now);
+
   const at = now ?? Date.now();
   const entry = getEntry(provider);
   const before = servedModels(entry);
+  // Everything that can throw runs before the first change of state.
+  const records = models.map(withoutUndefined);
+  const seen = updateFirstSeen(entry.firstSeen, provider, records, at);
 
   // The store gets the list only when something changed, plus once every 24 h so
   // that its refreshedAt stays true to the data.
-  const list: SavedModelList = { version: 1, provider, cacheKey: options.cacheKey, refreshedAt: at, models };
+  const list: SavedModelList = {
+    version: 1,
+    provider,
+    cacheKey: options.cacheKey,
+    refreshedAt: at,
+    models: records,
+  };
   const { stored } = entry;
   const needsSave =
     options.persist &&
     (stored === null ||
       stored.cacheKey !== list.cacheKey ||
       at - stored.refreshedAt > SAVED_LIST_STALE_MS ||
-      !isDeepStrictEqual(stored.models, models));
+      !isDeepStrictEqual(stored.models, records));
   entry.list = list;
   entry.listIsForOtherKey = false;
   if (needsSave) {
@@ -361,7 +428,6 @@ export function recordReportedList(
     callHost('saveList', undefined, () => deps.persistence.saveList(list));
   }
 
-  const seen = updateFirstSeen(entry.firstSeen, provider, models, at);
   if (!isDeepStrictEqual(entry.firstSeen, seen.record)) {
     entry.firstSeen = seen.record;
     callHost('saveFirstSeen', undefined, () => deps.persistence.saveFirstSeen(seen.record));
@@ -372,7 +438,7 @@ export function recordReportedList(
     callHost('onNewModels', undefined, () => deps.onNewModels(provider, seen.addedIds));
   }
   notifyStatusChanged(provider);
-  return { state: buildState(provider, entry, at), changed: !isDeepStrictEqual(before, models) };
+  return { state: buildState(provider, entry, at), changed: !isDeepStrictEqual(before, records) };
 }
 
 /** Record a failed check. The list in use stays; only the status changes. */
@@ -517,6 +583,33 @@ function buildState(provider: string, entry: ProviderEntry, now: number): Catalo
       ...(attempt?.failure ? { message: attempt.failure.message } : {}),
     },
   };
+}
+
+/**
+ * Why a reported list cannot be used, or null when it can. A list with no
+ * models is not a success.
+ */
+function listProblem(models: unknown): ModelDetectionError | null {
+  if (!Array.isArray(models) || !models.every(isModelRecord)) {
+    const message = 'The tool returned models in a format the app cannot read';
+    return new ModelDetectionError('check-failed', message);
+  }
+  if (models.length === 0) {
+    return new ModelDetectionError('check-failed', 'The tool listed no models');
+  }
+  return null;
+}
+
+function isModelRecord(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  return typeof (value as { rowId?: unknown }).rowId === 'string';
+}
+
+/** A copy of the record without the keys whose value is `undefined`. */
+function withoutUndefined(record: DetectedModelRecord): DetectedModelRecord {
+  return Object.fromEntries(
+    Object.entries(record).filter(([, value]) => value !== undefined)
+  ) as unknown as DetectedModelRecord;
 }
 
 function toDetectionError(thrown: unknown): ModelDetectionError {

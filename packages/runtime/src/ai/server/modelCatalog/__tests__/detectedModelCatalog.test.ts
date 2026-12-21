@@ -172,6 +172,17 @@ describe('first seen and the New tag', () => {
     expect(back.state.status.newModelIds).toEqual([MYTHOS]);
     expect(deps.onNewModels).toHaveBeenCalledTimes(1);
   });
+
+  it('treats a first-seen record with no ids as no baseline', async () => {
+    const empty: FirstSeenRecord = { version: 1, provider: 'claude-code', firstSeen: {}, picked: [], names: {} };
+    configure({ firstSeen: [empty] });
+    const { state } = await runDetection(source([rec(OPUS), rec(MYTHOS)]), T0);
+    expect(state.status.newModelIds).toEqual([]);
+    expect(deps.onNewModels).not.toHaveBeenCalled();
+    expect(deps.persistence.saveFirstSeen).toHaveBeenCalledWith(
+      expect.objectContaining({ firstSeen: { [OPUS]: 0, [MYTHOS]: 0 } })
+    );
+  });
 });
 
 describe('saved list', () => {
@@ -274,6 +285,16 @@ describe('saved list', () => {
     expect(deps.persistence.saveList).toHaveBeenCalledTimes(2);
   });
 
+  it('drops keys that are undefined, so a list equals its saved copy', async () => {
+    // The store is JSON, so the saved copy has no key for an absent field.
+    configure({ lists: [saved([rec(OPUS)])] });
+    const withUndefined = { ...rec(OPUS), description: undefined, resolvedModel: undefined };
+    const { state, changed } = await runDetection(source([withUndefined]), T0);
+    expect(changed).toBe(false);
+    expect(deps.persistence.saveList).not.toHaveBeenCalled();
+    expect(state.models).toStrictEqual([rec(OPUS)]);
+  });
+
   it('records a reported list without saving it when persist is false', () => {
     const { state, changed } = recordReportedList(
       'opencode',
@@ -369,6 +390,126 @@ describe('failures', () => {
   });
 });
 
+describe('lists that cannot be used', () => {
+  const NOT_READABLE = 'The tool returned models in a format the app cannot read';
+  const NO_MODELS = 'The tool listed no models';
+  const asList = (value: unknown) => value as DetectedModelRecord[];
+
+  it.each([
+    ['something that is not an array', null],
+    ['a string', 'claude-code:opus'],
+    ['an array with a null item', [rec(OPUS), null]],
+    ['a record whose rowId is not a string', [{ ...rec(OPUS), rowId: 7 }]],
+  ])('records %s as check-failed and changes nothing else', async (_name, bad) => {
+    configure({ lists: [saved([rec(OPUS)])] });
+    const { state, changed } = await runDetection(source(() => Promise.resolve(asList(bad))), T0);
+    expect(state.status).toMatchObject({
+      state: 'check-failed',
+      message: NOT_READABLE,
+      origin: 'saved',
+      checking: false,
+      checkedAt: T0,
+    });
+    expect(idsOf(state.models)).toEqual([OPUS]);
+    expect(changed).toBe(false);
+    expect(deps.persistence.saveList).not.toHaveBeenCalled();
+    expect(deps.persistence.saveFirstSeen).not.toHaveBeenCalled();
+    expect(deps.onNewModels).not.toHaveBeenCalled();
+    // One status call when the check starts and one when it ends.
+    expect(deps.onStatusChanged).toHaveBeenCalledTimes(2);
+    // Every reader still works.
+    expect(getModelSourceStatuses()).toHaveLength(1);
+    expect(decorateCatalogRows('claude-code', [row(OPUS)], T0)).toEqual([row(OPUS)]);
+  });
+
+  it('records a bad list as an attempt, so the age rule holds the next background check back', async () => {
+    const s = source(() => Promise.resolve(asList(null)));
+    registerDetectionSource('claude-code', () => s);
+    const { state } = await checkProvider('claude-code', T0);
+    expect(state.status.state).toBe('check-failed');
+    expect(deps.onListChanged).not.toHaveBeenCalled();
+
+    requestBackgroundCheck('claude-code', HOUR, T0 + 1);
+    await settle();
+    expect(s.detect).toHaveBeenCalledTimes(1);
+  });
+
+  it('records an error from the record step as check-failed and changes no state', async () => {
+    configure({ lists: [saved([rec(OPUS)])] });
+    const unreadable = {
+      rowId: 'claude-code:x',
+      model: 'x',
+      get displayName(): string {
+        throw new Error('cannot read this record');
+      },
+    };
+    const { state, changed } = await runDetection(source([unreadable]), T0);
+    expect(state.status).toMatchObject({
+      state: 'check-failed',
+      message: 'cannot read this record',
+      origin: 'saved',
+    });
+    expect(idsOf(state.models)).toEqual([OPUS]);
+    expect(changed).toBe(false);
+    expect(deps.persistence.saveList).not.toHaveBeenCalled();
+    expect(deps.persistence.saveFirstSeen).not.toHaveBeenCalled();
+  });
+
+  it('records a bad or empty list that a provider reports by itself as check-failed', () => {
+    for (const [bad, message] of [
+      [null, NOT_READABLE],
+      [[], NO_MODELS],
+    ] as const) {
+      const { state, changed } = recordReportedList(
+        'copilot-cli',
+        asList(bad),
+        { cacheKey: 'bin', persist: false },
+        T0
+      );
+      expect(state.status).toMatchObject({ state: 'check-failed', message, origin: 'built-in', checkedAt: T0 });
+      expect(changed).toBe(false);
+    }
+    expect(deps.persistence.saveFirstSeen).not.toHaveBeenCalled();
+    expect(deps.onNewModels).not.toHaveBeenCalled();
+  });
+
+  it('treats an empty list as check-failed, and the next real list is still the silent baseline', async () => {
+    const empty = await runDetection(source([]), T0);
+    expect(empty.state.status).toMatchObject({
+      state: 'check-failed',
+      message: NO_MODELS,
+      origin: 'built-in',
+      checkedAt: T0,
+    });
+    expect(empty.state.models).toBeNull();
+    expect(empty.changed).toBe(false);
+    expect(deps.persistence.saveList).not.toHaveBeenCalled();
+    expect(deps.persistence.saveFirstSeen).not.toHaveBeenCalled();
+
+    const real = await runDetection(source([rec(OPUS), rec(MYTHOS)]), T0 + 1);
+    expect(real.state.status).toMatchObject({ state: 'up-to-date', newModelIds: [] });
+    expect(deps.onNewModels).not.toHaveBeenCalled();
+    expect(deps.persistence.saveFirstSeen).toHaveBeenCalledWith(
+      expect.objectContaining({ firstSeen: { [OPUS]: 0, [MYTHOS]: 0 } })
+    );
+  });
+
+  it('keeps the good list in use when a later list is empty', async () => {
+    await runDetection(source([rec(OPUS)]), T0);
+    const { state, changed } = await runDetection(source([]), T0 + 1);
+    expect(state.status).toMatchObject({
+      state: 'check-failed',
+      message: NO_MODELS,
+      origin: 'saved',
+      refreshedAt: T0,
+    });
+    expect(idsOf(state.models)).toEqual([OPUS]);
+    expect(changed).toBe(false);
+    expect(deps.persistence.saveList).toHaveBeenCalledTimes(1);
+    expect(deps.persistence.saveFirstSeen).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('retained models', () => {
   it('brings back a retained id as unavailable', async () => {
     await runDetection(source([rec(OPUS), rec(OPUS_5, 'Opus 5')]), T0);
@@ -432,6 +573,24 @@ describe('auto-check gate', () => {
 
     await runDetection(s, T0 + 2, { explicit: true });
     expect(s.detect).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets a mark work for 30 seconds and no longer', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(T0);
+    configure({ autoCheck: false });
+    const s = source([rec(OPUS)]);
+
+    requestExplicitCheck('claude-code');
+    vi.setSystemTime(T0 + 30_000);
+    await runDetection(s, T0 + 30_000);
+    expect(s.detect).toHaveBeenCalledTimes(1);
+
+    // A mark that nobody used must not start a vendor check later.
+    requestExplicitCheck('claude-code');
+    vi.setSystemTime(T0 + 60_001);
+    await runDetection(s, T0 + 60_001);
+    expect(s.detect).toHaveBeenCalledTimes(1);
   });
 
   it('runs checkProvider even when auto-check is off', async () => {
@@ -655,5 +814,153 @@ describe('background checks', () => {
     await settle();
     expect(waiting.detect).toHaveBeenCalledTimes(2);
     expect(busy.detect).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the queue going when one request throws', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const next = source([rec('openai:gpt-6')], 'k1', 'openai');
+    // A factory that returns nothing makes the check itself throw.
+    registerDetectionSource('claude-code', () => undefined as never);
+    registerDetectionSource('openai', () => next);
+
+    requestBackgroundCheck('claude-code', 0, T0);
+    requestBackgroundCheck('openai', 0, T0);
+    await settle();
+    expect(next.detect).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalledWith(expect.stringContaining('claude-code'), expect.any(Error));
+  });
+});
+
+describe('a run that never ends', () => {
+  const hang = () => new Promise<DetectedModelRecord[]>(() => undefined);
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(T0);
+  });
+
+  it('fails the run after 60 seconds, then lets the next provider run', async () => {
+    const stuck = source(hang, 'k1', 'claude-code');
+    const next = source([rec('openai:gpt-6')], 'k1', 'openai');
+    registerDetectionSource('claude-code', () => stuck);
+    registerDetectionSource('openai', () => next);
+
+    requestBackgroundCheck('claude-code', 0);
+    requestBackgroundCheck('openai', 0);
+    await settle();
+    expect(stuck.detect).toHaveBeenCalledTimes(1);
+    expect(getCatalogState('claude-code').status.checking).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(getCatalogState('claude-code').status.checking).toBe(true);
+    expect(next.detect).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(getCatalogState('claude-code').status).toMatchObject({
+      state: 'check-failed',
+      message: 'The check did not finish within 60 seconds',
+      checking: false,
+      checkedAt: T0 + 60_000,
+    });
+    expect(next.detect).toHaveBeenCalledTimes(1);
+  });
+
+  it('cuts off a cache key that never arrives in the same 60 seconds', async () => {
+    const noKey = { ...source([rec(OPUS)]), getCacheKey: () => new Promise<string>(() => undefined) };
+    const run = runDetection(noKey, T0);
+    await settle();
+    await vi.advanceTimersByTimeAsync(60_000);
+    const { state } = await run;
+    expect(noKey.detect).not.toHaveBeenCalled();
+    expect(state.status).toMatchObject({
+      state: 'check-failed',
+      message: 'The check did not finish within 60 seconds',
+      checking: false,
+    });
+  });
+
+  it('starts a new run after the cut-off instead of joining the dead one', async () => {
+    let calls = 0;
+    const s = source(() => (calls++ === 0 ? hang() : Promise.resolve([rec(OPUS)])));
+    registerDetectionSource('claude-code', () => s);
+
+    void checkProvider('claude-code');
+    await settle();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle();
+
+    const second = checkProvider('claude-code');
+    await settle();
+    expect(s.detect).toHaveBeenCalledTimes(2);
+    expect(idsOf((await second).state.models)).toEqual([OPUS]);
+  });
+
+  it('holds one timer while a run is open and none after it ends, whichever way it ends', async () => {
+    const gate = Promise.withResolvers<DetectedModelRecord[]>();
+    const run = runDetection(source(() => gate.promise), T0);
+    await settle();
+    expect(vi.getTimerCount()).toBe(1);
+    gate.resolve([rec(OPUS)]);
+    await run;
+    expect(vi.getTimerCount()).toBe(0);
+
+    await runDetection(source(new Error('boom')), T0 + 1);
+    expect(vi.getTimerCount()).toBe(0);
+    await runDetection(source(() => Promise.resolve(null as never)), T0 + 2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('cuts off a source factory that never resolves, then lets the next provider run', async () => {
+    let calls = 0;
+    const factory = vi.fn(() =>
+      calls++ === 0 ? new Promise<DetectionSource>(() => undefined) : source([rec(OPUS)])
+    );
+    const next = source([rec('openai:gpt-6')], 'k1', 'openai');
+    registerDetectionSource('claude-code', factory);
+    registerDetectionSource('openai', () => next);
+
+    requestBackgroundCheck('claude-code', 0);
+    requestBackgroundCheck('openai', 0);
+    await settle();
+    expect(factory).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(next.detect).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(getCatalogState('claude-code').status).toMatchObject({
+      state: 'check-failed',
+      message: 'The check did not finish within 60 seconds',
+      checkedAt: T0 + 60_000,
+    });
+    expect(next.detect).toHaveBeenCalledTimes(1);
+
+    // The provider is free again: a click calls the factory a second time.
+    const again = await checkProvider('claude-code');
+    expect(factory).toHaveBeenCalledTimes(2);
+    expect(idsOf(again.state.models)).toEqual([OPUS]);
+  });
+
+  it('holds one timer while a factory is pending and none after it ends, whichever way it ends', async () => {
+    const gate = Promise.withResolvers<DetectionSource>();
+    registerDetectionSource('claude-code', () => gate.promise);
+    const click = checkProvider('claude-code', T0);
+    await settle();
+    expect(vi.getTimerCount()).toBe(1);
+    gate.resolve(source([rec(OPUS)]));
+    await click;
+    expect(vi.getTimerCount()).toBe(0);
+
+    registerDetectionSource('claude-code', () => {
+      throw new Error('no settings');
+    });
+    await checkProvider('claude-code', T0 + 1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    registerDetectionSource('claude-code', () => Promise.reject(new Error('no settings')));
+    await checkProvider('claude-code', T0 + 2);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
