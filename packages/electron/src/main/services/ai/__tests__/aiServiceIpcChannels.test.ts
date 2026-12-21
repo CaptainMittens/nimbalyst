@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { handoffContext, handoffPrompt } from '../../../../shared/commandCenterHandoff';
@@ -107,6 +107,15 @@ import { registerModelHandlers } from '../ipc/registerModelHandlers';
 import { registerProjectSettingsHandlers } from '../ipc/registerProjectSettingsHandlers';
 import { registerExtensionChatHandlers } from '../ipc/registerExtensionChatHandlers';
 import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
+import {
+  configureDetectedModelCatalog,
+  getCatalogState,
+  resetDetectedModelCatalogForTests,
+} from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
+import type { FirstSeenRecord, SavedModelList } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
+import type { AIModel } from '@nimbalyst/runtime/ai/server/types';
+import type { ProviderConfig } from '../../../../shared/settings/keys';
+import { createModelCatalogSettingsHooks } from '../modelCatalogSettings';
 import { windows, windowStates } from '../../../window/windowState';
 import type { AIServiceContext } from '../ipc/AIServiceContext';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
@@ -229,6 +238,8 @@ const EXPECTED_CHANNELS: Record<string, string[]> = {
     'ai:getAgentWorkflows',
     'ai:getSlashCommands',
     'ai:getModels',
+    'ai:getModelSourceStatuses',
+    'ai:markModelPicked',
     'mcp:applyDiff:result',
   ],
   registerProjectSettingsHandlers: [
@@ -303,8 +314,230 @@ describe('AIService IPC registrars', () => {
     for (const register of Object.values(REGISTRARS)) {
       register(stubContext);
     }
-    expect(registered).toHaveLength(81);
-    expect(new Set(registered).size).toBe(81);
+    expect(registered).toHaveLength(83);
+    expect(new Set(registered).size).toBe(83);
+  });
+});
+
+describe('model catalog handlers', () => {
+  const now = Date.now();
+  const savedLists: SavedModelList[] = [
+    {
+      version: 1,
+      provider: 'claude-code',
+      cacheKey: 'claude 2.1.0 subscription',
+      refreshedAt: now,
+      models: [
+        { rowId: 'claude-code:opus', model: 'opus', displayName: 'Opus' },
+        { rowId: 'claude-code:opus-5', model: 'opus-5', displayName: 'Opus 5' },
+      ],
+    },
+    {
+      version: 1,
+      provider: 'copilot-cli',
+      cacheKey: 'copilot 1.0.0',
+      refreshedAt: now,
+      models: [{ rowId: 'copilot-cli:gpt-6', model: 'gpt-6', displayName: 'GPT 6' }],
+    },
+  ];
+  // `opus` came with the silent first check. `opus-5` appeared a moment ago and nobody picked it yet.
+  const firstSeen: FirstSeenRecord = {
+    version: 1,
+    provider: 'claude-code',
+    firstSeen: { 'claude-code:opus': 0, 'claude-code:opus-5': now },
+    picked: [],
+    names: { 'claude-code:opus': 'Opus', 'claude-code:opus-5': 'Opus 5', 'claude-code:retired': 'Retired model' },
+  };
+  // What the user uses. The tool no longer lists `retired`. `copilot-cli:gpt` is the "Latest" row of GPT 6.
+  const retained: Record<string, string[]> = {
+    'claude-code': ['claude-code:retired'],
+    'copilot-cli': ['copilot-cli:gpt'],
+    opencode: ['opencode:gone'],
+  };
+  const claudeRows = [
+    { id: 'claude-code:opus', name: 'Opus', provider: 'claude-code' },
+    { id: 'claude-code:opus-5', name: 'Opus 5', provider: 'claude-code' },
+  ] as const;
+  let providerSettings: Record<string, unknown>;
+  // What the catalog asks for the models that the user uses. Most tests give it the
+  // fixed answer above. The tests about the settings rules put the real hooks here.
+  let retainedIds: (provider: string) => string[];
+  const ctx = { getNormalizedProviderSettings: () => providerSettings } as unknown as AIServiceContext;
+
+  function useRealSettingsHooks(defaultModel: string) {
+    retainedIds = createModelCatalogSettingsHooks({
+      getDefaultModel: () => defaultModel,
+      getProviderConfig: (provider) => providerSettings[provider] as ProviderConfig | undefined,
+      saveProviderConfig: vi.fn(),
+    }).getRetainedModelIds;
+  }
+
+  beforeEach(() => {
+    providerSettings = {};
+    retainedIds = (provider) => retained[provider] ?? [];
+    configureDetectedModelCatalog({
+      persistence: { loadAll: () => ({ lists: savedLists, firstSeen: [firstSeen] }), saveList: vi.fn(), saveFirstSeen: vi.fn() },
+      getRetainedModelIds: (provider) => retainedIds(provider),
+      isAutoCheckEnabled: () => false,
+      onNewModels: vi.fn(),
+      onListChanged: vi.fn(),
+      onStatusChanged: vi.fn(),
+    });
+    registerModelHandlers(ctx);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetDetectedModelCatalogForTests();
+  });
+
+  it.each(['ai:getModels', 'ai:getAllModels'])(
+    '%s tags a new model, keeps a model the user uses but the tool dropped, and leaves a provider without a detected list as it was',
+    async (channel) => {
+      const opencodeRows = [{ id: 'opencode:turbo', name: 'Turbo', provider: 'opencode' }] as const;
+      providerSettings = { opencode: { enabled: true } };
+      vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([...claudeRows, ...opencodeRows]);
+
+      const response = await handlers.get(channel)!({ sender: {} });
+
+      expect(response.success).toBe(true);
+      expect(response.grouped['claude-code']).toEqual([
+        { id: 'claude-code:opus', name: 'Opus', provider: 'claude-code' },
+        { id: 'claude-code:opus-5', name: 'Opus 5', provider: 'claude-code', isNew: true },
+        { id: 'claude-code:retired', name: 'Retired model', provider: 'claude-code', unavailable: true },
+      ]);
+      expect(response.grouped.opencode).toEqual(opencodeRows);
+      // The flat list holds the offered rows only, as it did before the catalog.
+      // Its readers treat every row in it as a real model.
+      expect(response.models.map((model: { id: string }) => model.id)).toEqual([
+        'claude-code:opus',
+        'claude-code:opus-5',
+        'opencode:turbo',
+      ]);
+    }
+  );
+
+  // The picker adds a "Latest" row for a versioned model. A default model that
+  // is that row is offered, so the catalog must not mark it as gone.
+  it('ai:getModels does not mark a "Latest" row that the user uses as no longer offered', async () => {
+    providerSettings = { 'copilot-cli': { enabled: true } };
+    vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([
+      { id: 'copilot-cli:gpt-6', name: 'GPT 6', provider: 'copilot-cli' },
+    ]);
+
+    const response = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(response.grouped['copilot-cli']).toEqual([
+      { id: 'copilot-cli:gpt-6', name: 'GPT 6', provider: 'copilot-cli' },
+      { id: 'copilot-cli:gpt', name: 'Latest (GPT 6)', provider: 'copilot-cli', resolvedModelId: 'copilot-cli:gpt-6' },
+    ]);
+  });
+
+  // `listEnabledModels` puts the "Latest" rows after the rows of every provider.
+  // The flat list keeps that order, as it did before the catalog.
+  it('ai:getModels returns the flat list as listEnabledModels built it', async () => {
+    providerSettings = { 'copilot-cli': { enabled: true }, opencode: { enabled: true } };
+    vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([
+      { id: 'copilot-cli:gpt-6', name: 'GPT 6', provider: 'copilot-cli' },
+      { id: 'opencode:turbo', name: 'Turbo', provider: 'opencode' },
+    ]);
+
+    const response = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(response.models.map((model: { id: string }) => model.id)).toEqual([
+      'copilot-cli:gpt-6',
+      'opencode:turbo',
+      'copilot-cli:gpt',
+    ]);
+  });
+
+  // Settings lists the rows that the tool reports, with no "Latest" rows. A default
+  // model that is a "Latest" id is still offered in the pickers, so Settings must
+  // not show a row that says it is gone.
+  it('ai:getAllModels does not mark a "Latest" id that the user uses as no longer offered', async () => {
+    providerSettings = { 'copilot-cli': { enabled: true } };
+    vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([
+      { id: 'copilot-cli:gpt-6', name: 'GPT 6', provider: 'copilot-cli' },
+    ]);
+
+    const response = await handlers.get('ai:getAllModels')!({ sender: {} });
+
+    expect(response.grouped['copilot-cli']).toEqual([
+      { id: 'copilot-cli:gpt-6', name: 'GPT 6', provider: 'copilot-cli' },
+    ]);
+  });
+
+  // The pickers show no "Latest" row for a family without a current model. There
+  // the user's id is gone, and Settings says so.
+  it.each<[string, AIModel[]]>([
+    ['no model of the family is offered', [{ id: 'copilot-cli:turbo', name: 'Turbo', provider: 'copilot-cli' }]],
+    [
+      'the only model of the family is deprecated',
+      [{ id: 'copilot-cli:gpt-5', name: 'GPT 5', provider: 'copilot-cli', status: 'deprecated' }],
+    ],
+  ])('ai:getAllModels still marks a "Latest" id as no longer offered when %s', async (_label, rows) => {
+    providerSettings = { 'copilot-cli': { enabled: true } };
+    vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue(rows);
+
+    const response = await handlers.get('ai:getAllModels')!({ sender: {} });
+
+    expect(response.grouped['copilot-cli']).toEqual([
+      ...rows,
+      { id: 'copilot-cli:gpt', name: 'copilot-cli:gpt', provider: 'copilot-cli', unavailable: true },
+    ]);
+  });
+
+  // The enabled list leaves `opus-5` out, so the picker does not show it while the
+  // tool offers it. A "no longer offered" row for it would be false.
+  it('ai:getModels shows no row for a default model that the enabled list leaves out while the tool offers it', async () => {
+    providerSettings = { 'claude-code': { enabled: true, models: ['claude-code:opus'] } };
+    useRealSettingsHooks('claude-code:opus-5');
+    vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([...claudeRows]);
+
+    const response = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(response.grouped['claude-code']).toEqual([{ id: 'claude-code:opus', name: 'Opus', provider: 'claude-code' }]);
+  });
+
+  it('ai:getModels brings back a default model that the enabled list holds when the tool no longer lists it', async () => {
+    providerSettings = { 'claude-code': { enabled: true, models: ['claude-code:opus', 'claude-code:retired'] } };
+    useRealSettingsHooks('claude-code:retired');
+    vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([claudeRows[0]]);
+
+    const response = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(response.grouped['claude-code']).toEqual([
+      { id: 'claude-code:opus', name: 'Opus', provider: 'claude-code' },
+      { id: 'claude-code:retired', name: 'Retired model', provider: 'claude-code', unavailable: true },
+    ]);
+  });
+
+  it('ai:getModelSourceStatuses returns the status of every source', async () => {
+    const response = await handlers.get('ai:getModelSourceStatuses')!({});
+
+    expect(response.success).toBe(true);
+    expect(response.statuses).toHaveLength(2);
+    expect(response.statuses).toContainEqual(
+      expect.objectContaining({ provider: 'claude-code', state: 'saved-list', newModelIds: ['claude-code:opus-5'] })
+    );
+    expect(response.statuses).toContainEqual(
+      expect.objectContaining({ provider: 'copilot-cli', state: 'saved-list', newModelIds: [] })
+    );
+  });
+
+  it('ai:markModelPicked clears the New tag first, then announces the provider so open menus drop it', async () => {
+    const newIdsAtAnnouncement: Array<{ provider: string; newModelIds: string[] }> = [];
+    const stopListening = ModelRegistry.onCatalogChanged((provider) =>
+      newIdsAtAnnouncement.push({ provider, newModelIds: getCatalogState(provider).status.newModelIds })
+    );
+    try {
+      const response = await handlers.get('ai:markModelPicked')!({}, 'claude-code', 'claude-code:opus-5');
+
+      expect(response).toEqual({ success: true });
+      expect(newIdsAtAnnouncement).toEqual([{ provider: 'claude-code', newModelIds: [] }]);
+    } finally {
+      stopListening();
+    }
   });
 });
 

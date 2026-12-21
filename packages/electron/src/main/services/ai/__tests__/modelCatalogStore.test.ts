@@ -3,11 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { app } from 'electron';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import type { z } from 'zod';
 import type { FirstSeenRecord, SavedModelList } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
 import {
   createModelCatalogPersistence,
+  firstSeenRecordSchema,
   openModelCatalogStore,
+  savedModelListSchema,
   type KeyValueStore,
 } from '../modelCatalogStore';
 
@@ -52,6 +55,16 @@ function firstSeenRecord(provider: string): FirstSeenRecord {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+// A schema drops every key that it does not name. A field that someone adds to
+// the catalog types, and not here, would save without an error and be gone after
+// the next start. These lines fail the typecheck when a schema and its type differ.
+describe('the store schemas', () => {
+  it('describe the same shapes as the catalog types', () => {
+    expectTypeOf<z.infer<typeof savedModelListSchema>>().toEqualTypeOf<SavedModelList>();
+    expectTypeOf<z.infer<typeof firstSeenRecordSchema>>().toEqualTypeOf<FirstSeenRecord>();
+  });
 });
 
 describe('createModelCatalogPersistence', () => {

@@ -2,6 +2,7 @@
  * Registry of available AI models with dynamic fetching
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { LMSTUDIO_DEFAULT_BASE_URL } from './providers/lmStudioDefaults';
 import { registerModelEffortLevels } from './effortLevels';
 import {
@@ -147,7 +148,12 @@ export class ModelRegistry {
             refreshedAt: Date.now(),
           });
           this.cachedModels.set(provider, models);
-          if (provider === 'openai-codex') registerModelEffortLevels(models);
+          if (provider === 'openai-codex' || isClaudeCodeFamily(provider)) registerModelEffortLevels(models);
+          // A refresh that replaced a served list with a different one tells the
+          // open menus. A cold read has no list to differ from, so it stays quiet.
+          if (staleModels && !isDeepStrictEqual(this.pickerRows(staleModels), this.pickerRows(models))) {
+            this.announceCatalogChanged(provider);
+          }
         }
         return models;
       })
@@ -365,6 +371,15 @@ export class ModelRegistry {
   /** Drop the provider's cached catalog and announce the change. */
   static notifyCatalogChanged(provider: AIProviderType): void {
     this.clearCache(provider);
+    this.announceCatalogChanged(provider);
+  }
+
+  /**
+   * Announce a changed catalog and keep the cache. For a change that the cache
+   * already holds: the model detection found a different list, or a background
+   * refresh stored one. `notifyCatalogChanged` is for a cache that is wrong.
+   */
+  static announceCatalogChanged(provider: AIProviderType): void {
     for (const listener of this.catalogListeners) {
       try {
         listener(provider);
@@ -372,6 +387,11 @@ export class ModelRegistry {
         console.error('[ModelRegistry] catalog listener failed:', error);
       }
     }
+  }
+
+  /** What a menu shows of each row. Two lists with the same rows here need no re-read. */
+  private static pickerRows(models: AIModel[]) {
+    return models.map(({ id, name, unavailable }) => ({ id, name, unavailable: unavailable === true }));
   }
 
   /**

@@ -9,9 +9,54 @@ import { resolveProviderEnabled } from '.././modelEnablementFilter';
 import { listEnabledModels } from '../enabledModelCatalog';
 import { installModelCatalogBroadcast } from '../modelMenuDiscovery';
 import { type AIServiceContext } from './AIServiceContext';
-import { ModelRegistry, ProviderFactory } from '@nimbalyst/runtime/ai/server';
-import { type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
+import { ProviderFactory } from '@nimbalyst/runtime/ai/server';
+import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
+import {
+  decorateCatalogRows,
+  getModelSourceStatuses,
+  markModelPicked,
+} from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
+import { modelFamilies } from '@nimbalyst/runtime/ai/modelFamilies';
+import { type AIModel, type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
 import { BrowserWindow } from 'electron';
+
+/**
+ * Take out the unavailable row of a "Latest (X)" id that the pickers still offer.
+ * Settings lists the rows that the tool reports, so it has no "Latest" rows. A
+ * default model that is such a "Latest" id has no row there, and the catalog would
+ * mark it as gone. A family with no current model keeps its row.
+ */
+function withoutOfferedFamilyIds(offered: AIModel[], decorated: AIModel[]): AIModel[] {
+  const familyIds = new Set<string>();
+  for (const [id, best] of modelFamilies(offered, () => true)) {
+    if (best) familyIds.add(id);
+  }
+  return decorated.filter((model) => !(model.unavailable && familyIds.has(model.id)));
+}
+
+/**
+ * Group the rows by provider, and pass each provider's rows through the
+ * detected-model catalog first. The catalog adds the New tag, and it brings back
+ * a model that the user uses but the tool no longer lists, marked unavailable.
+ * A provider with no detected list keeps its rows as they are.
+ *
+ * Only the grouped rows get this. The flat `models` list of each handler stays
+ * the list of offered rows, because its readers treat every row as a real model.
+ *
+ * `listsFamilies` says whether the rows hold the "Latest (X)" rows of the
+ * pickers (`ai:getModels` does, `ai:getAllModels` does not).
+ */
+function groupWithCatalog(models: AIModel[], listsFamilies: boolean): Record<string, AIModel[]> {
+  const grouped: Record<string, AIModel[]> = {};
+  for (const model of models) {
+    (grouped[model.provider] ??= []).push(model);
+  }
+  for (const [provider, offered] of Object.entries(grouped)) {
+    const decorated = decorateCatalogRows(provider, offered);
+    grouped[provider] = listsFamilies ? decorated : withoutOfferedFamilyIds(offered, decorated);
+  }
+  return grouped;
+}
 
 /**
  * Model catalog and per-provider capability listings.
@@ -76,13 +121,7 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
     }
 
     // Group ALL models by provider (for configuration UI)
-    const grouped: Record<string, any[]> = {};
-    for (const model of allModels) {
-      if (!grouped[model.provider]) {
-        grouped[model.provider] = [];
-      }
-      grouped[model.provider].push(model);
-    }
+    const grouped = groupWithCatalog(allModels, false);
 
     return {
       success: true,
@@ -191,14 +230,10 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
         workspacePath,
       });
 
-    // Group ENABLED models by provider (not all models)
-    const grouped: Record<string, any[]> = {};
-    for (const model of enabledModels) {
-      if (!grouped[model.provider]) {
-        grouped[model.provider] = [];
-      }
-      grouped[model.provider].push(model);
-    }
+    // Group ENABLED models by provider (not all models). The catalog tags and
+    // restores rows after the enabled filter and the "Latest" family rows, so a
+    // family id that the user picked is not mistaken for a model that went away.
+    const grouped = groupWithCatalog(enabledModels, true);
 
     // Debug logging - uncomment if needed. ai:getModels is called on every
     // model-picker render, and this dumps the whole claude-code model array
@@ -223,6 +258,20 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
       providerLabels,
       providerIcons
     };
+  });
+
+  // What each model source last reported, for Settings and the picker.
+  safeHandle('ai:getModelSourceStatuses', async () => {
+    return { success: true, statuses: getModelSourceStatuses() };
+  });
+
+  // The user picked a model. Clear its New tag, then tell the open menus. The
+  // provider id comes from the renderer; extension provider ids are valid at
+  // runtime, but the registry types the built-in ones.
+  safeHandle('ai:markModelPicked', async (_event, provider: string, rowId: string) => {
+    markModelPicked(provider, rowId);
+    ModelRegistry.announceCatalogChanged(provider as AIProviderType);
+    return { success: true };
   });
 
   // MCP integration for applyDiff results

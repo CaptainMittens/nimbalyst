@@ -9,8 +9,9 @@
  * logged anywhere. It is now driven off `AI_PROVIDER_TYPES`, and this pins that
  * so a future provider cannot be added to the union and forgotten here.
  */
-import { describe, expect, it, vi, afterEach } from 'vitest';
+import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest';
 
+import { getAvailableEffortLevels, getRegisteredEffortLevels, resetModelEffortLevelsForTests } from '../effortLevels';
 import { ModelRegistry } from '../ModelRegistry';
 import { LMStudioProvider } from '../providers/LMStudioProvider';
 import { AI_PROVIDER_TYPES, type AIModel, type AIProviderType } from '../types';
@@ -187,6 +188,134 @@ describe('ModelRegistry catalog cache', () => {
     expect(await ModelRegistry.getModelsForProvider('openai', undefined, 'new-key'))
       .toEqual([model('openai', 'new')]);
     expect(fetchFresh).toHaveBeenCalledTimes(2);
+  });
+
+  describe('announcing a changed list', () => {
+    let seen: string[];
+    let stopListening: () => void;
+
+    beforeEach(() => {
+      seen = [];
+      stopListening = ModelRegistry.onCatalogChanged((provider) => seen.push(provider));
+    });
+
+    afterEach(() => {
+      stopListening();
+    });
+
+    // A cold read, then a second read after the cache expired. The second read
+    // serves the old list and refreshes in the background.
+    async function readThenRefresh(refreshed: AIModel[]): Promise<AIModel[]> {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-20T12:00:00Z'));
+      vi.spyOn(registryInternals, 'fetchFreshModels')
+        .mockResolvedValueOnce([model('openai', 'gpt-6')])
+        .mockResolvedValueOnce(refreshed);
+
+      await ModelRegistry.getModelsForProvider('openai', undefined, 'key');
+      expect(seen).toEqual([]);
+
+      vi.advanceTimersByTime(60 * 60 * 1000);
+      return ModelRegistry.getModelsForProvider('openai', undefined, 'key', undefined, { awaitRefresh: true });
+    }
+
+    it('announces once when a background refresh changes the list', async () => {
+      const refreshed = await readThenRefresh([model('openai', 'gpt-6'), model('openai', 'gpt-7')]);
+
+      expect(refreshed.map((m) => m.id)).toEqual(['openai:gpt-6', 'openai:gpt-7']);
+      expect(seen).toEqual(['openai']);
+      // The cache already holds the new list when the announcement goes out.
+      expect(ModelRegistry.getCachedModels('openai')).toEqual(refreshed);
+    });
+
+    it.each([
+      ['a renamed model', [{ ...model('openai', 'gpt-6'), name: 'GPT 6 (new name)' }]],
+      ['a model that is no longer offered', [{ ...model('openai', 'gpt-6'), unavailable: true }]],
+      ['a model that left the list', [model('openai', 'gpt-5')]],
+    ])('announces for %s', async (_label, refreshed) => {
+      await readThenRefresh(refreshed);
+
+      expect(seen).toEqual(['openai']);
+    });
+
+    it('does not announce when the refreshed list shows the same rows', async () => {
+      // New row objects, and a field that the picker does not show.
+      await readThenRefresh([{ ...model('openai', 'gpt-6'), maxTokens: 400_000 }]);
+
+      expect(seen).toEqual([]);
+    });
+
+    it('does not announce when a newer clear made the refresh obsolete', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-20T12:00:00Z'));
+      let resolveRefresh!: (models: AIModel[]) => void;
+      const pendingRefresh = new Promise<AIModel[]>((resolve) => {
+        resolveRefresh = resolve;
+      });
+      vi.spyOn(registryInternals, 'fetchFreshModels')
+        .mockResolvedValueOnce([model('openai', 'gpt-6')])
+        .mockReturnValueOnce(pendingRefresh);
+
+      await ModelRegistry.getModelsForProvider('openai', undefined, 'key');
+      vi.advanceTimersByTime(60 * 60 * 1000);
+      await ModelRegistry.getModelsForProvider('openai', undefined, 'key');
+      ModelRegistry.clearCache('openai');
+      resolveRefresh([model('openai', 'gpt-6'), model('openai', 'gpt-7')]);
+      await pendingRefresh;
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(seen).toEqual([]);
+      expect(ModelRegistry.getCachedModels('openai')).toBeUndefined();
+    });
+
+    it('announceCatalogChanged tells the listeners and keeps the cache, and notifyCatalogChanged still clears it', async () => {
+      const fetchFresh = vi.spyOn(registryInternals, 'fetchFreshModels')
+        .mockResolvedValue([model('openai', 'gpt-6')]);
+      await ModelRegistry.getModelsForProvider('openai', undefined, 'key');
+
+      ModelRegistry.announceCatalogChanged('openai');
+
+      expect(seen).toEqual(['openai']);
+      expect(ModelRegistry.getCachedModels('openai')).toEqual([model('openai', 'gpt-6')]);
+      await ModelRegistry.getModelsForProvider('openai', undefined, 'key');
+      expect(fetchFresh).toHaveBeenCalledTimes(1);
+
+      // Copilot relies on the older method: its old rows sit in the cache.
+      ModelRegistry.notifyCatalogChanged('openai');
+
+      expect(seen).toEqual(['openai', 'openai']);
+      expect(ModelRegistry.getCachedModels('openai')).toBeUndefined();
+    });
+  });
+});
+
+describe('ModelRegistry effort levels', () => {
+  afterEach(() => {
+    resetModelEffortLevelsForTests();
+  });
+
+  it.each(['claude-code', 'claude-code-cli', 'openai-codex'] as const)(
+    'registers the effort levels that the %s catalog reports',
+    async (provider) => {
+      vi.spyOn(registryInternals, 'fetchFreshModels').mockResolvedValue([
+        { id: `${provider}:opus`, name: 'Opus', provider, effortLevels: ['low', 'high'] },
+      ]);
+
+      await ModelRegistry.getModelsForProvider(provider, undefined);
+
+      expect(getAvailableEffortLevels(`${provider}:opus`).map((level) => level.key)).toEqual(['low', 'high']);
+    },
+  );
+
+  it('registers nothing for a provider outside the Claude family and Codex', async () => {
+    vi.spyOn(registryInternals, 'fetchFreshModels').mockResolvedValue([
+      { id: 'openai:gpt-6', name: 'GPT 6', provider: 'openai', effortLevels: ['low', 'high'] },
+    ]);
+
+    await ModelRegistry.getModelsForProvider('openai', undefined, 'key');
+
+    expect(getRegisteredEffortLevels('openai:gpt-6')).toEqual([]);
   });
 });
 
