@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Provider, createStore } from 'jotai';
 import { ModelSelector } from '../ModelSelector';
+import { ModelDiscoveryButton } from '../ModelDiscoveryButton';
 import { AIInputControls } from '../AIInputControls';
 import { isOpenModelPickerShortcut } from '../AIInput';
 import { advancedSettingsAtom } from '../../../store/atoms/appSettings';
@@ -542,6 +543,93 @@ describe('model picker catalog freshness (#1895)', () => {
   const catalog = (name: string) => ({
     success: true,
     grouped: { 'antigravity-gemini-agent': [{ id: `antigravity-gemini-agent:${name}`, name, provider: 'antigravity-gemini-agent' }] },
+  });
+
+  it('adds newly discovered choices to a mounted picker without switching the session', async () => {
+    const before = catalog('Original');
+    const after = catalog('New model');
+    const aiGetModels = vi.fn().mockResolvedValue(before);
+    const aiClearModelCache = vi.fn(async () => { aiGetModels.mockResolvedValue(after); });
+    const openCodeModelCatalogRefresh = vi.fn();
+    const onModelChange = vi.fn();
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true, value: { aiGetModels, aiClearModelCache, openCodeModelCatalogRefresh },
+    });
+    renderModelSelector(<>
+      <ModelDiscoveryButton workspacePath="/project" />
+      <ModelSelector currentModel="antigravity-gemini-agent:Original" onModelChange={onModelChange} />
+    </>, true);
+    fireEvent.click(screen.getByTestId('model-picker'));
+    await screen.findByRole('button', { name: 'Original' });
+    fireEvent.click(screen.getByRole('button', { name: 'Detect & Add AI Models' }));
+    await screen.findByText('Added 1 model · 1 available');
+    expect(aiClearModelCache).toHaveBeenCalledTimes(1);
+    expect(openCodeModelCatalogRefresh).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Original' })).toBeNull();
+    await screen.findByRole('button', { name: 'New model' });
+    expect(onModelChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Detect & Add AI Models' }));
+    await screen.findByText('No new models · 1 available');
+  });
+
+  it('counts distinct models across providers after OpenCode discovery, excluding aliases and unavailable rows', async () => {
+    const aiGetModels = vi.fn().mockResolvedValueOnce({
+      success: true, providers: { opencode: { enabled: true } }, grouped: { lmstudio: [{ id: 'shared' }] },
+    }).mockResolvedValue({
+      success: true,
+      grouped: {
+        lmstudio: [{ id: 'shared' }],
+        opencode: [
+          { id: 'shared' }, { id: 'v2' }, { id: 'v2' },
+          { id: 'latest', resolvedModelId: 'v2' }, { id: 'offline', unavailable: true },
+        ],
+      },
+    });
+    const aiClearModelCache = vi.fn();
+    const openCodeModelCatalogRefresh = vi.fn().mockResolvedValue({ success: true, catalog: {} });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true, value: { aiGetModels, aiClearModelCache, openCodeModelCatalogRefresh },
+    });
+    renderModelSelector(<ModelDiscoveryButton workspacePath="/project" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Detect & Add AI Models' }));
+    await screen.findByText('Added 2 models · 3 available');
+    expect(openCodeModelCatalogRefresh).toHaveBeenCalledBefore(aiClearModelCache);
+  });
+
+  it('only starts project discovery on request and continues when OpenCode fails', async () => {
+    const aiGetModels = vi.fn().mockResolvedValue({ ...catalog('Existing'), providers: { opencode: { enabled: true } } });
+    const aiClearModelCache = vi.fn();
+    let finish!: (value: unknown) => void;
+    const openCodeModelCatalogRefresh = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true, value: { aiGetModels, aiClearModelCache, openCodeModelCatalogRefresh },
+    });
+    renderModelSelector(<ModelDiscoveryButton workspacePath="/project" />);
+    expect(aiGetModels).not.toHaveBeenCalled();
+    const button = screen.getByRole('button', { name: 'Detect & Add AI Models' });
+    fireEvent.click(button);
+    await waitFor(() => expect(openCodeModelCatalogRefresh).toHaveBeenCalledWith({ workspacePath: '/project' }));
+    fireEvent.click(button);
+    expect(openCodeModelCatalogRefresh).toHaveBeenCalledTimes(1);
+    finish({ success: false, error: 'Not connected' });
+    await screen.findByText(/OpenCode could not refresh/);
+    expect(aiClearModelCache).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('status').textContent).toContain('1 available');
+  });
+
+  it('allows retry after a failed scan and explains an empty catalog', async () => {
+    const aiGetModels = vi.fn().mockRejectedValueOnce(new Error('IPC unavailable'))
+      .mockResolvedValue({ success: true, grouped: {} });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true, value: { aiGetModels, aiClearModelCache: vi.fn() },
+    });
+    renderModelSelector(<ModelDiscoveryButton workspacePath="/project" />);
+    const button = screen.getByRole('button', { name: 'Detect & Add AI Models' });
+    fireEvent.click(button);
+    await screen.findByText(/Could not detect models/);
+    fireEvent.click(button);
+    await screen.findByText(/No models found/);
+    expect(screen.queryByText(/Could not detect models/)).toBeNull();
   });
 
   it('re-reads the catalog when the menu opens', async () => {

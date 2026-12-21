@@ -40,6 +40,7 @@ import { isToolLikeMessage } from '@nimbalyst/runtime/ui/AgentTranscript/utils/m
 import type { AIInputRef } from './AIInput';
 import { SessionAIInput } from './SessionAIInput';
 import { SessionWorkflowPicker } from './SessionWorkflowPicker';
+import { ModelDiscoveryButton } from './ModelDiscoveryButton';
 import { PromptQueueList } from './PromptQueueList';
 import { TranscriptEmbeddedFileCard } from './TranscriptEmbeddedFileCard';
 import { getDiffPeekSizeForInteractiveWidgetHost } from './interactiveWidgetHostProxy';
@@ -3017,7 +3018,10 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       )}
 
       {!isArchived && hasSessionData && (
-        <SessionWorkflowPicker key={sessionId} sessionId={sessionId} workspacePath={workspacePath} />
+        <div key={sessionId} className="session-composer-actions flex flex-wrap items-center gap-2 px-3 py-1 text-xs text-nim-muted">
+          <SessionWorkflowPicker sessionId={sessionId} workspacePath={workspacePath} />
+          <ModelDiscoveryButton workspacePath={workspacePath} />
+        </div>
       )}
 
       {/* Input area — wrapped so the draftInput subscription doesn't

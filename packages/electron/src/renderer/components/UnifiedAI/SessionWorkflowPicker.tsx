@@ -132,7 +132,7 @@ export function SessionWorkflowPicker({ sessionId, workspacePath }: Props) {
 
   const label = saving ? 'Saving…' : membership?.title ?? 'Join workflow';
   return (
-    <div className="session-workflow-picker flex flex-wrap items-center gap-2 px-3 py-1 text-xs text-nim-muted">
+    <div className="session-workflow-picker flex min-w-0 flex-wrap items-center gap-2">
       <DropDown
         disabled={saving}
         buttonAriaLabel={'Session workflow, ' + label}
