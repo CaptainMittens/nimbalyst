@@ -32,7 +32,8 @@ const STAGE_LABELS = {
   beta: { word: 'beta', dot: 'β', title: 'Beta' },
 } as const;
 
-const PILL_BASE = 'inline-flex items-center font-medium lowercase bg-[var(--nim-bg-tertiary)] border border-[var(--nim-border)]';
+/** The shared pill look. The New and "No longer offered" pills of the model lists build on it. */
+export const PILL_BASE = 'inline-flex items-center font-medium lowercase bg-[var(--nim-bg-tertiary)] border border-[var(--nim-border)]';
 
 const SIZE_CLASSES: Record<NonNullable<AlphaBadgeProps['size']>, string> = {
   xs: `${PILL_BASE} px-2 py-px rounded-full text-[10px] text-[var(--nim-text-faint)]`,

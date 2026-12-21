@@ -17,6 +17,9 @@ interface ClaudeCliBundle {
   onToggle: (enabled: boolean) => void;
   onModelVisibilityToggle: (modelId: string, visible: boolean) => void;
   onSetAllVisible: (visible: boolean) => void;
+  onSetVisibilityForModels: (modelIds: string[], visible: boolean) => void;
+  /** Takes a model that Claude Code no longer lists out of the enabled list. */
+  onRemoveModel: (modelId: string) => void;
   /** Per-model default effort; absent in project scope. */
   effort?: ModelEffortDefaultsProps;
 }
@@ -31,6 +34,9 @@ interface ClaudeCodePanelProps {
   /** Hidden-set (denylist) handlers for the SDK provider. `visible` = not hidden. */
   onModelVisibilityToggle: (modelId: string, visible: boolean) => void;
   onSetAllVisible: (visible: boolean) => void;
+  onSetVisibilityForModels: (modelIds: string[], visible: boolean) => void;
+  /** Takes a model that Claude Code no longer lists out of the enabled list. */
+  onRemoveModel: (modelId: string) => void;
   /** Per-model default effort for the SDK provider; absent in project scope. */
   effort?: ModelEffortDefaultsProps;
   onTestConnection: () => Promise<void>;
@@ -54,6 +60,8 @@ export function ClaudeCodePanel({
   onApiKeyChange,
   onModelVisibilityToggle,
   onSetAllVisible,
+  onSetVisibilityForModels,
+  onRemoveModel,
   effort,
   onTestConnection,
   onConfigChange,
@@ -554,11 +562,14 @@ export function ClaudeCodePanel({
           </div>
 
           <AvailableModelsSection
+            provider="claude-code"
             models={availableModels}
             hiddenModels={config.hiddenModels || []}
             loading={loading}
             onVisibilityToggle={onModelVisibilityToggle}
             onSetAllVisible={onSetAllVisible}
+            onSetVisibilityForModels={onSetVisibilityForModels}
+            onRemoveModel={onRemoveModel}
             effort={effort}
           />
 
@@ -724,11 +735,14 @@ export function ClaudeCodePanel({
 
         {(cli.config.enabled ?? false) && (
           <AvailableModelsSection
+            provider="claude-code-cli"
             models={cli.availableModels}
             hiddenModels={cli.config.hiddenModels || []}
             loading={cli.loading}
             onVisibilityToggle={cli.onModelVisibilityToggle}
             onSetAllVisible={cli.onSetAllVisible}
+            onSetVisibilityForModels={cli.onSetVisibilityForModels}
+            onRemoveModel={cli.onRemoveModel}
             effort={cli.effort}
           />
         )}

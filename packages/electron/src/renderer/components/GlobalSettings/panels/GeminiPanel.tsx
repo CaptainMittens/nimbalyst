@@ -35,6 +35,9 @@ interface GeminiPanelProps {
   loading?: boolean;
   onModelVisibilityToggle?: (modelId: string, visible: boolean) => void;
   onSetAllVisible?: (visible: boolean) => void;
+  onSetVisibilityForModels?: (modelIds: string[], visible: boolean) => void;
+  /** Takes a model that Gemini no longer lists out of the enabled list. */
+  onRemoveModel?: (modelId: string) => void;
   /** Per-model default effort; absent in project scope. */
   effort?: ModelEffortDefaultsProps;
 }
@@ -168,6 +171,8 @@ export function GeminiPanel({
   loading = false,
   onModelVisibilityToggle,
   onSetAllVisible,
+  onSetVisibilityForModels,
+  onRemoveModel,
   effort,
 }: GeminiPanelProps) {
   const workspacePath = useAtomValue(activeWorkspacePathAtom);
@@ -277,13 +282,16 @@ export function GeminiPanel({
 
       {config.enabled && (
         <>
-          {availableModels && onModelVisibilityToggle && onSetAllVisible && (
+          {availableModels && onModelVisibilityToggle && onSetAllVisible && onSetVisibilityForModels && onRemoveModel && (
             <AvailableModelsSection
+              provider="antigravity-gemini-agent"
               models={availableModels}
               hiddenModels={config.hiddenModels || []}
               loading={loading}
               onVisibilityToggle={onModelVisibilityToggle}
               onSetAllVisible={onSetAllVisible}
+              onSetVisibilityForModels={onSetVisibilityForModels}
+              onRemoveModel={onRemoveModel}
               effort={effort}
             />
           )}

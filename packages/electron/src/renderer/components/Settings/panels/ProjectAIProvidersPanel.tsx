@@ -5,6 +5,7 @@ import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { getProviderIcon } from '@nimbalyst/runtime/ui/icons/ProviderIcons';
 import { advancedSettingsAtom } from '../../../store/atoms/appSettings';
 import { isProviderVisible } from '../../../utils/chatProviderVisibility';
+import { UnavailableModelPill } from '../../GlobalSettings/panels/ModelSourceStatusStrip';
 
 interface ProviderOverride {
   enabled?: boolean;
@@ -29,6 +30,8 @@ interface Model {
   id: string;
   name: string;
   provider: string;
+  /** The tool no longer lists this model, but a setting still uses it. */
+  unavailable?: boolean;
 }
 
 interface TrackerAutomationOverride {
@@ -411,6 +414,7 @@ export function ProjectAIProvidersPanel({ workspacePath, workspaceName }: Projec
                                       className="accent-[var(--nim-primary)]"
                                     />
                                     <span className="model-name text-[13px] text-[var(--nim-text)]">{model.name || model.id}</span>
+                                    {model.unavailable && <UnavailableModelPill />}
                                   </label>
                                 );
                               })}

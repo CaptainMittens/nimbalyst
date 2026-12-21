@@ -66,11 +66,11 @@ import {
   setProviderConfigAtom,
   setApiKeyAtom,
   setAvailableModelsAtom,
+  clearDefaultAgentModelAtom,
   flushPendingAIProviderPersist,
   type ProviderConfig,
   type AIModel,
 } from '../../store/atoms/appSettings';
-import { modelCatalogChangeAtom } from '../../store/atoms/modelCatalogAtoms';
 import { shouldShowDirectChatProviderSettings } from '../../utils/chatProviderVisibility';
 import { teamsConfiguredAtom } from '../../store/atoms/settingsDomains';
 import { dbActiveBackendAtom } from '../../store/atoms/dbMigration';
@@ -85,6 +85,8 @@ import { ProjectAIProvidersPanel } from './panels/ProjectAIProvidersPanel';
 import { ProjectWorktreesPanel } from './panels/ProjectWorktreesPanel';
 import { ProjectHarnessPanel } from './panels/ProjectHarnessPanel';
 import { fetchProviderModels } from './providerModelFetch';
+import { withoutEnabledModel } from './enabledModelList';
+import { useProviderPageModelReload } from './useProviderPageModelReload';
 import type { ModelEffortDefaultsProps } from '../GlobalSettings/panels/AvailableModelsSection';
 import type { EffortLevel } from '@nimbalyst/runtime/ai/server/effortLevels';
 
@@ -110,6 +112,13 @@ export interface Model {
   id: string;
   name: string;
   provider: string;
+  /** The tool listed this model for the first time a short while ago, and the user has not picked it yet. */
+  isNew?: boolean;
+  /** The tool no longer lists this model, but the user's settings still use it. */
+  unavailable?: boolean;
+  contextWindow?: number;
+  /** The effort levels that the tool reports for this model, lowest first. */
+  effortLevels?: readonly string[];
 }
 
 // Note: The ProviderConfig interface has been moved to appSettings.ts
@@ -343,6 +352,7 @@ export function SettingsView({
   const [, updateProviderConfig] = useAtom(setProviderConfigAtom);
   const [, updateApiKey] = useAtom(setApiKeyAtom);
   const [, updateAvailableModels] = useAtom(setAvailableModelsAtom);
+  const clearDefaultAgentModel = useSetAtom(clearDefaultAgentModelAtom);
 
   // Destructure for easier access (these update when atom updates)
   const { providers, availableModels } = aiProviderSettings;
@@ -472,9 +482,7 @@ export function SettingsView({
     loadSettings();
   }, []);
 
-  // #1895: opening the Gemini page lists its models; while the page is open, a
-  // catalog change announced by main re-reads the list.
-  const modelCatalogChange = useAtomValue(modelCatalogChangeAtom);
+  // #1895: opening the Gemini page lists its models.
   const geminiPageOpen = scope === 'application' && selectedCategory === 'antigravity-gemini-agent';
   useEffect(() => {
     if (!geminiPageOpen) return;
@@ -486,19 +494,16 @@ export function SettingsView({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [geminiPageOpen]);
-  const seenCatalogChangeRef = useRef(modelCatalogChange);
-  useEffect(() => {
-    if (modelCatalogChange === seenCatalogChangeRef.current) return;
-    seenCatalogChangeRef.current = modelCatalogChange;
-    if (!geminiPageOpen || modelCatalogChange?.provider !== 'antigravity-gemini-agent') return;
-    void fetchProviderModels<Model>('antigravity-gemini-agent', {
+  // While any provider page is open, a catalog change that main announces for a
+  // provider on that page re-reads the lists. One reload runs at a time.
+  useProviderPageModelReload(String(selectedCategory), () =>
+    fetchProviderModels<Model>(String(selectedCategory), {
       background: true,
       setLoading,
       setAvailableModels,
       getAllModels: () => window.electronAPI.aiGetAllModels(),
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modelCatalogChange]);
+    }),
+  );
 
   // Check if workspace has MCP servers (for indicator on Project tab when in global scope)
   useEffect(() => {
@@ -884,6 +889,25 @@ export function SettingsView({
           };
         });
         debouncedSave({ refreshModels: false });
+      },
+      // Takes a model that the tool no longer lists out of the explicit enabled
+      // list. It only removes. `onModelToggle` would add the id to an empty list
+      // and switch every other model off. A model that is also the default model
+      // clears the default, because that is the other reason the row stays.
+      onRemoveModel: (modelId: string) => {
+        setProviders(prev => {
+          const models = prev[providerId]?.models;
+          const remaining = withoutEnabledModel(models, modelId);
+          if (remaining === models) return prev;
+          return {
+            ...prev,
+            [providerId]: { ...prev[providerId], models: remaining },
+          };
+        });
+        clearDefaultAgentModel(modelId);
+        // Unlike a visibility change, this changes which rows main returns for the
+        // provider, so the page reads them again and the row goes away.
+        debouncedSave();
       },
     });
 

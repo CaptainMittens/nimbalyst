@@ -24,6 +24,9 @@ interface OpenAICodexPanelProps {
   /** Hidden-set (denylist) handlers. `visible` = not hidden. */
   onModelVisibilityToggle: (modelId: string, visible: boolean) => void;
   onSetAllVisible: (visible: boolean) => void;
+  onSetVisibilityForModels: (modelIds: string[], visible: boolean) => void;
+  /** Takes a model that Codex no longer lists out of the enabled list. */
+  onRemoveModel: (modelId: string) => void;
   /** Per-model default effort; absent in project scope. */
   effort?: ModelEffortDefaultsProps;
 }
@@ -47,6 +50,8 @@ export function OpenAICodexPanel({
   loading,
   onModelVisibilityToggle,
   onSetAllVisible,
+  onSetVisibilityForModels,
+  onRemoveModel,
   effort,
 }: OpenAICodexPanelProps) {
   // Usage indicator visibility (rail gutter is the single source of truth --
@@ -175,11 +180,14 @@ export function OpenAICodexPanel({
 
       {config.enabled && (
         <AvailableModelsSection
+          provider="openai-codex"
           models={availableModels}
           hiddenModels={config.hiddenModels || []}
           loading={loading}
           onVisibilityToggle={onModelVisibilityToggle}
           onSetAllVisible={onSetAllVisible}
+          onSetVisibilityForModels={onSetVisibilityForModels}
+          onRemoveModel={onRemoveModel}
           effort={effort}
         />
       )}
