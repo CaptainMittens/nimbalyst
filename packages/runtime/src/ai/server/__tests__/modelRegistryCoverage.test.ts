@@ -331,6 +331,25 @@ describe('ModelRegistry LM Studio default URL', () => {
   });
 });
 
+describe('ModelRegistry Claude Chat catalog', () => {
+  // `ClaudeProvider.getModels` waits for the API, so the registry must wait for it
+  // too, and it must hand over the key from settings.
+  it('waits for the API list, passes the key, and keeps the latest model of each kind', async () => {
+    const { ClaudeProvider } = await import('../providers/ClaudeProvider');
+    const row = (id: string): AIModel => ({ id: `claude:${id}`, name: id, provider: 'claude' });
+    const getModels = vi.spyOn(ClaudeProvider, 'getModels').mockResolvedValue([
+      row('claude-opus-4-1-20250805'),
+      row('claude-opus-4-5-20251101'),
+      row('claude-sonnet-4-5-20250929'),
+    ]);
+
+    const rows = await ModelRegistry.getModelsForProvider('claude', undefined, 'sk-ant-test');
+
+    expect(getModels).toHaveBeenCalledExactlyOnceWith('sk-ant-test');
+    expect(rows.map((model) => model.id)).toEqual(['claude:claude-opus-4-5-20251101', 'claude:claude-sonnet-4-5-20250929']);
+  });
+});
+
 describe('Gemini catalog', () => {
   // Gemini runs only on the Antigravity CLI: without agy there is nothing to offer.
   it('lists no Gemini models when the Antigravity CLI is not installed', async () => {

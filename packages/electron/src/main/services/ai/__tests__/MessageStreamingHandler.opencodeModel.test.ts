@@ -271,6 +271,7 @@ async function runTurn(options: {
   session: Record<string, unknown>;
   provider: RecordingProvider;
   sessionManager?: Record<string, unknown>;
+  service?: Record<string, unknown>;
 }) {
   mocks.providerFactory.createProvider.mockReturnValue(options.provider);
 
@@ -300,6 +301,7 @@ async function runTurn(options: {
     tryDispatchNextQueuedPrompt: vi.fn(async () => false),
     requestQueueDrive: vi.fn(),
     createToolHandler: vi.fn(() => vi.fn()),
+    ...options.service,
   };
 
   await new MessageStreamingHandler(service as never).handle(
@@ -336,6 +338,33 @@ describe("MessageStreamingHandler Codex speed", () => {
     expect(provider.requestContexts).toHaveLength(1);
     expect(provider.requestContexts[0].codexServiceTier).toBe(expected);
     expect(provider.requestConfigs[0]).not.toHaveProperty("codexServiceTier");
+  });
+});
+
+describe("MessageStreamingHandler model catalog read", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.providerFactory.getProvider.mockReturnValue(null);
+  });
+
+  // The picker reads the catalog with the provider's key and base URL. A read
+  // without them replaces the picker's cache slot, and the next picker read asks
+  // the vendor again.
+  it("reads the catalog with the key and base URL of the session provider", async () => {
+    const getApiKeyForProvider = vi.fn(() => "sk-codex-key");
+
+    await runTurn({
+      session: openCodeSession({ id: "catalog-key", provider: "openai-codex", model: "openai-codex:gpt-6.3" }),
+      provider: new RecordingProvider(),
+      service: {
+        getApiKeyForProvider,
+        getNormalizedProviderSettings: () => ({ "openai-codex": { baseUrl: "http://127.0.0.1:9" } }),
+      },
+    });
+
+    expect(mocks.getModelsForProvider).toHaveBeenCalledWith(
+      "openai-codex", "/workspace", "sk-codex-key", "http://127.0.0.1:9",
+    );
   });
 });
 

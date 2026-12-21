@@ -1032,9 +1032,14 @@ export class MessageStreamingHandler {
     let codexServiceTier: DocumentContext['codexServiceTier'];
     const sessionModelId = session.model || session.providerConfig?.model;
     if (sessionModelId) {
+      // The key and base URL are what the picker's read passes. Without them this read
+      // would replace the picker's cache slot, and the next picker read would ask the
+      // vendor again.
       const models = await ModelRegistry.getModelsForProvider(
         session.provider as AIProviderType,
         effectiveWorkspacePath,
+        this.svc.getApiKeyForProvider(session.provider, effectiveWorkspacePath),
+        this.svc.getNormalizedProviderSettings()[session.provider]?.baseUrl,
       );
       const selectedModel = models.find(m => m.id === sessionModelId);
       selectedModelContextWindow = selectedModel?.contextWindow;

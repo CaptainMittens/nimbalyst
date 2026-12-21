@@ -24,10 +24,12 @@ import { app, dialog } from 'electron';
 
 // vi.mock factories are hoisted above module-level consts, so the collector
 // array has to be hoisted with them.
-const { registered, handlers, pushChange, getProvider, senderWindow } = vi.hoisted(() => ({
+const { registered, handlers, pushChange, getProvider, senderWindow, readCatalog, listKeyModels } = vi.hoisted(() => ({
   registered: [] as string[], handlers: new Map<string, (...args: any[]) => any>(),
   pushChange: vi.fn(), getProvider: vi.fn(),
   senderWindow: { isDestroyed: () => false, webContents: { mainFrame: {} } },
+  // What the handlers that import the runtime barrel call: the registry read and the raw OpenAI list.
+  readCatalog: vi.fn(), listKeyModels: vi.fn(),
 }));
 vi.mock('electron', async () => ({
   safeStorage: {
@@ -67,7 +69,8 @@ vi.mock('../../../utils/ipcRegistry', () => ({
 vi.mock('@nimbalyst/runtime/ai/server', () => ({
   AIProvider: class {},
   OpenAICodexProvider: { normalizeModelSelection: (id: string) => id },
-  ModelRegistry: {},
+  ModelRegistry: { getModelsForProvider: readCatalog },
+  listOpenAIChatModelsForKey: listKeyModels,
   ProviderFactory: { getProvider },
   SessionManager: class {},
   isAskUserQuestionProvider: () => false,
@@ -112,7 +115,7 @@ import {
   getCatalogState,
   resetDetectedModelCatalogForTests,
 } from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
-import type { FirstSeenRecord, SavedModelList } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
+import { ModelDetectionError, type FirstSeenRecord, type SavedModelList } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
 import type { AIModel } from '@nimbalyst/runtime/ai/server/types';
 import type { ProviderConfig } from '../../../../shared/settings/keys';
 import { createModelCatalogSettingsHooks } from '../modelCatalogSettings';
@@ -538,6 +541,101 @@ describe('model catalog handlers', () => {
     } finally {
       stopListening();
     }
+  });
+});
+
+// "Test connection" tries the key as it is. It reads the raw list, so a key that the
+// user has not saved cannot change the catalog or the registry cache, and the status
+// that Settings shows stays as it was.
+describe('ai:testConnection for OpenAI', () => {
+  const now = Date.now();
+  const saveList = vi.fn();
+  const savedList: SavedModelList = {
+    version: 1,
+    provider: 'openai',
+    cacheKey: 'api|https://api.openai.com/v1',
+    refreshedAt: now,
+    models: [{ rowId: 'openai:gpt-9', model: 'gpt-9', displayName: 'GPT 9' }],
+  };
+  const getApiKeyForProvider = vi.fn((_provider: string) => 'sk-typed-key');
+  const testConnection = () => handlers.get('ai:testConnection')!({}, 'openai');
+
+  beforeEach(() => {
+    getApiKeyForProvider.mockClear();
+    readCatalog.mockReset();
+    listKeyModels.mockReset();
+    saveList.mockClear();
+    configureDetectedModelCatalog({
+      persistence: { loadAll: () => ({ lists: [savedList], firstSeen: [] }), saveList, saveFirstSeen: vi.fn() },
+      getRetainedModelIds: () => [],
+      isAutoCheckEnabled: () => true,
+      onNewModels: vi.fn(),
+      onListChanged: vi.fn(),
+      onStatusChanged: vi.fn(),
+    });
+    registerSettingsHandlers({ getApiKeyForProvider } as unknown as AIServiceContext);
+  });
+
+  afterEach(() => {
+    resetDetectedModelCatalogForTests();
+  });
+
+  it('succeeds when the key lists a chat model, and leaves the registry and the catalog as they are', async () => {
+    listKeyModels.mockResolvedValue([{ rowId: 'openai:gpt-5', model: 'gpt-5', displayName: 'GPT-5' }]);
+    const before = getCatalogState('openai', now);
+
+    await expect(testConnection()).resolves.toEqual({ success: true, provider: 'openai' });
+
+    expect(listKeyModels).toHaveBeenCalledExactlyOnceWith('sk-typed-key');
+    expect(readCatalog).not.toHaveBeenCalled();
+    expect(getCatalogState('openai', now)).toEqual(before);
+    expect(saveList).not.toHaveBeenCalled();
+  });
+
+  it('fails with the reason when the API rejects the key, and leaves the registry and the catalog as they are', async () => {
+    listKeyModels.mockRejectedValue(new ModelDetectionError('needs-sign-in', 'The API key was rejected'));
+    const before = getCatalogState('openai', now);
+
+    await expect(testConnection()).resolves.toEqual({ success: false, error: 'The API key was rejected' });
+
+    expect(readCatalog).not.toHaveBeenCalled();
+    expect(getCatalogState('openai', now)).toEqual(before);
+    expect(saveList).not.toHaveBeenCalled();
+  });
+
+  it('fails when the key lists no chat model', async () => {
+    listKeyModels.mockResolvedValue([]);
+
+    await expect(testConnection()).resolves.toEqual({
+      success: false,
+      error: 'The API listed no chat models for this key',
+    });
+  });
+});
+
+// A model id with no provider prefix makes the handler ask each chat provider for its
+// models. The read must carry the key and base URL that the picker's read carries, or it
+// replaces the picker's cache slot and the next picker read asks the vendor again.
+describe('extension chat provider lookup', () => {
+  it('reads the models of each chat provider with its own key and base URL', async () => {
+    readCatalog.mockReset().mockResolvedValue([]);
+    const keys: Record<string, string> = { claude: 'sk-ant-key', openai: 'sk-openai-key' };
+    registerExtensionChatHandlers({
+      getApiKeyForProvider: (provider: string) => keys[provider],
+      getNormalizedProviderSettings: () => ({ lmstudio: { baseUrl: 'http://127.0.0.1:9999' } }),
+      isProviderEnabledForWorkspace: () => false,
+    } as unknown as AIServiceContext);
+
+    await expect(handlers.get('extensions:ai-chat-completion')!({}, {
+      messages: [{ role: 'user', content: 'Hello' }],
+      model: 'some-model',
+    })).rejects.toThrow('No chat provider available');
+
+    expect(readCatalog.mock.calls).toEqual([
+      ['claude', undefined, 'sk-ant-key', undefined],
+      ['openai', undefined, 'sk-openai-key', undefined],
+      ['lmstudio', undefined, undefined, 'http://127.0.0.1:9999'],
+    ]);
   });
 });
 

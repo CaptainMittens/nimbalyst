@@ -363,9 +363,13 @@ async function resolveExtensionChatProvider(
       providerType = parsed.provider as AIProviderType;
       modelId = parsed.model;
     } else {
-      // Try to find this model across providers
+      // Try to find this model across providers. The key and base URL are what the
+      // picker's read passes, so this read keeps the picker's cache slot.
+      const providerSettings = ctx.getNormalizedProviderSettings();
       for (const p of CHAT_PROVIDERS) {
-        const models = await ModelRegistry.getModelsForProvider(p, undefined);
+        const models = await ModelRegistry.getModelsForProvider(
+          p, undefined, ctx.getApiKeyForProvider(p), providerSettings[p]?.baseUrl,
+        );
         if (models.some(m => m.id === options.model)) {
           providerType = p;
           modelId = options.model;

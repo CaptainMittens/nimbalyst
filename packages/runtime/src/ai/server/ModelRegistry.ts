@@ -188,7 +188,7 @@ export class ModelRegistry {
     switch (provider) {
       case 'claude':
         const { ClaudeProvider } = await import('./providers/ClaudeProvider');
-        return this.filterLatestClaudeModels(ClaudeProvider.getModels());
+        return this.filterLatestClaudeModels(await ClaudeProvider.getModels(apiKey));
       case 'claude-code':
         const { ClaudeCodeProvider } = await import('./providers/ClaudeCodeProvider');
         return ClaudeCodeProvider.getModels(workspacePath);
