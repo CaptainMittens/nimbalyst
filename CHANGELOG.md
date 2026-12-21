@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Choose Fast or Standard for each Codex session on supported models, or leave it on Config to follow your Codex settings
 - Send into the running turn now works for text-only messages in Codex app-server sessions, with a warning and a copy of your text if delivery is uncertain
 - Open AI Command Center from the Agent sidebar or Kanban to track sessions, costs and workload by role, review pending decisions, follow dependencies on a map, and preview parallel workflows before scheduling handoffs.
+- Join, switch or leave a saved workflow above the chat box and see participants in AI Command Center without changing task assignments.
 - Pick a saved agent harness rule set for each session from a picker above the message field
 
 ### Changed

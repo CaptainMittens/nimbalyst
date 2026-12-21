@@ -18,6 +18,7 @@ import {selectedMachineAtom, machineSessionSelectionsAtom} from './remoteMachine
 
 import { atom, type Getter, type Setter } from 'jotai';
 import { atomFamily } from '../debug/atomFamilyRegistry';
+import type { WorkflowMembership } from '../../../shared/runSheet';
 import { store } from '@nimbalyst/runtime/store';
 import { ModelIdentifier, type ChatAttachment, type SessionData } from '@nimbalyst/runtime/ai/server/types';
 import { stripMcpPrefix } from '@nimbalyst/runtime/ai/server/interactivePromptTools';
@@ -756,6 +757,11 @@ export const sessionStoreAtom = atomFamily((_sessionId: string) =>
 export const sessionRemoteHostAtom = atomFamily((sessionId: string) => atom(get =>
   get(sessionRegistryAtom).get(sessionId)?.remoteHostDeviceId ?? get(sessionStoreAtom(sessionId))?.metadata?.remoteHostDeviceId
 ));
+
+export const sessionWorkflowAtom = atomFamily((sessionId: string) => atom(get => {
+  const membership = get(sessionStoreAtom(sessionId))?.metadata?.workflowMembership as WorkflowMembership | undefined;
+  return typeof membership?.coordinatorSessionId === 'string' && typeof membership.title === 'string' ? membership : null;
+}));
 
 /**
  * @deprecated Use sessionStoreAtom instead

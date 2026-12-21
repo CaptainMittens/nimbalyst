@@ -18,6 +18,7 @@ export async function getRunSheetSession(sessionId: string, workspacePath: strin
   const { rows } = await database.query<any>(
     `SELECT s.id, s.title, s.provider, s.session_type, s.workspace_id, s.created_by_session_id, s.is_archived, s.worktree_id, w.is_archived AS worktree_archived,
             s.metadata->>'originalSpawnerSessionId' AS original_spawner_session_id,
+            s.metadata->'workflowMembership'->>'coordinatorSessionId' AS workflow_coordinator_id,
             s.metadata->>'remoteHostDeviceId' AS remote_host_device_id,
             w.path AS worktree_path
        FROM ai_sessions s
@@ -38,6 +39,7 @@ export async function getRunSheetSession(sessionId: string, workspacePath: strin
     workspacePath: row.workspace_id,
     createdBySessionId: row.created_by_session_id ?? null,
     originalSpawnerSessionId: row.original_spawner_session_id ?? null,
+    workflowCoordinatorSessionId: row.workflow_coordinator_id ?? null,
     worktreePath: row.worktree_path ?? null,
   };
 }

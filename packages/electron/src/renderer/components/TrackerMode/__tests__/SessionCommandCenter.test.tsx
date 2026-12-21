@@ -119,6 +119,26 @@ describe('AI Command Center', () => {
     vi.resetAllMocks();
   });
 
+  it('shows a joined session in Workflows without assigning it a task or mixing projects', async () => {
+    invoke.mockImplementation(async (channel, path) => {
+      if (channel !== 'sessions:list') return { filePath: null };
+      const list = sessionList(path);
+      return {
+        ...list,
+        sessions: list.sessions.map(s => s.id === 'other' ? { ...s, workflowCoordinatorSessionId: 'lead' } : s),
+        runSheets: { sheets: [{ coordinatorSessionId: 'lead', markdown: '---\nrunSheet: {}\n---\n# Release ' + path }] },
+      };
+    });
+    mount();
+    await screen.findByText('4 of 4 sessions');
+    fireEvent.click(screen.getByRole('button', { name: 'Workflows' }));
+    const roster = within(screen.getByRole('region', { name: 'Workflow participants' }));
+    expect(roster.getByText('Release /one')).toBeDefined();
+    expect(roster.queryByText('Release /two')).toBeNull();
+    fireEvent.click(roster.getByRole('button', { name: /Test API/ }));
+    expect(screen.getByRole('dialog').textContent).toContain('Test API');
+  });
+
   it('marks only the filtered snapshot, keeping newer updates and older requests available', async () => {
     let stamp = 1000;
     let seen: any[] = [];

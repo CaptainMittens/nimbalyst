@@ -80,6 +80,20 @@ function deps(rows: RunSheetSessionRow[], files: string[], ledgers: string[] = [
 const sheet = (root: string, id: string) => path.join(root, 'nimbalyst-local', 'orchestration', `${id}.md`);
 
 describe('resolveRunSheetForSession', () => {
+  it('prefers the workflow joined by this session alone and falls back if the sheet disappears', async () => {
+    const rows = [
+      row('member', { workflowCoordinatorSessionId: 'lead' }),
+      row('lead', { worktreePath: '/tree' }),
+      row('child', { createdBySessionId: 'member' }),
+    ];
+    const files = [sheet('/tree', 'lead'), sheet(WS, 'member')];
+    const d = deps(rows, files);
+    expect((await resolveRunSheetForSession('member', WS, d))?.filePath).toBe(files[0]);
+    expect((await resolveRunSheetForSession('child', WS, d))?.filePath).toBe(files[1]);
+    files.shift();
+    expect((await resolveRunSheetForSession('member', WS, d))?.coordinatorSessionId).toBe('member');
+  });
+
   it('resolves a child three levels below the coordinator to the coordinator sheet', async () => {
     const d = deps(
       [row('coord'), row('a', { createdBySessionId: 'coord' }), row('b', { createdBySessionId: 'a' }), row('c', { createdBySessionId: 'b' })],

@@ -116,6 +116,7 @@ export interface RunSheetSessionRow {
   workspacePath: string;
   createdBySessionId: string | null;
   originalSpawnerSessionId: string | null;
+  workflowCoordinatorSessionId?: string | null;
   worktreePath: string | null;
 }
 
@@ -200,6 +201,19 @@ export async function resolveRunSheetForSession(
     seen.add(currentId);
     const session = await deps.getSession(currentId, workspacePath);
     if (!session) return null;
+    // Explicit membership belongs only to the session that joined. Do not
+    // follow the coordinator's own memberships or change its descendants.
+    const joined = session.workflowCoordinatorSessionId;
+    if (currentId === sessionId && joined && joined !== sessionId) {
+      const owner = await deps.getSession(joined, workspacePath);
+      if (owner && !owner.isArchived && owner.sessionType !== 'workstream') {
+        const filePath = runSheetPathFor(owner, workspacePath);
+        const head = await deps.readHead(filePath);
+        if (head !== null && hasRunSheetFrontmatter(head)) {
+          return { coordinatorSessionId: owner.id, filePath };
+        }
+      }
+    }
     const filePath = runSheetPathFor(session, workspacePath);
     const head = await deps.readHead(filePath);
     if (head !== null && hasRunSheetFrontmatter(head)) {

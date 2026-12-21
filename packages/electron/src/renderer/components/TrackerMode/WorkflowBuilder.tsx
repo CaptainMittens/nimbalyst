@@ -129,6 +129,7 @@ export function WorkflowBuilder(props: Props) {
   if (!props.active && !opened) return null;
   return (
     <section aria-label="Workflow builder" className="cc-workflow" hidden={!props.active}>
+      {props.active && <WorkflowParticipants {...props} />}
       <Editor
         key={revision}
         {...props}
@@ -138,6 +139,34 @@ export function WorkflowBuilder(props: Props) {
           reset((n) => n + 1);
         }}
       />
+    </section>
+  );
+}
+
+function WorkflowParticipants({ records, project, select }: Props) {
+  const groups = new Map<BoardSession, BoardSession[]>();
+  for (const row of records.values()) {
+    const id = row.meta.workflowCoordinatorSessionId;
+    if (!id || row.meta.remoteHostDeviceId || (project && row.project.path !== project)) continue;
+    const coordinator = records.get(sessionKey(row.project.path, id));
+    if (!coordinator?.coordinatedWorkflowTitle) continue;
+    const members = groups.get(coordinator) ?? [];
+    members.push(row);
+    groups.set(coordinator, members);
+  }
+  if (!groups.size) return null;
+  return (
+    <section className="cc-workflow-participants cc-board" aria-label="Workflow participants">
+      <h3>Workflow participants</h3>
+      {Array.from(groups, ([coordinator, members]) => (
+        <div className="cc-line" key={coordinator.key}>
+          <strong>{coordinator.coordinatedWorkflowTitle}</strong>
+          <small>{coordinator.project.name} · {coordinator.meta.title}</small>
+          {members.map(row => (
+            <button key={row.key} onClick={() => select(row.key)}>{row.meta.title} · {row.meta.provider}</button>
+          ))}
+        </div>
+      ))}
     </section>
   );
 }

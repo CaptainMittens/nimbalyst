@@ -66,6 +66,7 @@ export function projectSessionList(
       contextUsage: entry.contextUsage,
       ...(entry.dailyUsage && { dailyUsage: entry.dailyUsage }),
       ...(entry.harnessRole && { harnessRole: entry.harnessRole }),
+      ...(entry.workflowCoordinatorSessionId && { workflowCoordinatorSessionId: entry.workflowCoordinatorSessionId }),
       ...(entry.recap && { recap: entry.recap }),
       metadata: {},
     };

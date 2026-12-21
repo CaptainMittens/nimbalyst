@@ -190,8 +190,9 @@ export default function DropDown({
 }): JSX.Element {
   const [buttonElement, setButtonElement] = useState<HTMLButtonElement | null>(null);
   const [showDropDown, setShowDropDown] = useState(false);
-  const portalRoot =
-    (buttonElement?.closest('.nimbalyst-editor') as HTMLElement | null) ?? null;
+  // Outside the editor (e.g. chat), undefined selects Floating UI's default
+  // portal. A null root would wait indefinitely for an editor to mount.
+  const portalRoot = buttonElement?.closest<HTMLElement>('.nimbalyst-editor') ?? undefined;
   const handleClose = useCallback(() => {
     setShowDropDown(false);
     if (buttonElement) {
