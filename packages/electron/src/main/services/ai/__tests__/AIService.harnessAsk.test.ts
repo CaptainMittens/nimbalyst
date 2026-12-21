@@ -189,8 +189,9 @@ describe('respondToInteractivePrompt and a question with no live waiter', () => 
     expect(lateAnswer).not.toHaveBeenCalled();
   });
 
-  it('does not end the wait for an answer that is not cancelled', async () => {
-    await answer();
+  it('does not end the wait for an answer that is not cancelled, on a session of another provider', async () => {
+    getSession.mockResolvedValue({ id: SESSION_ID, provider: 'openai-codex', workspacePath: '/ws' });
+    expect(await answer()).toEqual({ success: true });
     expect(endWait).not.toHaveBeenCalled();
   });
 
