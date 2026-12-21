@@ -180,6 +180,7 @@ it('reports an error from supportedModels the same way', async () => {
 });
 
 // Claude Code answers start-up when nobody is signed in. It then lists only the aliases, and its account says `tokenSource: 'none'`.
+// An API key in the environment gives the same `tokenSource` and adds `apiKeySource`. That user holds a credential and is not signed out.
 const oneRow = [{ value: 'opus', displayName: 'Opus 5.5', description: '' }];
 
 it('reports needs-sign-in when the first-party login is signed out, and still cleans up', async () => {
@@ -196,7 +197,8 @@ const noSignInCases: Array<[string, ClaudeDetectorOptions['authMethod'], Record<
   ['an API key (the account fields of a signed-out login)', 'api-key', { tokenSource: 'none', apiProvider: 'firstParty' }],
   ['Bedrock', 'login', { tokenSource: 'none', apiProvider: 'bedrock' }],
   ['Vertex', 'login', { tokenSource: 'none', apiProvider: 'vertex' }],
-  ['a gateway', 'login', { tokenSource: 'none', apiProvider: 'gateway' }],
+  ['an API key in the environment, or a base URL with one (apiKeySource is set)', 'login', { tokenSource: 'none', apiProvider: 'firstParty', apiKeySource: 'ANTHROPIC_API_KEY' }],
+  ['a base URL with an auth token (tokenSource names the token variable)', 'login', { tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty' }],
 ];
 it.each(noSignInCases)('returns the list, and no sign-in error, for %s', async (_name, authMethod, account) => {
   sdk.initializationResult.mockResolvedValue({ models: oneRow, account });

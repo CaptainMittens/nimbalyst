@@ -77,16 +77,19 @@ function toDetectionError(error: unknown): ModelDetectionError {
 /**
  * Claude Code answers start-up even when nobody is signed in: it then lists only
  * the aliases and reports `tokenSource: 'none'`, with no error. That means "sign
- * in" only for the user's own login on the first-party API. A key, Bedrock,
- * Vertex or a gateway has no sign-in to ask for. An older Claude Code may send
- * no account, and then the list is read as usual.
+ * in" only for the user's own login on the first-party API, and only when the
+ * account holds no credential at all. An API key in the environment gives
+ * `tokenSource: 'none'` as well, but it adds `apiKeySource`. An auth token sets
+ * `tokenSource` to its variable name. Bedrock and Vertex have no sign-in to ask
+ * for. An older Claude Code may send no account, and then the list is read as
+ * usual.
  *
  * The SDK answers `supportedModels()` from the same start-up reply, so it
  * returns at once after the first call.
  */
 async function readModels(sdk: Query, authMethod: ClaudeDetectorOptions['authMethod']): Promise<ModelInfo[]> {
   const account = (await sdk.initializationResult())?.account;
-  if (authMethod === 'login' && account?.apiProvider === 'firstParty' && account.tokenSource === 'none') {
+  if (authMethod === 'login' && account?.apiProvider === 'firstParty' && account.tokenSource === 'none' && !account.apiKeySource) {
     throw new ModelDetectionError('needs-sign-in', 'Claude Code is not signed in');
   }
   return sdk.supportedModels();
