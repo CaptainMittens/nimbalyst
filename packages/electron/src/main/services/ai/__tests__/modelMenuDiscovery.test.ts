@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveClaudeCodeModelVariant } from '@nimbalyst/runtime/ai/server/types';
-import { discoverClaudeModels } from '../claudeModelDiscovery';
+import { discoverClaudeModels, discoverClaudeWindows } from '../claudeModelDiscovery';
 
 const { query } = vi.hoisted(() => ({ query: vi.fn() }));
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query }));
@@ -52,6 +52,23 @@ describe('Claude catalog probes', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(models.map(m => m.id)).toEqual(['claude:claude-mythos-a', 'claude:claude-mythos-b']);
     expect(models[1]).toMatchObject({ contextWindow: 100000, maxTokens: 8000 });
+  });
+
+  it('uses a local summary for each exact model and closes probes even on a partial failure', async () => {
+    const close = vi.fn();
+    const getContextUsage = vi.fn()
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce({ model: 'claude-mythos-5-2', rawMaxTokens: 1_000_000, maxTokens: 800_000 })
+      .mockResolvedValueOnce({ model: 'different', rawMaxTokens: 1_000_000 })
+      .mockResolvedValueOnce({ model: 'small', maxTokens: 200_000 });
+    query.mockReturnValue({ getContextUsage, close });
+    const windows = await discoverClaudeWindows(['failed', 'claude-mythos-5-2', 'unknown', 'small']);
+    expect(windows).toEqual(new Map([['claude-mythos-5-2', 1_000_000], ['small', 200_000]]));
+    expect(query).toHaveBeenCalledWith({ prompt: '', options: expect.objectContaining({
+      model: 'claude-mythos-5-2', persistSession: false, tools: [], strictMcpConfig: true,
+    }) });
+    expect(getContextUsage).toHaveBeenCalledWith({ detail: 'summary' });
+    expect(close).toHaveBeenCalledTimes(4);
   });
 
   it('preserves runnable SDK identifiers, skips known aliases and closes the probe on success or failure', async () => {

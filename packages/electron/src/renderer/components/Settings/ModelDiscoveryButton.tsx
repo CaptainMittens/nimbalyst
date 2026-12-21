@@ -6,17 +6,17 @@ import { availableModelsAtom, setAIProviderSettingsAtom } from '../../store/atom
 import { modelCatalogChangeAtom, modelDiscoveryPendingAtom } from '../../store/atoms/modelCatalogAtoms';
 
 // "Latest" aliases point to actual models and shouldn't inflate the count.
-function catalogIds(grouped: Record<string, { id: string; resolvedModelId?: string; unavailable?: boolean }[]>) {
-  return new Set(Object.entries(grouped).flatMap(([provider, models]) =>
+function catalogWindows(grouped: Record<string, { id: string; contextWindow?: number; resolvedModelId?: string; unavailable?: boolean }[]>) {
+  return new Map(Object.entries(grouped).flatMap(([provider, models]) =>
     models.filter(model => !model.resolvedModelId && !model.unavailable)
-      .map(model => JSON.stringify([provider, model.id])),
+      .map(model => [JSON.stringify([provider, model.id]), model.contextWindow] as const),
   ));
 }
 
 async function readPickerCatalog() {
   const result = await window.electronAPI.aiGetModels();
   if (!result.success || !result.grouped) throw new Error('Model catalog unavailable');
-  return { ids: catalogIds(result.grouped), openCodeEnabled: result.providers?.opencode?.enabled };
+  return { catalog: catalogWindows(result.grouped), openCodeEnabled: result.providers?.opencode?.enabled };
 }
 
 export function ModelDiscoveryButton({ workspacePath }: { workspacePath?: string }) {
@@ -44,17 +44,25 @@ export function ModelDiscoveryButton({ workspacePath }: { workspacePath?: string
         warning += ` Could not refresh ${settings.scanWarnings.join(', ')}.`;
       }
       updateSettings({ availableModels: settings.grouped });
-      const { ids } = await readPickerCatalog();
+      const { catalog } = await readPickerCatalog();
       notifyPickers(prev => ({ version: (prev?.version ?? 0) + 1, provider: '' }));
       // Settings can contain unselected models that chat intentionally omits.
       // While the initial Settings read is pending, compare like-for-like picker snapshots.
       const hasBaseline = Object.keys(availableModels).length > 0;
-      const previous = hasBaseline ? catalogIds(availableModels) : before.ids;
-      const current = hasBaseline ? catalogIds(settings.grouped) : ids;
-      const added = [...current].filter(id => !previous.has(id)).length;
-      const summary = added ? `Added ${added} model${added === 1 ? '' : 's'}` : warning ? 'Partial scan' : 'No new models';
-      const result = current.size || ids.size
-        ? `${summary} · ${ids.size} available${current.size !== ids.size ? ' in chat' : ''}`
+      const previous = hasBaseline ? catalogWindows(availableModels) : before.catalog;
+      const current = hasBaseline ? catalogWindows(settings.grouped) : catalog;
+      let added = 0;
+      let updated = 0;
+      for (const [id, limit] of current) {
+        if (!previous.has(id)) added++;
+        else if (limit && limit !== previous.get(id)) updated++;
+      }
+      const changes = [];
+      if (added) changes.push(`Added ${added} model${added === 1 ? '' : 's'}`);
+      if (updated) changes.push(`Updated ${updated} context window${updated === 1 ? '' : 's'}`);
+      const summary = changes.join(' · ') || (warning ? 'Partial scan' : 'No new models');
+      const result = current.size || catalog.size
+        ? `${summary} · ${catalog.size} available${current.size !== catalog.size ? ' in chat' : ''}`
         : 'No models found. Check your enabled providers.';
       setMessage(warning ? `${result} · ${warning.trim()}` : result);
     } catch {

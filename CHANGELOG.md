@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
-- **Detect & Add AI Models** in **Settings → Application → Agent Providers** now checks Claude API, Claude Agent and Codex for available models, keeps your selections and reports providers that couldn't refresh.
+- **Detect & Add AI Models** in **Settings → Application → Agent Providers** checks Claude API, Claude Agent and Codex, marks Claude models with a 1M context window in Settings and chat, and reports context updates and provider failures without changing your selections.
 - Evolution extension: a daily pass that files tracker items for blocked and broken tool calls, writes short lessons for repeated agent failures into Claude Code's memory, and retires lessons that did not help.
 - Extension backend modules can read this workspace's sessions, tool usage and file edits through fixed read-only queries, and never another workspace's rows.
 - Dashboards (alpha): on desktop, you can open `*.dashboard.html` files in an isolated preview. **Connect dashboard** lets you review prepared sources together and choose which fields to share once or on a schedule. **Refresh all** rereads all scheduled reports immediately. A source can name a Run Manager target that Refresh runs in the background before rereading its report. Editing a dashboard keeps its approved access, and the toolbar says it changed since approval

@@ -274,6 +274,8 @@ describe('AIService IPC registrars', () => {
       ['a', 'b'].map(name => ({
         provider, name, id: provider === 'claude' ? 'claude:claude-mythos-' + name : 'claude-code:custom/claude-mythos-' + name,
       })));
+    const measure = vi.spyOn(claudeDiscovery, 'discoverClaudeWindows').mockResolvedValue(
+      new Map([['claude-mythos-a', 1_000_000], ['claude-mythos-b', 200_000]]));
     const settings = {
       claude: { enabled: true }, 'claude-code': { enabled: true, hiddenModels: ['claude-code:custom/claude-mythos-b'] },
       'antigravity-gemini-agent': { enabled: false }, 'cursor-agent': { enabled: false }, 'grok-build': { enabled: false },
@@ -284,6 +286,7 @@ describe('AIService IPC registrars', () => {
       const event = { sender: senderWindow.webContents };
       await all(event);
       expect(discover).not.toHaveBeenCalled();
+      expect(measure).not.toHaveBeenCalled();
       const scan = await all(event, { discover: true });
       expect(discover).toHaveBeenCalledWith('claude', 'test-key');
       expect(discover).toHaveBeenCalledWith('claude-code', undefined);
@@ -292,12 +295,16 @@ describe('AIService IPC registrars', () => {
         expect(scan.grouped[provider].filter((m: { id: string }) => m.id.includes('mythos-'))).toHaveLength(2);
       }
       const chat = await handlers.get('ai:getModels')!(event);
-      expect(chat.grouped['claude-code']).toContainEqual(expect.objectContaining({ id: 'claude-code:custom/claude-mythos-a' }));
+      const measured = expect.objectContaining({ id: 'claude-code:custom/claude-mythos-a', name: 'a (1M)', contextWindow: 1_000_000 });
+      expect(scan.grouped['claude-code']).toContainEqual(measured);
+      expect(chat.grouped['claude-code']).toContainEqual(measured);
+      expect(measure).toHaveBeenCalledTimes(1);
       expect(chat.grouped['claude-code']).not.toContainEqual(expect.objectContaining({ id: 'claude-code:custom/claude-mythos-b' }));
       expect(discover).toHaveBeenCalledTimes(2);
     } finally {
       ModelRegistry.clearCache();
       discover.mockRestore();
+      measure.mockRestore();
       credentials.mockRestore();
     }
   });

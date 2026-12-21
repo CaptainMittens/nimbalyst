@@ -2,6 +2,7 @@
  * Registry of available AI models with dynamic fetching
  */
 
+import { claudeCustomModelNameFromId } from '../claudeCustomModels';
 import { LMSTUDIO_DEFAULT_BASE_URL } from './providers/lmStudioDefaults';
 import { registerModelEffortLevels } from './effortLevels';
 import {
@@ -20,6 +21,7 @@ interface ModelCatalogCacheEntry {
   // Separate from the combined list so edits to Claude's local modelPicker
   // remain visible without another SDK probe or a restart.
   discovered?: AIModel[];
+  claudeWindows?: ReadonlyMap<string, number>;
   refreshedAt: number;
 }
 
@@ -27,7 +29,14 @@ interface CatalogOptions {
   awaitRefresh?: boolean;
   forceRefresh?: boolean;
   discoverClaude?: (provider: 'claude' | 'claude-code', apiKey?: string) => Promise<AIModel[]>;
+  discoverClaudeWindows?: (models: string[]) => Promise<ReadonlyMap<string, number>>;
   onFallback?: (provider: AIProviderType) => void;
+}
+
+function withClaudeWindow(model: AIModel, contextWindow: number): AIModel {
+  const name = contextWindow === 1_000_000 && !/\b1m\b/i.test(model.name)
+    ? model.name + ' (1M)' : model.name;
+  return { ...model, name, contextWindow };
 }
 
 interface ModelCatalogRefresh {
@@ -141,7 +150,7 @@ export class ModelRegistry {
     options?: CatalogOptions,
   ): Promise<AIModel[]> {
     const inFlight = this.inFlightRefreshes.get(cacheScope);
-    const scanning = !!options?.discoverClaude;
+    const scanning = !!(options?.discoverClaude || options?.discoverClaudeWindows);
     if (inFlight && inFlight.apiKey === apiKey && (!scanning || inFlight.scanning)) {
       return inFlight.promise;
     }
@@ -155,6 +164,7 @@ export class ModelRegistry {
       .then(async (builtIns) => {
         let models = builtIns;
         let discovered = previous?.discovered;
+        let claudeWindows = previous?.claudeWindows;
         if (catalogUnavailable) {
           options?.onFallback?.(provider);
           if (previous?.models.length) return previous.models;
@@ -172,9 +182,35 @@ export class ModelRegistry {
           if (discovered?.length && (provider === 'claude' || builtIns.some(m => !m.id.startsWith('claude-code:custom/')))) {
             const byId = new Map(builtIns.map(m => [m.id, m]));
             for (const model of discovered) {
-              if (!byId.has(model.id)) byId.set(model.id, model);
+              const existing = byId.get(model.id);
+              if (provider === 'claude' && model.contextWindow) {
+                byId.set(model.id, withClaudeWindow(existing ?? model, model.contextWindow));
+              } else if (!existing) {
+                byId.set(model.id, model);
+              }
             }
             models = [...byId.values()];
+          }
+          if (provider === 'claude-code') {
+            // Probe the final picker, including local entries absent from supportedModels().
+            const ids = models.map(m => claudeCustomModelNameFromId(m.id)).filter((id): id is string => id !== null);
+            if (options?.discoverClaudeWindows && ids.length) {
+              try {
+                const measured = await options.discoverClaudeWindows(ids);
+                if (ids.some(id => !measured.has(id))) options.onFallback?.(provider);
+                claudeWindows = new Map([...(claudeWindows ?? []), ...measured]);
+              } catch {
+                options.onFallback?.(provider);
+              }
+            }
+            // Reapply measurements to fresh local labels without changing the runnable ID.
+            if (claudeWindows?.size) {
+              models = models.map(model => {
+                const id = claudeCustomModelNameFromId(model.id);
+                const limit = id && claudeWindows?.get(id);
+                return limit ? withClaudeWindow(model, limit) : model;
+              });
+            }
           }
         }
         // A settings change or explicit clear may supersede this refresh while
@@ -185,6 +221,7 @@ export class ModelRegistry {
             apiKey,
             models,
             discovered,
+            claudeWindows,
             refreshedAt: Date.now(),
           });
           this.cachedModels.set(provider, models);

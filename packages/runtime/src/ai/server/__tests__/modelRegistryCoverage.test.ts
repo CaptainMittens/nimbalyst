@@ -122,6 +122,40 @@ describe('ModelRegistry catalog cache', () => {
     expect(await ModelRegistry.getModelsForProvider('claude', '/a', 'second')).not.toContainEqual(api);
   });
 
+  it('uses the Claude API limit on a matching model without replacing the local name', async () => {
+    const local = { ...model('claude', 'claude-mythos-api'), name: 'Mythos', contextWindow: 200_000 };
+    vi.spyOn(registryInternals, 'fetchFreshModels').mockResolvedValue([local]);
+    const result = await ModelRegistry.getModelsForProvider('claude', '/a', 'key', undefined, {
+      discoverClaude: async () => [{ ...local, name: 'remote', contextWindow: 1_000_000 }],
+    });
+    expect(result).toEqual([{ ...local, name: 'Mythos (1M)', contextWindow: 1_000_000 }]);
+  });
+
+  it('measures a configured-only Agent model, keeps its ID and reuses the window for the meter', async () => {
+    const custom = { ...model('claude-code', 'custom/claude-mythos-5-2'), name: 'Mythos 5.2', contextWindow: 200_000 };
+    const measured = { ...custom, name: 'Mythos 5.2 (1M)', contextWindow: 1_000_000 };
+    let configured = [custom];
+    vi.spyOn(registryInternals, 'fetchFreshModels').mockImplementation(async () => configured);
+    const discoverClaudeWindows = vi.fn().mockResolvedValueOnce(new Map([['claude-mythos-5-2', 1_000_000]]))
+      .mockResolvedValueOnce(new Map());
+    const scan = () => ModelRegistry.getAllModels({}, '/a', new Set(['claude-code']), {
+      discoverClaude: async () => [model('claude-code', 'custom/unrelated')],
+      discoverClaudeWindows,
+    });
+    const read = (path = '/a') => ModelRegistry.getModelsForProvider('claude-code', path);
+    expect(await read()).toEqual([custom]);
+    expect(await scan()).toEqual([measured]);
+    expect(discoverClaudeWindows).toHaveBeenCalledWith(['claude-mythos-5-2']);
+    expect(await read()).toEqual([measured]);
+    expect(await read('/b')).toEqual([custom]);
+    expect(discoverClaudeWindows).toHaveBeenCalledOnce();
+    expect(await scan()).toEqual([measured]);
+    configured = [{ ...custom, name: 'My alias (1M)' }];
+    expect(await read()).toEqual([{ ...measured, name: 'My alias (1M)' }]);
+    configured = [];
+    expect(await read()).toEqual([]);
+  });
+
   it('forces a fresh Codex catalog on scan and keeps the last live rows on fallback', async () => {
     const { OpenAICodexProvider } = await import('../providers/OpenAICodexProvider');
     const live = [model('openai-codex', 'gpt-new')];

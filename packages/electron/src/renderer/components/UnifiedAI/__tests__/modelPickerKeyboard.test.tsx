@@ -24,7 +24,8 @@ vi.mock('@nimbalyst/runtime/ui/icons/ProviderIcons', async (importOriginal) => (
   getProviderIcon: () => null,
 }));
 
-vi.mock('@nimbalyst/runtime/ai/server/types', () => ({
+vi.mock('@nimbalyst/runtime/ai/server/types', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@nimbalyst/runtime/ai/server/types')>(),
   isAgentProvider: () => false,
   shouldBlockStartedSessionProviderSwitch: () => false,
 }));
@@ -591,6 +592,31 @@ describe('model picker catalog freshness (#1895)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Detect & Add AI Models' }));
     await screen.findByText('Added 1 model · 1 available in chat');
     expect(testStore.get(availableModelsAtom).claude).toEqual([first, second]);
+  });
+
+  it('reports a context update and refreshes the same selected model in chat', async () => {
+    const id = 'claude-code:custom/claude-mythos-5-2';
+    const row = (name: string, contextWindow: number) => ({
+      success: true, grouped: { 'claude-code': [{ id, name, contextWindow, provider: 'claude-code' }] },
+    });
+    const before = row('Mythos 5.2', 200_000);
+    const after = row('Mythos 5.2 (1M)', 1_000_000);
+    const aiGetModels = vi.fn().mockResolvedValue(before);
+    const aiGetAllModels = vi.fn(async () => {
+      aiGetModels.mockResolvedValue(after);
+      return after;
+    });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels, aiGetAllModels } });
+    const onModelChange = vi.fn();
+    renderModelSelector(<>
+      {settings()}
+      <ModelSelector currentModel={id} onModelChange={onModelChange} />
+    </>, true, createStore());
+    await waitFor(() => expect(screen.getByTestId('model-picker').textContent).toContain('Mythos 5.2'));
+    fireEvent.click(screen.getByRole('button', { name: 'Detect & Add AI Models' }));
+    await screen.findByText('Updated 1 context window · 1 available');
+    await waitFor(() => expect(screen.getByTestId('model-picker').textContent).toContain('Mythos 5.2 (1M)'));
+    expect(onModelChange).not.toHaveBeenCalled();
   });
 
   it('requests live discovery and identifies providers that fell back to cached results', async () => {

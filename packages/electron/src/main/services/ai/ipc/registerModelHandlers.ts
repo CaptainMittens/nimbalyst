@@ -7,7 +7,7 @@ import { safeSend } from '.././aiServiceUtils';
 import { claudeCliSessionSupportsPlugins } from '.././claudeCliLauncherSingleton';
 import { resolveProviderEnabled } from '.././modelEnablementFilter';
 import { listEnabledModels } from '../enabledModelCatalog';
-import { discoverClaudeModels } from '../claudeModelDiscovery';
+import { discoverClaudeModels, discoverClaudeWindows } from '../claudeModelDiscovery';
 import { installModelCatalogBroadcast } from '../modelMenuDiscovery';
 import { type AIServiceContext } from './AIServiceContext';
 import { ProviderFactory } from '@nimbalyst/runtime/ai/server';
@@ -64,6 +64,7 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
     const allModels = await ModelRegistry.getAllModels(modelsConfig, workspacePath, enabledSet, {
       forceRefresh: true,
       discoverClaude: options?.discover === true ? discoverClaudeModels : undefined,
+      discoverClaudeWindows: options?.discover === true ? discoverClaudeWindows : undefined,
       onFallback: provider => scanWarnings.add(
         provider === 'claude-code' ? 'Claude Agent' : provider === 'claude' ? 'Claude API'
           : provider === 'openai-codex' ? 'Codex' : provider
