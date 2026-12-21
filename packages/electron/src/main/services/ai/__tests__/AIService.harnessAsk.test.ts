@@ -11,12 +11,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
  * `getPendingPromptReason` in later tasks; this test only needs the shape.
  */
 
-const { getProvider, reservePromptAnswer, dbQuery, getSession, lateAnswer } = vi.hoisted(() => ({
+const { getProvider, reservePromptAnswer, dbQuery, getSession, lateAnswer, endWait, listenerCount } = vi.hoisted(() => ({
   getProvider: vi.fn(),
   reservePromptAnswer: vi.fn(() => true),
   dbQuery: vi.fn(async (): Promise<{ rows: Array<{ id: string }> }> => ({ rows: [] })),
   getSession: vi.fn(),
   lateAnswer: vi.fn(async () => 'resumed'),
+  endWait: vi.fn(async (_id: string) => true),
+  listenerCount: vi.fn((_channel: string) => 0),
 }));
 
 // Import-cost trims, copied from aiServiceIpcChannels.test.ts. The method under
@@ -24,7 +26,7 @@ const { getProvider, reservePromptAnswer, dbQuery, getSession, lateAnswer } = vi
 vi.mock('electron', async () => ({
   app: (await import('../../../../../test-stubs/privateUserData')).testApp,
   BrowserWindow: { getAllWindows: () => [] },
-  ipcMain: { on: vi.fn(), handle: vi.fn(), listenerCount: () => 0, emit: vi.fn() },
+  ipcMain: { on: vi.fn(), handle: vi.fn(), listenerCount, emit: vi.fn() },
 }));
 vi.mock('../../../utils/ipcRegistry', () => ({
   safeHandle: () => {},
@@ -69,6 +71,11 @@ vi.mock('../../../database/PGLiteDatabaseWorker', () => ({ database: { query: db
 vi.mock('../requestUserInputOrphanedAnswer', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../requestUserInputOrphanedAnswer')>()),
   resumeWithLateAskUserQuestionAnswer: lateAnswer,
+}));
+
+vi.mock('../waitRelease', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../waitRelease')>()),
+  endReleasedWait: endWait,
 }));
 
 import { AIService } from '../AIService';
@@ -136,12 +143,14 @@ describe('respondToInteractivePrompt and a harness ask', () => {
 });
 
 describe('respondToInteractivePrompt and a question with no live waiter', () => {
-  const answer = () => AIService.prototype.respondToInteractivePrompt.call({}, {
+  const answer = (response: Record<string, unknown> = { answers: { Q: 'A' } }) => AIService.prototype.respondToInteractivePrompt.call({}, {
     sessionId: SESSION_ID, promptId: PROMPT_ID, promptType: 'ask_user_question_request',
-    response: { answers: { Q: 'A' } }, respondedBy: 'desktop',
+    response, respondedBy: 'desktop',
   });
+  const cancelled = { answers: {}, cancelled: true };
   beforeEach(() => {
     vi.clearAllMocks();
+    listenerCount.mockReturnValue(0);
     reservePromptAnswer.mockReturnValue(true);
     getSession.mockResolvedValue({ id: SESSION_ID, provider: 'claude-code', workspacePath: '/ws' });
     getProvider.mockReturnValue({});
@@ -172,5 +181,25 @@ describe('respondToInteractivePrompt and a question with no live waiter', () => 
     getSession.mockResolvedValue({ id: SESSION_ID, provider: 'openai-codex', workspacePath: '/ws' });
     await answer();
     expect(lateAnswer).not.toHaveBeenCalled();
+  });
+
+  it('ends the released wait when a parent session cancels a question with a saved row', async () => {
+    expect(await answer(cancelled)).toEqual({ success: true });
+    expect(endWait).toHaveBeenCalledExactlyOnceWith(SESSION_ID);
+    expect(lateAnswer).not.toHaveBeenCalled();
+  });
+
+  it('does not end the wait for an answer that is not cancelled', async () => {
+    await answer();
+    expect(endWait).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an answer waiter', `ask-user-question-response:${SESSION_ID}:${PROMPT_ID}`],
+    ['a session fallback waiter', `ask-user-question:${SESSION_ID}`],
+  ])('does not end the wait when %s took the cancel', async (_label, channel) => {
+    listenerCount.mockImplementation((name: string) => (name === channel ? 1 : 0));
+    expect(await answer(cancelled)).toEqual({ success: true });
+    expect(endWait).not.toHaveBeenCalled();
   });
 });
