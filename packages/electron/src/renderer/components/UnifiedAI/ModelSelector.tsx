@@ -15,6 +15,7 @@ import { useAtomValue, useSetAtom } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { getProviderIcon } from '@nimbalyst/runtime/ui/icons/ProviderIcons';
 import { isAgentProvider, shouldBlockStartedSessionProviderSwitch, type AIModel } from '@nimbalyst/runtime/ai/server/types';
+import type { ModelSourceState, ModelSourceStatus } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
 import { registerClaudeCustomModelsFromCatalog } from '@nimbalyst/runtime/ai/claudeCustomModels';
 import { registerModelEffortLevels } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { getClaudeCodeModelLabel } from '../../utils/modelUtils';
@@ -26,14 +27,17 @@ import { agentReadinessByIdAtom, readinessIdForProvider } from '../../store/atom
 import { modelCatalogChangeAtom } from '../../store/atoms/modelCatalogAtoms';
 import { sessionStoreAtom } from '../../store/atoms/sessions';
 import type { SettingsCategory } from '../Settings/SettingsSidebar';
-import { AlphaBadge } from '../common/AlphaBadge';
+import { AlphaBadge, PILL_BASE } from '../common/AlphaBadge';
+import { filterModelsByText } from '../GlobalSettings/panels/ModelFilterBar';
+import { NewModelPill, UnavailableModelPill } from '../GlobalSettings/panels/ModelSourceStatusStrip';
 import { HelpTooltip } from '../../help';
 import { isDirectChatProvider, isProviderVisible } from '../../utils/chatProviderVisibility';
 import { useMenuTypeahead } from '../../hooks/useMenuTypeahead';
+import { useModelSourceStatuses } from '../../hooks/useModelSourceStatuses';
 
 const ALPHA_PROVIDERS = new Set(['opencode', 'copilot-cli', 'grok-build', 'cursor-agent', 'antigravity-gemini-agent']);
 
-interface Model extends Pick<AIModel, 'id' | 'name' | 'supportsCodexFast'> {
+interface Model extends Pick<AIModel, 'id' | 'name' | 'supportsCodexFast' | 'isNew' | 'unavailable'> {
   provider: string;
 }
 
@@ -138,7 +142,13 @@ export function ModelSelector({
   const [models, setModels] = useState<Record<string, Model[]>>({});
   const [providerLabels, setProviderLabels] = useState<Record<string, string>>({});
   const [providerIcons, setProviderIcons] = useState<Record<string, string>>({});
+  // Which built-in providers are on, as main read them with the rows.
+  const [enabledProviders, setEnabledProviders] = useState<Record<string, { enabled?: boolean }>>({});
   const [loading, setLoading] = useState(false);
+  const [search, setSearch] = useState('');
+  // A click on "Check now" keeps the footer on "Checking…" until the rows and statuses are read again.
+  const [asking, setAsking] = useState(false);
+  const { statuses, reload: reloadStatuses } = useModelSourceStatuses();
   const aiProviderSettings = useAtomValue(aiProviderSettingsAtom);
   const advancedSettings = useAtomValue(advancedSettingsAtom);
   const { providers } = aiProviderSettings;
@@ -149,6 +159,7 @@ export function ModelSelector({
   const setWindowMode = useSetAtom(setWindowModeAtom);
   const navigateToSettings = useSetAtom(navigateToSettingsAtom);
   const menuRef = React.useRef<HTMLDivElement>(null);
+  const searchRef = React.useRef<HTMLInputElement>(null);
   const lastOpenRequestRef = React.useRef(openRequest);
   const { getTypeaheadMatch, resetTypeahead } = useMenuTypeahead(isOpen);
   const { refs, floatingStyles, context } = useFloating({
@@ -195,9 +206,11 @@ export function ModelSelector({
         const meta = response as {
           providerLabels?: Record<string, string>;
           providerIcons?: Record<string, string>;
+          providers?: Record<string, { enabled?: boolean }>;
         };
         if (meta.providerLabels) setProviderLabels(meta.providerLabels);
         if (meta.providerIcons) setProviderIcons(meta.providerIcons);
+        if (meta.providers) setEnabledProviders(meta.providers);
       }
     } catch (error) {
       console.error('Failed to load models:', error);
@@ -239,10 +252,40 @@ export function ModelSelector({
     void loadModels({ background: true });
   }, [catalogChange, loadModels]);
 
+  // Each open menu starts with an empty search box.
+  useEffect(() => {
+    if (!isOpen) setSearch('');
+  }, [isOpen]);
+
+  // A click on "Check now" asks main to check every enabled source. A cold registry
+  // read announces nothing. So the rows and the statuses are read again here,
+  // whether the check worked or not.
+  const checkNow = React.useCallback(async () => {
+    setAsking(true);
+    try {
+      await window.electronAPI.aiClearModelCache();
+    } catch (error) {
+      console.error('Failed to check for new models:', error);
+    } finally {
+      await Promise.all([loadModels({ background: true }), reloadStatuses()]);
+      setAsking(false);
+    }
+  }, [loadModels, reloadStatuses]);
+
   const handleModelSelect = (modelId: string) => {
     resetTypeahead();
     onModelChange(modelId);
     setIsOpen(false);
+    // A New row loses its tag once the user picks it. Only a New row needs the call:
+    // each call makes every open picker read its rows again. The pick never waits for it.
+    for (const [provider, providerModels] of Object.entries(models)) {
+      if (providerModels.some(model => model.id === modelId && model.isNew)) {
+        window.electronAPI.invoke('ai:markModelPicked', provider, modelId).catch((error: unknown) => {
+          console.error('Failed to clear the New tag of a model:', error);
+        });
+        break;
+      }
+    }
   };
 
   const getEnabledModelOptions = React.useCallback((): HTMLButtonElement[] => {
@@ -276,6 +319,11 @@ export function ModelSelector({
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       resetTypeahead();
+      // ArrowUp on the first row goes up to the search box.
+      if (event.key === 'ArrowUp' && currentIndex === 0) {
+        searchRef.current?.focus();
+        return;
+      }
       const direction = event.key === 'ArrowDown' ? 1 : -1;
       const nextIndex = Math.max(0, Math.min(options.length - 1, currentIndex + direction));
       options[nextIndex]?.focus();
@@ -301,6 +349,16 @@ export function ModelSelector({
     }
 
     const options = getEnabledModelOptions();
+    // Typing in the search box is text entry, never typeahead. Only ArrowDown leaves
+    // the box, to the first row.
+    if (event.target === searchRef.current) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        options[0]?.focus();
+      }
+      return;
+    }
+
     const match = getTypeaheadMatch(event, options.map(option => ({
       label: option.dataset.modelName ?? '',
       keywords: option.dataset.modelId,
@@ -424,16 +482,42 @@ export function ModelSelector({
   };
 
   const preservedProvider = sessionHasMessages ? currentProvider : null;
+  const visibility = {
+    revealAll: advancedSettings.showDirectChatProviders,
+    settings: aiProviderSettings,
+    preserveProviderId: preservedProvider,
+  };
   const visibleModels = Object.fromEntries(
-    Object.entries(models).filter(([provider]) => isProviderVisible(provider, {
-      revealAll: advancedSettings.showDirectChatProviders,
-      settings: aiProviderSettings,
-      preserveProviderId: preservedProvider,
-    })),
+    Object.entries(models).filter(([provider]) => isProviderVisible(provider, visibility)),
   );
 
+  // A provider whose check runs and that has no rows yet gets a "Checking for
+  // models…" row under its header. The provider must be on and visible, as for rows.
+  const isOffered = (provider: string) => enabledProviders[provider]?.enabled === true || provider in providerLabels;
+  const checkingProviders = Object.values(statuses)
+    .filter(status => status.checking
+      && !visibleModels[status.provider]?.length
+      && isOffered(status.provider)
+      && isProviderVisible(status.provider, visibility))
+    .map(status => status.provider);
+
+  // The search keeps the rows whose name or id holds the text, in the order that main
+  // sends. A provider with no match leaves the list, and so does a "Checking…" row.
+  const searching = search.trim() !== '';
+  const listedModels: Record<string, Model[]> = {};
+  for (const [provider, providerModels] of Object.entries(visibleModels)) {
+    const matches = filterModelsByText(providerModels, search);
+    if (matches.length > 0 || !searching) listedModels[provider] = matches;
+  }
+  if (!searching) {
+    for (const provider of checkingProviders) listedModels[provider] = [];
+  }
+  const nothingToList = Object.keys(visibleModels).length === 0 && checkingProviders.length === 0;
+  // The footer waits while any check runs, one that the user started or one that the app started.
+  const anyChecking = asking || Object.values(statuses).some(status => status.checking);
+
   // Group providers by type (agents vs models)
-  const groupedProviders = Object.entries(visibleModels).reduce((acc, [provider, providerModels]) => {
+  const groupedProviders = Object.entries(listedModels).reduce((acc, [provider, providerModels]) => {
     const isAgent = getProviderType(provider) === 'agent';
     const type = isAgent ? 'agents' : 'models';
     if (!acc[type]) acc[type] = {};
@@ -444,12 +528,13 @@ export function ModelSelector({
   // Capture focus as soon as the popup opens, including while models are still
   // loading. Once options exist, move focus to the active model (or the first
   // available one) so Arrow keys work immediately.
-  // A list that refreshes while open (#1895) keeps the option the user has
-  // highlighted, as long as that option is still in the list.
+  // A list that refreshes while open (#1895) keeps the control the user is on: an
+  // option, the search box or a footer button. Only the menu itself, or a focus
+  // outside the menu, moves to the active option.
   React.useLayoutEffect(() => {
     if (!isOpen || !menuRef.current) return;
     const active = document.activeElement;
-    if (active instanceof HTMLElement && active.classList.contains('model-selector-option') && menuRef.current.contains(active)) return;
+    if (active instanceof HTMLElement && active !== menuRef.current && menuRef.current.contains(active)) return;
     focusMenu(menuRef.current);
   }, [isOpen, loading, models, focusMenu]);
 
@@ -505,10 +590,26 @@ export function ModelSelector({
           >
           {loading ? (
             <div className="model-selector-loading p-3 text-center text-xs text-[var(--nim-text-faint)]">Loading models...</div>
-          ) : Object.keys(visibleModels).length === 0 ? (
+          ) : nothingToList ? (
             <div className="model-selector-empty p-3 text-center text-xs text-[var(--nim-text-faint)]">No models available</div>
           ) : (
             <>
+              {/* The box stays in view while the list scrolls. */}
+              <div className="model-selector-search sticky top-0 z-[1] px-1 pt-0.5 pb-1.5 bg-[var(--nim-bg)]">
+                <input
+                  ref={searchRef}
+                  type="text"
+                  value={search}
+                  onChange={event => setSearch(event.target.value)}
+                  placeholder="Search models"
+                  aria-label="Search models"
+                  autoComplete="off"
+                  spellCheck={false}
+                  data-testid="model-picker-search"
+                  className="w-full py-1 px-2 rounded-md bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-xs text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)]"
+                />
+              </div>
+
               {/* Agents Section */}
               {groupedProviders.agents && Object.keys(groupedProviders.agents).length > 0 && (
                 <>
@@ -532,6 +633,7 @@ export function ModelSelector({
                           {renderProviderIcon(provider, 12)}
                           <span>{getProviderLabel(provider)}</span>
                           {ALPHA_PROVIDERS.has(provider) && <AlphaBadge size="xs" />}
+                          <SavedListBadge provider={provider} status={statuses[provider]} />
                           <ProviderReadinessBadge provider={provider} />
                         </div>
                       </HelpTooltip>
@@ -551,6 +653,7 @@ export function ModelSelector({
                             data-model-name={model.name}
                           >
                             <span className={`model-selector-option-name flex-1 overflow-hidden text-ellipsis whitespace-nowrap ${isDisabled ? 'text-[var(--nim-text-faint)]' : ''}`}>{model.name}</span>
+                            <ModelRowPills provider={provider} model={model} />
                             {isDisabled ? (
                               <MaterialSymbol icon="block" size={14} className="disabled-icon text-[var(--nim-text-faint)]" />
                             ) : isCurrent ? (
@@ -559,6 +662,9 @@ export function ModelSelector({
                           </button>
                         );
                       })}
+                      {providerModels.length === 0 && checkingProviders.includes(provider) && (
+                        <CheckingForModelsRow provider={provider} />
+                      )}
                     </div>
                   ))}
                 </>
@@ -581,6 +687,7 @@ export function ModelSelector({
                       <div className="model-selector-provider-header flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-[var(--nim-text-muted)]">
                         {renderProviderIcon(provider, 12)}
                         {getProviderLabel(provider)}
+                        <SavedListBadge provider={provider} status={statuses[provider]} />
                       </div>
                       {providerModels.map(model => {
                         const isCurrent = model.id === currentModel;
@@ -598,6 +705,7 @@ export function ModelSelector({
                             data-model-name={model.name}
                           >
                             <span className={`model-selector-option-name flex-1 overflow-hidden text-ellipsis whitespace-nowrap ${isDisabled ? 'text-[var(--nim-text-faint)]' : ''}`}>{model.name}</span>
+                            <ModelRowPills provider={provider} model={model} />
                             {isDisabled ? (
                               <MaterialSymbol icon="block" size={14} className="disabled-icon text-[var(--nim-text-faint)]" />
                             ) : isCurrent ? (
@@ -606,20 +714,46 @@ export function ModelSelector({
                           </button>
                         );
                       })}
+                      {providerModels.length === 0 && checkingProviders.includes(provider) && (
+                        <CheckingForModelsRow provider={provider} />
+                      )}
                     </div>
                   ))}
                 </>
               )}
 
-              {/* Configure Models */}
+              {searching && Object.keys(listedModels).length === 0 && (
+                <div
+                  className="model-selector-no-match p-3 text-center text-xs text-[var(--nim-text-faint)]"
+                  data-testid="model-picker-no-match"
+                >
+                  No models match that search
+                </div>
+              )}
+
+              {/* Configure Models and Check now */}
               <div className="model-selector-divider h-px my-1 bg-[var(--nim-border)]" />
-              <button
-                className="model-selector-configure flex items-center gap-2 px-2 py-1.5 w-full bg-transparent border-none rounded text-xs cursor-pointer transition-[background] duration-150 text-left text-[var(--nim-text-muted)] hover:bg-[var(--nim-bg-hover)] hover:text-[var(--nim-text)]"
-                onClick={handleConfigureModels}
-              >
-                <MaterialSymbol icon="settings" size={14} />
-                <span>Configure models</span>
-              </button>
+              <div className="model-selector-footer flex items-center gap-1">
+                <button
+                  className="model-selector-configure flex flex-1 min-w-0 items-center gap-2 px-2 py-1.5 bg-transparent border-none rounded text-xs cursor-pointer transition-[background] duration-150 text-left text-[var(--nim-text-muted)] hover:bg-[var(--nim-bg-hover)] hover:text-[var(--nim-text)]"
+                  onClick={handleConfigureModels}
+                >
+                  <MaterialSymbol icon="settings" size={14} />
+                  <span>Configure models</span>
+                </button>
+                {/* aria-disabled, not disabled: a button that turns disabled drops the focus out of the menu. */}
+                <button
+                  className={`model-selector-check-now flex shrink-0 items-center gap-1.5 px-2 py-1.5 whitespace-nowrap bg-transparent border-none rounded text-xs transition-[background] duration-150 text-[var(--nim-text-muted)] ${anyChecking ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer hover:bg-[var(--nim-bg-hover)] hover:text-[var(--nim-text)]'}`}
+                  onClick={() => {
+                    if (!anyChecking) void checkNow();
+                  }}
+                  aria-disabled={anyChecking}
+                  data-testid="model-picker-check-now"
+                >
+                  <MaterialSymbol icon="refresh" size={14} />
+                  <span>{anyChecking ? 'Checking…' : 'Check now'}</span>
+                </button>
+              </div>
             </>
           )}
           </div>
@@ -646,6 +780,73 @@ function ProviderReadinessBadge({ provider }: { provider: string }): React.React
     >
       <span className={`h-1.5 w-1.5 rounded-full ${ready ? 'bg-[var(--nim-success)]' : 'bg-[var(--nim-warning)]'}`} aria-hidden="true" />
       {ready ? 'Ready' : 'Needs sign-in'}
+    </span>
+  );
+}
+
+const PICKER_PILL = `${PILL_BASE} shrink-0 px-2 py-px rounded-full text-[10px]`;
+
+/**
+ * OpenCode marks a model unavailable when the provider of that model is not
+ * connected. Its Settings page words it the same way.
+ */
+function ProviderNotConnectedPill() {
+  return <span className={`${PICKER_PILL} text-[var(--nim-warning)]`}>provider not connected</span>;
+}
+
+/**
+ * The pills after a model name: New, or the reason that a model shows although
+ * the tool no longer lists it. Such a row stays selectable.
+ */
+function ModelRowPills({ provider, model }: { provider: string; model: Model }): React.ReactElement {
+  return (
+    <>
+      {model.isNew && <NewModelPill />}
+      {model.unavailable && (provider === 'opencode' ? <ProviderNotConnectedPill /> : <UnavailableModelPill />)}
+    </>
+  );
+}
+
+/** A provider that is checked now and has no rows yet. Its rows come when the check ends. */
+function CheckingForModelsRow({ provider }: { provider: string }): React.ReactElement {
+  return (
+    <div
+      className="model-selector-checking pl-6 pr-2 py-1.5 text-xs italic text-[var(--nim-text-faint)]"
+      aria-live="polite"
+      data-testid={`model-picker-checking-${provider}`}
+    >
+      Checking for models…
+    </div>
+  );
+}
+
+/** What a failed check says when its own message is missing. */
+const FAILURE_CAUSE: Partial<Record<ModelSourceState, string>> = {
+  'needs-sign-in': 'Not signed in.',
+  'cannot-reach': 'The tool could not be reached.',
+  'check-failed': 'The last check failed.',
+};
+
+/**
+ * Beside a provider header: the last check failed, so the rows come from the list
+ * that was saved earlier. The tooltip gives the cause and the date of that list.
+ * A saved list that no failure put there, one that is only old, gets no badge.
+ */
+function SavedListBadge({ provider, status }: { provider: string; status: ModelSourceStatus | undefined }): React.ReactElement | null {
+  if (!status || status.origin !== 'saved') return null;
+  const fallbackCause = FAILURE_CAUSE[status.state];
+  if (!fallbackCause) return null;
+  const savedOn = status.refreshedAt === null
+    ? null
+    : new Date(status.refreshedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const title = `${status.message || fallbackCause}\n${savedOn ? `Showing the list saved on ${savedOn}.` : 'Showing the saved list.'}`;
+  return (
+    <span
+      className={`${PICKER_PILL} normal-case text-[var(--nim-warning)]`}
+      title={title}
+      data-testid={`model-picker-saved-list-${provider}`}
+    >
+      Saved list
     </span>
   );
 }
