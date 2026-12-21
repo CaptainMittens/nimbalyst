@@ -17,11 +17,10 @@
  * (ANTHROPIC_BASE_URL), never a key.
  */
 
-import { ModelIdentifier, isClaudeCodeFamily } from '@nimbalyst/runtime/ai/server/types';
+import { ModelIdentifier, isClaudeCodeFamily, claudeSdkPinForVariant } from '@nimbalyst/runtime/ai/server/types';
 import {
   normalizeClaudeCodeVariant,
   isFullClaudeModelId,
-  CLAUDE_CODE_PINNED_SDK_MODELS,
 } from '@nimbalyst/runtime/ai/modelConstants';
 import { claudeCustomModelName } from '@nimbalyst/runtime/ai/claudeCustomModels';
 
@@ -57,8 +56,10 @@ export function resolveClaudeCliModelArg(model: string | undefined): string | un
 
   const variant = normalizeClaudeCodeVariant(variantInput);
   if (variant) {
-    // Share the SDK mapping so explicit versions never collapse to "latest".
-    const alias = CLAUDE_CODE_PINNED_SDK_MODELS[variant] ?? variant;
+    // Share the SDK pin, so a session saved on an alias runs on the same model on
+    // both paths and explicit versions never collapse to "latest". A bare value
+    // means the CLI provider.
+    const alias = claudeSdkPinForVariant(parsed?.provider ?? 'claude-code-cli', variant);
     return isExtended ? `${alias}[1m]` : alias;
   }
 

@@ -344,6 +344,36 @@ export function shouldBlockStartedSessionProviderSwitch(
  */
 export const CLAUDE_CODE_VARIANTS = ['fable', 'fable-5-1', 'fable-5', 'opus', 'opus-5', 'opus-4-8', 'opus-4-7', 'opus-4-6', 'sonnet', 'sonnet-5', 'sonnet-4-6', 'haiku', 'haiku-4-5'] as const;
 
+let detectedClaudePinLookup: ((provider: string, variant: string) => string | undefined) | undefined;
+
+/**
+ * Set where the current pin of a Claude variant comes from, or pass `undefined`
+ * to clear it. The lookup gets the provider and the variant without a `-1m`
+ * suffix. It answers with the model id that Claude Code reports for that variant,
+ * or `undefined` when it has none. Only the main process sets one. The renderer
+ * loads this file too, but it cannot load the detection code (that needs Node)
+ * and it never starts a session, so there the table pins apply.
+ */
+export function setDetectedClaudePinLookup(
+  lookup: ((provider: string, variant: string) => string | undefined) | undefined
+): void {
+  detectedClaudePinLookup = lookup;
+}
+
+/**
+ * The model id that a Claude variant without `-1m` runs on. The Agent SDK and
+ * the `claude` CLI both ask here, so a session saved on an alias runs on the
+ * same model on both. The model id that detection reports comes first
+ * (`setDetectedClaudePinLookup`), then the fixed table
+ * (`CLAUDE_CODE_PINNED_SDK_MODELS`). A variant in neither goes out as it is, and
+ * the tool resolves it as its own alias.
+ */
+export function claudeSdkPinForVariant(provider: string, variant: string): string {
+  return detectedClaudePinLookup?.(provider, variant)
+    ?? CLAUDE_CODE_PINNED_SDK_MODELS[variant as keyof typeof CLAUDE_CODE_PINNED_SDK_MODELS]
+    ?? variant;
+}
+
 /**
  * Resolves a configured model string to the SDK model value.
  *
@@ -353,6 +383,9 @@ export const CLAUDE_CODE_VARIANTS = ['fable', 'fable-5-1', 'fable-5', 'opus', 'o
  * - Pinned variants (opus-4-6, ...) are substituted for their full Anthropic
  *   model ID from CLAUDE_CODE_PINNED_SDK_MODELS, so they always resolve to a
  *   specific version regardless of what "latest" becomes.
+ * - When detection has listed the variant, the model id that Claude Code reports
+ *   for it comes first (`claudeSdkPinForVariant`). A session saved on the
+ *   `opus` alias then follows the tool to each new release.
  * - A full `claude-` id (`claude-mythos-5-2`) goes to the SDK as it is.
  * - For -1m variants, appends `[1m]` so the SDK adds the 1M-context beta
  *   header; the SDK strips `[1m]` before sending the model ID to the API.
@@ -360,8 +393,6 @@ export const CLAUDE_CODE_VARIANTS = ['fable', 'fable-5-1', 'fable-5', 'opus', 'o
 export function resolveClaudeCodeModelVariant(configuredModel: string | undefined, defaultModel: string): string {
   type ClaudeCodeVariant = typeof CLAUDE_CODE_VARIANTS[number];
   const configured = configuredModel || defaultModel;
-
-  const toSdkBase = (variant: string): string => CLAUDE_CODE_PINNED_SDK_MODELS[variant as ClaudeCodeVariant] ?? variant;
 
   // Try parsing with ModelIdentifier
   const parsed = ModelIdentifier.tryParse(configured);
@@ -379,7 +410,7 @@ export function resolveClaudeCodeModelVariant(configuredModel: string | undefine
     // baseVariant strips suffixes like -1m
     const variant = parsed.baseVariant as ClaudeCodeVariant;
     if ((CLAUDE_CODE_VARIANTS as readonly string[]).includes(variant)) {
-      const sdkBase = toSdkBase(variant);
+      const sdkBase = claudeSdkPinForVariant(parsed.provider, variant);
       // Append [1m] suffix for extended context so the SDK auto-detects the 1M beta
       return parsed.isExtendedContext ? `${sdkBase}[1m]` : sdkBase;
     }
@@ -393,7 +424,8 @@ export function resolveClaudeCodeModelVariant(configuredModel: string | undefine
 
   const normalizedVariant = withoutContext ? normalizeClaudeCodeVariant(withoutContext) : null;
   if (normalizedVariant) {
-    const sdkBase = toSdkBase(normalizedVariant);
+    // `parsed` is null for a bare variant such as `opus`, which means Claude Agent.
+    const sdkBase = claudeSdkPinForVariant(parsed?.provider ?? 'claude-code', normalizedVariant);
     return isExtended ? `${sdkBase}[1m]` : sdkBase;
   }
 

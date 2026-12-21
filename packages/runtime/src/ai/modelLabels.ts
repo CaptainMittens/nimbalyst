@@ -47,10 +47,11 @@ export function extractClaudeCodeVariant(modelId?: string): ClaudeCodeVariant | 
   const parsed = ModelIdentifier.tryParse(modelId);
   if (parsed && isClaudeCodeFamily(parsed.provider)) {
     // Covers both `claude-code` (SDK) and `claude-code-cli` (subscription CLI):
-    // they share the variant set, so neither must collapse to the sonnet fallback.
-    // baseVariant strips suffixes like -1m. Membership is checked against the
-    // shared CLAUDE_CODE_VARIANTS array so pinned variants (opus-4-6, ...)
-    // aren't silently dropped and fall back to sonnet in the picker label.
+    // they share the variant set. baseVariant strips suffixes like -1m.
+    // Membership is checked against the shared CLAUDE_CODE_VARIANTS array, so a
+    // pinned variant (opus-4-6, ...) is found. An id outside the array, such as a
+    // full id that detection reported, gives null here. Its label then comes
+    // from the detected name, or from the id itself (see getClaudeCodeModelShortLabel).
     const variant = parsed.baseVariant;
     if ((CLAUDE_CODE_VARIANTS as readonly string[]).includes(variant)) {
       return variant as ClaudeCodeVariant;
@@ -74,7 +75,7 @@ function formatVariantLabel(variant: ClaudeCodeVariant): string {
  * stays "Claude Agent"; the genuine subscription CLI gets its own name so the
  * two providers are distinguishable in the picker.
  */
-function getClaudeCodeFamilyPrefix(modelId?: string): string {
+export function getClaudeCodeFamilyPrefix(modelId?: string): string {
   const parsed = modelId ? ModelIdentifier.tryParse(modelId) : null;
   return parsed?.provider === 'claude-code-cli' ? 'Claude Code CLI' : 'Claude Agent';
 }

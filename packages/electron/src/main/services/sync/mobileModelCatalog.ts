@@ -11,6 +11,7 @@ import {
   parseModelInfo,
 } from '@nimbalyst/runtime/ai/modelLabels';
 import { CLAUDE_MODELS, OPENAI_MODELS, CLAUDE_CODE_VARIANTS_WITH_1M } from '@nimbalyst/runtime/ai/modelConstants';
+import { getCatalogState } from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
 import { AI_PROVIDER_TYPES, CLAUDE_CODE_VARIANTS, isAgentProvider } from '@nimbalyst/runtime/ai/server/types';
 import { normalizeCodexProviderConfig, stripTransientProviderFields } from '@nimbalyst/runtime/ai/server/utils/modelConfigUtils';
 import type { SyncedAvailableModel, SyncedProviderInfo } from '@nimbalyst/runtime/sync/types';
@@ -25,8 +26,9 @@ import type { SyncedAvailableModel, SyncedProviderInfo } from '@nimbalyst/runtim
  * - `providers`: label, picker group and badge accent for every built-in
  *   provider (enabled or not) and each enabled extension agent provider.
  * - `modelLabels`: short labels for ids the picker does NOT offer (hidden
- *   models, pinned older versions, the static tables of enabled providers),
- *   so sessions on those models still get a badge. Static tables only.
+ *   models, pinned older versions, the static tables of enabled providers,
+ *   models that Claude Code reported), so sessions on those models still get a
+ *   badge. Static tables and the in-memory detected list only.
  */
 export interface MobileModelCatalog {
   availableModels: SyncedAvailableModel[];
@@ -71,8 +73,9 @@ function shortLabelForModel(model: { id: string; name: string; provider: string 
 }
 
 /**
- * Labels for model ids not in `offered`, from static tables and the user's
- * hide lists only. Never calls a provider, the network, or a CLI.
+ * Labels for model ids not in `offered`, from static tables, the in-memory
+ * detected list and the user's hide lists only. Never calls a provider, the
+ * network, or a CLI.
  */
 export function buildModelLabels(
   providers: Record<string, ProviderEnablement>,
@@ -91,6 +94,10 @@ export function buildModelLabels(
     }
     for (const variant of CLAUDE_CODE_VARIANTS_WITH_1M) {
       add(`${family}:${variant}-1m`, getClaudeCodeModelShortLabel(`${family}:${variant}-1m`));
+    }
+    // Models that Claude Code reported and the tables have no variant for.
+    for (const record of getCatalogState(family).models ?? []) {
+      add(record.rowId, getClaudeCodeModelShortLabel(record.rowId));
     }
   }
   if (providers['claude']?.enabled) {

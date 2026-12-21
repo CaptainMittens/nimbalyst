@@ -1,4 +1,6 @@
-import { describe, it, expect } from 'vitest';
+// @vitest-environment node
+import { afterEach, describe, it, expect } from 'vitest';
+import { setDetectedClaudePinLookup } from '@nimbalyst/runtime/ai/server/types';
 import { buildClaudeCliSpawnConfig, resolveClaudeCliModelArg } from '../claudeCliSpawnConfig';
 
 /**
@@ -557,6 +559,68 @@ describe('resolveClaudeCliModelArg', () => {
     expect(resolveClaudeCliModelArg('openai:gpt-5')).toBeUndefined();
     expect(resolveClaudeCliModelArg(undefined)).toBeUndefined();
     expect(resolveClaudeCliModelArg('   ')).toBeUndefined();
+  });
+
+  // Detection reports the model that Claude Code runs behind an alias such as
+  // `opus`. A session saved on the alias follows that model on this path too,
+  // the same as on the SDK path (`resolveClaudeCodeModelVariant`).
+  describe('with a detected pin', () => {
+    const DETECTED_OPUS = 'claude-opus-9-9';
+
+    // The real lookup has a pin only for a variant that detection listed with
+    // a different model behind it. Here that is `opus` for one provider.
+    function detectOpusFor(provider: string): void {
+      setDetectedClaudePinLookup((askedProvider, variant) =>
+        askedProvider === provider && variant === 'opus' ? DETECTED_OPUS : undefined
+      );
+    }
+
+    afterEach(() => setDetectedClaudePinLookup(undefined));
+
+    it('gives the detected pin for an alias', () => {
+      detectOpusFor('claude-code-cli');
+      expect(resolveClaudeCliModelArg('claude-code-cli:opus')).toBe(DETECTED_OPUS);
+    });
+
+    it('adds [1m] to the detected pin for the 1M pick', () => {
+      detectOpusFor('claude-code-cli');
+      expect(resolveClaudeCliModelArg('claude-code-cli:opus-1m')).toBe(`${DETECTED_OPUS}[1m]`);
+    });
+
+    it('asks for a bare value as the CLI provider', () => {
+      detectOpusFor('claude-code-cli');
+      expect(resolveClaudeCliModelArg('opus')).toBe(DETECTED_OPUS);
+      expect(resolveClaudeCliModelArg('opus-1m')).toBe(`${DETECTED_OPUS}[1m]`);
+    });
+
+    it('asks for the provider that the id names', () => {
+      detectOpusFor('claude-code');
+      expect(resolveClaudeCliModelArg('claude-code:opus')).toBe(DETECTED_OPUS);
+      expect(resolveClaudeCliModelArg('claude-code-cli:opus')).toBe('claude-opus-5-5');
+    });
+
+    it('gives the table pin for a variant that detection has no pin for', () => {
+      detectOpusFor('claude-code-cli');
+      expect(resolveClaudeCliModelArg('claude-code-cli:sonnet')).toBe('claude-sonnet-5-5');
+    });
+
+    it('keeps the table pin of a fixed variant', () => {
+      detectOpusFor('claude-code-cli');
+      expect(resolveClaudeCliModelArg('claude-code-cli:opus-4-8')).toBe('claude-opus-4-8');
+      expect(resolveClaudeCliModelArg('claude-code-cli:opus-4-8-1m')).toBe('claude-opus-4-8[1m]');
+    });
+
+    it('does not pin a full claude- id', () => {
+      detectOpusFor('claude-code-cli');
+      expect(resolveClaudeCliModelArg('claude-code-cli:claude-mythos-5-2')).toBe('claude-mythos-5-2');
+    });
+
+    it('gives the table pin once the lookup is cleared', () => {
+      detectOpusFor('claude-code-cli');
+      setDetectedClaudePinLookup(undefined);
+      expect(resolveClaudeCliModelArg('claude-code-cli:opus')).toBe('claude-opus-5-5');
+      expect(resolveClaudeCliModelArg('claude-code-cli:opus-1m')).toBe('claude-opus-5-5[1m]');
+    });
   });
 });
 

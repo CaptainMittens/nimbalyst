@@ -54,4 +54,52 @@ describe('withClaudeCustomModels', () => {
     expect(variantForBehavesAs('claude-haiku-4-5-20251001')).toBe('haiku-4-5');
     expect(variantForBehavesAs('gpt-5')).toBeUndefined();
   });
+
+  describe('with a detected list', () => {
+    const detectedRows: AIModel[] = [
+      { id: 'claude-code:claude-mythos-5-2', name: 'Claude Agent · Mythos 5.2', provider: 'claude-code' },
+    ];
+    const detectedModels = new Set(['claude-mythos-5-2']);
+    const usePicker = (options: { model: string; label?: string; behavesAs?: string }[], replaceBuiltInOptions = false) =>
+      setClaudeModelPickerSource(async () => ({ options, replaceBuiltInOptions }));
+    const idsOf = (models: AIModel[]) => models.map((m) => m.id);
+
+    it('drops a custom row that names a detected model, so the picker shows the detected row only', async () => {
+      usePicker([{ model: 'claude-mythos-5-2', label: 'My Mythos' }]);
+      const models = await withClaudeCustomModels('claude-code', detectedRows, '/ws', detectedModels);
+      expect(idsOf(models)).toEqual(['claude-code:claude-mythos-5-2']);
+      expect(models[0].name).toBe('Claude Agent · Mythos 5.2');
+    });
+
+    it('compares the model names without regard to case', async () => {
+      usePicker([{ model: 'Claude-Mythos-5-2' }]);
+      const models = await withClaudeCustomModels('claude-code', detectedRows, '/ws', detectedModels);
+      expect(idsOf(models)).toEqual(['claude-code:claude-mythos-5-2']);
+    });
+
+    it('keeps a custom row whose model the tool does not list', async () => {
+      usePicker([{ model: 'claude-mythos-5-2' }, { model: 'Fast' }]);
+      const models = await withClaudeCustomModels('claude-code', detectedRows, '/ws', detectedModels);
+      expect(idsOf(models)).toEqual(['claude-code:custom/Fast', 'claude-code:claude-mythos-5-2']);
+    });
+
+    it('drops nothing when there is no detected list', async () => {
+      usePicker([{ model: 'claude-mythos-5-2' }]);
+      const models = await withClaudeCustomModels('claude-code', detectedRows, '/ws');
+      expect(idsOf(models)).toEqual(['claude-code:custom/claude-mythos-5-2', 'claude-code:claude-mythos-5-2']);
+    });
+
+    it('keeps the custom rows, and drops nothing, when the user replaces the built-in options', async () => {
+      // The built-in rows go away here, so dropping the custom row as a duplicate would lose the model.
+      usePicker([{ model: 'claude-mythos-5-2' }], true);
+      const models = await withClaudeCustomModels('claude-code', detectedRows, '/ws', detectedModels);
+      expect(idsOf(models)).toEqual(['claude-code:custom/claude-mythos-5-2']);
+    });
+
+    it('still registers a dropped option, so a saved session on the custom id keeps its capabilities', async () => {
+      usePicker([{ model: 'claude-mythos-5-2', behavesAs: 'claude-opus-4-8' }]);
+      await withClaudeCustomModels('claude-code', detectedRows, '/ws', detectedModels);
+      expect(behavesAsVariantForModelId('claude-code:custom/claude-mythos-5-2')).toBe('opus-4-8');
+    });
+  });
 });

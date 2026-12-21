@@ -176,18 +176,29 @@ export function setClaudeModelPickerSource(source: ClaudeModelPickerSource | nul
  * Apply the user's `modelPicker` to a Claude provider's built-in catalog:
  * custom rows first, built-ins after unless `replaceBuiltInOptions`.
  * Registers the options for capability lookups as a side effect.
+ *
+ * `detectedModels` holds the model names that Claude Code itself reports, in
+ * lower case. A custom row that names one of them is left out, so the picker
+ * shows the detected row only. Its option stays registered, so a session saved
+ * on the custom id keeps its capabilities. With `replaceBuiltInOptions` no row
+ * is left out, because the detected rows go away there too. Without
+ * `detectedModels` (no detected list) no row is left out.
  */
 export async function withClaudeCustomModels(
   provider: 'claude-code' | 'claude-code-cli',
   builtIns: AIModel[],
   workspacePath: string | undefined,
+  detectedModels?: ReadonlySet<string>,
 ): Promise<AIModel[]> {
   const picker = pickerSource ? await pickerSource(workspacePath) : EMPTY_PICKER;
   if (picker.options.length === 0) return builtIns;
   registerClaudeCustomModelOptions(picker.options);
 
   const prefix = provider === 'claude-code-cli' ? 'Claude Code CLI' : 'Claude Agent';
-  const custom: AIModel[] = picker.options.map((option) => {
+  const shown = picker.replaceBuiltInOptions || !detectedModels
+    ? picker.options
+    : picker.options.filter((option) => !detectedModels.has(option.model.toLowerCase()));
+  const custom: AIModel[] = shown.map((option) => {
     const variant = variantForBehavesAs(option.behavesAs);
     return {
       id: `${provider}:${toClaudeCustomModelSegment(option.model)}`,
