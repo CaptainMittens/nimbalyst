@@ -160,13 +160,13 @@ Files: `docs/superpowers/specs/2026-12-20-session-wait-memory-plan.md`. Message:
 
 #### Spike result
 
-- Date and commit of the run:
-- W = 5: A, B, C, D:
-- W = 130: A, B, C, D:
-- Time from the release to the process exit:
-- What Claude Code did at 120 seconds (E):
-- Did `extra.signal` abort after the exit:
-- Decision:
+- Date and commit of the run: 2026-12-21, commit d82be87c8 (branch feat/session-wait-memory), `@anthropic-ai/claude-agent-sdk` 0.3.336, `@modelcontextprotocol/sdk` 1.32.2, Node v24.24.0. The probe used `model: 'haiku'` and `settingSources: []`.
+- W = 5: A, B, C, D: PASS, PASS, PASS, PASS (exit code 0)
+- W = 130: A, B, C, D: PASS, PASS, PASS, PASS (exit code 0)
+- Time from the release to the process exit: the iterator ended 2.0 s after the release (it throws `Error: Claude Code process aborted by user`, which the provider already treats as an abort at ClaudeCodeProvider.ts:2101). No child process was left 2.5 s after the release (W = 5: 2483 ms, W = 130: 2521 ms).
+- What Claude Code did at 120 seconds (E): it left the call in flight (the case the check in Task 3 expects). No `system` message of any kind arrived between the `tool_use` and the release, so no task and no background move. Only `tool_progress` messages arrived, one each 30 s. No `assistant` message arrived in that time.
+- Did `extra.signal` abort after the exit: yes, about 2.0 s after the release (W = 5: 2027 ms, W = 130: 2043 ms). The MCP tool handler sees the abort, so a handler can clean up.
+- Decision: option 1 of the spec holds. Tasks 2 to 9 go ahead. Note for the code: the abort makes the iterator throw an abort error instead of ending clean, and the keepalive reached the server at 60 s and 120 s (progress token 2).
 
 ---
 
