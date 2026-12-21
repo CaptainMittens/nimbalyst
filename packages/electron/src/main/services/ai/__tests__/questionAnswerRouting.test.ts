@@ -8,7 +8,7 @@
  * becomes the card's terminal result, and it never resumes over a live prompt.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const h = vi.hoisted(() => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -87,6 +87,7 @@ import { registerSessionPromptResponseHandler } from '../../../ipc/sessionPrompt
 import { registerAskUserQuestionAnswerHandler } from '../ipc/registerAskUserQuestionAnswerHandler';
 import { configureRequestUserInputResume, LATE_ANSWER_PREAMBLE, takeLateAnswersForRunningTurn } from '../requestUserInputOrphanedAnswer';
 import { registerInteractivePromptHandlers } from '../ipc/registerInteractivePromptHandlers';
+import { configureWaitRelease, noteReleasedTurnUnwound, registerReleasableWait, resetWaitRelease } from '../waitRelease';
 import { clearLiveInteractivePrompt, noteLiveInteractivePrompt } from '../../../mcp/tools/interactivePromptLiveness';
 import { openPrompt } from '../openPromptRegistry';
 import { setSessionPendingPrompt } from '../pendingPromptPersistence';
@@ -107,6 +108,8 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+afterEach(() => resetWaitRelease());
+
 const respondToForm = (promptId: string) => {
   registerSessionPromptResponseHandler();
   return h.handlers.get('messages:respond-to-prompt')!({ sender: { send: vi.fn() } }, {
@@ -118,10 +121,31 @@ const respondToForm = (promptId: string) => {
   });
 };
 
-const answerQuestion = (sendMessageHandler: () => unknown, questionId: string) => {
+const answerQuestion = (sendMessageHandler: (...args: unknown[]) => unknown, questionId: string) => {
+  configureRequestUserInputResume(
+    async ({ event, sessionId, workspacePath, message }) => sendMessageHandler(event, message, { promptOrigin: 'interactive-question' }, sessionId, workspacePath),
+    vi.fn(async () => {}),
+    drive,
+  );
   registerAskUserQuestionAnswerHandler({ sendMessageHandler, publishQueueStateToSync: vi.fn(async () => {}), driveQueuedPrompts: drive } as any);
   return h.handlers.get('claude-code:answer-question')!({}, { questionId, answers: { Q: 'stale' }, sessionId: sid });
 };
+
+/** Releases the wait of the current session through the real module, with fakes for the app side */
+function releaseSession() {
+  const setIdle = vi.fn(async () => {});
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  configureWaitRelease({
+    minutes: () => 5,
+    facts: () => ({ toolCallsInFlight: 1, runningTaskToolUseIds: [], pendingUserInteraction: false, teammateWork: false }),
+    closeProcess: vi.fn(), setNotStreaming: vi.fn(), setIdle, log: vi.fn(),
+  });
+  noteLiveInteractivePrompt(sid);
+  registerReleasableWait(sid, 'toolu_q', () => clearLiveInteractivePrompt(sid));
+  vi.advanceTimersByTime(5 * 60_000);
+  vi.useRealTimers();
+  return { setIdle };
+}
 
 describe('an answer for a card with no live waiter', () => {
   it('closes its own form and leaves the live form and its turn alone', async () => {
@@ -230,7 +254,7 @@ describe('an answer with no live waiter while the lead turn is running', () => {
 
       expect(resume).not.toHaveBeenCalled();
       expect([...h.queued.values()]).toEqual([expect.objectContaining({ sessionId: sid, prompt: expect.stringContaining('"ok"') })]);
-      expect(drive).toHaveBeenCalledWith(sid, '/ws');
+      expect(drive).toHaveBeenCalledWith(sid, '/ws', 'session-idle');
     } finally {
       await endTurn();
     }
@@ -375,5 +399,40 @@ describe('Cancel on a card with no live waiter', () => {
 
     expect(provider.rejectAskUserQuestion).toHaveBeenCalledWith('toolu_sdk_dismiss', expect.any(Error));
     expect(provider.abort).not.toHaveBeenCalled();
+  });
+});
+
+describe('a late answer on a released session', () => {
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  it('starts one new turn with the question and the answer, and refuses a second click', async () => { // spec tests 5 and 6
+    // No unwind signal comes here: the provider reports no turn, so the answer must not wait for one.
+    releaseSession();
+    const sendMessageHandler = vi.fn();
+    expect(await answerQuestion(sendMessageHandler, 'toolu_q')).toEqual({ success: true });
+    await settle();
+    expect(sendMessageHandler).toHaveBeenCalledTimes(1);
+    expect(sendMessageHandler).toHaveBeenCalledWith(expect.anything(), '[Resuming after answering a question]\n\nQ: stale', { promptOrigin: 'interactive-question' }, sid, '/ws');
+    expect(h.rows).toEqual([expect.objectContaining({ toolUseId: 'toolu_q' })]);
+    expect(h.queued.size).toBe(0);
+    expect(await answerQuestion(sendMessageHandler, 'toolu_q')).toEqual({ success: false, error: 'Question already answered or delivery is unknown.' });
+    await settle();
+    expect(sendMessageHandler).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds an answer that arrives while the release unwinds, then starts exactly one turn', async () => { // spec test 7
+    releaseSession();
+    h.providerInstance = { isLeadBusy: () => true };
+    const sendMessageHandler = vi.fn();
+    const answered = answerQuestion(sendMessageHandler, 'toolu_q');
+    await settle();
+    expect(sendMessageHandler).not.toHaveBeenCalled();
+    expect(h.queued.size).toBe(0);
+    h.providerInstance = undefined;
+    noteReleasedTurnUnwound(sid);
+    expect(await answered).toEqual({ success: true });
+    await settle();
+    expect(sendMessageHandler).toHaveBeenCalledTimes(1);
+    expect(h.queued.size).toBe(0);
   });
 });
