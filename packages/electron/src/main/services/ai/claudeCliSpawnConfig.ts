@@ -17,8 +17,12 @@
  * (ANTHROPIC_BASE_URL), never a key.
  */
 
-import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
-import { normalizeClaudeCodeVariant, CLAUDE_CODE_PINNED_SDK_MODELS } from '@nimbalyst/runtime/ai/modelConstants';
+import { ModelIdentifier, isClaudeCodeFamily } from '@nimbalyst/runtime/ai/server/types';
+import {
+  normalizeClaudeCodeVariant,
+  isFullClaudeModelId,
+  CLAUDE_CODE_PINNED_SDK_MODELS,
+} from '@nimbalyst/runtime/ai/modelConstants';
 import { claudeCustomModelName } from '@nimbalyst/runtime/ai/claudeCustomModels';
 
 /**
@@ -35,7 +39,8 @@ import { claudeCustomModelName } from '@nimbalyst/runtime/ai/claudeCustomModels'
  *
  * Returns `undefined` when there's nothing usable (let the CLI default). A bare
  * full model name (no recognizable variant) passes through unchanged since the
- * CLI also accepts full Anthropic model IDs.
+ * CLI also accepts full Anthropic model IDs. So does the full id inside a
+ * combined `claude-code-cli:claude-...` id, with `-1m` translated to `[1m]`.
  */
 export function resolveClaudeCliModelArg(model: string | undefined): string | undefined {
   if (!model) return undefined;
@@ -55,6 +60,13 @@ export function resolveClaudeCliModelArg(model: string | undefined): string | un
     // Share the SDK mapping so explicit versions never collapse to "latest".
     const alias = CLAUDE_CODE_PINNED_SDK_MODELS[variant] ?? variant;
     return isExtended ? `${alias}[1m]` : alias;
+  }
+
+  // A parsed full Claude id (`claude-code-cli:claude-mythos-5-2`) is a real model
+  // name, so the CLI gets it as it is, with `[1m]` for a `-1m` pick like a variant.
+  // Dropping it here would start the CLI on its own default model and say nothing.
+  if (parsed && isClaudeCodeFamily(parsed.provider) && isFullClaudeModelId(variantInput)) {
+    return isExtended ? `${variantInput}[1m]` : variantInput;
   }
 
   // Unknown format: a bare full model name is fine to pass through; a non-claude

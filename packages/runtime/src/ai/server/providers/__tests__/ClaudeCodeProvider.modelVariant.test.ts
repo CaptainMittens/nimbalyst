@@ -152,6 +152,31 @@ describe('resolveClaudeCodeModelVariant', () => {
     });
   });
 
+  describe('full claude- ids', () => {
+    it('sends a full claude- id to the SDK unchanged', () => {
+      expect(resolveClaudeCodeModelVariant('claude-code:claude-mythos-5-2', 'claude-code:opus')).toBe('claude-mythos-5-2');
+      expect(resolveClaudeCodeModelVariant('claude-code-cli:claude-mythos-5-2', 'claude-code:opus')).toBe('claude-mythos-5-2');
+    });
+
+    it('adds [1m] to a full id saved with -1m, the same way it does for a variant', () => {
+      expect(resolveClaudeCodeModelVariant('claude-code:claude-mythos-5-2-1m', DEFAULT_MODEL)).toBe('claude-mythos-5-2[1m]');
+    });
+
+    it('sends the full id of a moving alias as that id, not as the alias', () => {
+      expect(resolveClaudeCodeModelVariant('claude-code:claude-opus-5-5', DEFAULT_MODEL)).toBe('claude-opus-5-5');
+    });
+
+    it('gives a pinned full id the same SDK value as its variant', () => {
+      expect(resolveClaudeCodeModelVariant('claude-code:claude-opus-4-8', DEFAULT_MODEL)).toBe('claude-opus-4-8');
+      expect(resolveClaudeCodeModelVariant('claude-code:claude-opus-4-8-1m', DEFAULT_MODEL)).toBe('claude-opus-4-8[1m]');
+      expect(resolveClaudeCodeModelVariant('claude-code:claude-haiku-4-5-20251001', DEFAULT_MODEL)).toBe('claude-haiku-4-5-20251001');
+    });
+
+    it('still throws for an id without the claude- prefix', () => {
+      expect(() => resolveClaudeCodeModelVariant('claude-code:gpt-6', DEFAULT_MODEL)).toThrow('Unsupported Claude Agent model');
+    });
+  });
+
   describe('fallback behavior', () => {
     it('throws for an unrecognized provider', () => {
       expect(() => resolveClaudeCodeModelVariant('openai:gpt-4', DEFAULT_MODEL)).toThrow(

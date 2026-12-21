@@ -15,6 +15,7 @@ import { claudeCustomModelName } from '../claudeCustomModels';
 import {
   CLAUDE_CODE_ACCEPTED_VARIANT_INPUTS,
   CLAUDE_CODE_PINNED_SDK_MODELS,
+  isFullClaudeModelId,
   normalizeClaudeCodeVariant,
 } from '../modelConstants';
 import type { TranscriptViewMessage } from './transcript/TranscriptProjector';
@@ -352,6 +353,7 @@ export const CLAUDE_CODE_VARIANTS = ['fable', 'fable-5-1', 'fable-5', 'opus', 'o
  * - Pinned variants (opus-4-6, ...) are substituted for their full Anthropic
  *   model ID from CLAUDE_CODE_PINNED_SDK_MODELS, so they always resolve to a
  *   specific version regardless of what "latest" becomes.
+ * - A full `claude-` id (`claude-mythos-5-2`) goes to the SDK as it is.
  * - For -1m variants, appends `[1m]` so the SDK adds the 1M-context beta
  *   header; the SDK strips `[1m]` before sending the model ID to the API.
  */
@@ -367,6 +369,12 @@ export function resolveClaudeCodeModelVariant(configuredModel: string | undefine
   // user's router decides what they mean.
   const customModel = parsed?.customClaudeModel ?? claudeCustomModelName(configured);
   if (customModel) return customModel;
+  // A full Claude id (`claude-mythos-5-2`) is a real model name and goes to the
+  // SDK as it is, with `[1m]` for a `-1m` pick, the same as a variant. A fixed
+  // full id never gets here: ModelIdentifier already made it a variant id.
+  if (parsed && isClaudeCodeFamily(parsed.provider) && isFullClaudeModelId(parsed.baseVariant)) {
+    return parsed.isExtendedContext ? `${parsed.baseVariant}[1m]` : parsed.baseVariant;
+  }
   if (parsed && isClaudeCodeFamily(parsed.provider)) {
     // baseVariant strips suffixes like -1m
     const variant = parsed.baseVariant as ClaudeCodeVariant;

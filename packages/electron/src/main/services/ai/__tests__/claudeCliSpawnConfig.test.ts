@@ -194,6 +194,17 @@ describe('buildClaudeCliSpawnConfig', () => {
     expect(cfg.args[cfg.args.indexOf('--model') + 1]).toBe('claude-opus-5-5[1m]');
   });
 
+  it('passes a full claude- id to --model, so the CLI never starts on its default model instead', () => {
+    const cfg = buildClaudeCliSpawnConfig({ ...base, model: 'claude-code-cli:claude-mythos-5-2' });
+    expect(cfg.args).toContain('--model');
+    expect(cfg.args[cfg.args.indexOf('--model') + 1]).toBe('claude-mythos-5-2');
+  });
+
+  it('translates -1m on a full claude- id to the CLI `[1m]` form', () => {
+    const cfg = buildClaudeCliSpawnConfig({ ...base, model: 'claude-code-cli:claude-mythos-5-2-1m' });
+    expect(cfg.args[cfg.args.indexOf('--model') + 1]).toBe('claude-mythos-5-2[1m]');
+  });
+
   // NIM-806: the genuine CLI ships its own built-in AskUserQuestion that renders
   // in the TUI and never routes through MCP. Disallow it so the model is forced
   // onto our mcp__nimbalyst-mcp__AskUserQuestion equivalent (which renders a
@@ -523,6 +534,23 @@ describe('resolveClaudeCliModelArg', () => {
 
   it('passes an unrecognized bare model name through unchanged (CLI accepts full model names)', () => {
     expect(resolveClaudeCliModelArg('claude-opus-4-1-20250805')).toBe('claude-opus-4-1-20250805');
+  });
+
+  it('passes a parsed full claude- id through, with -1m translated to [1m]', () => {
+    expect(resolveClaudeCliModelArg('claude-code-cli:claude-mythos-5-2')).toBe('claude-mythos-5-2');
+    expect(resolveClaudeCliModelArg('claude-code:claude-mythos-5-2')).toBe('claude-mythos-5-2');
+    expect(resolveClaudeCliModelArg('claude-code-cli:claude-mythos-5-2-1m')).toBe('claude-mythos-5-2[1m]');
+  });
+
+  it('keeps the full id of a moving alias as that id, and a pinned full id gives its variant value', () => {
+    expect(resolveClaudeCliModelArg('claude-code-cli:claude-opus-5-5')).toBe('claude-opus-5-5');
+    expect(resolveClaudeCliModelArg('claude-code-cli:claude-opus-4-8')).toBe('claude-opus-4-8');
+    expect(resolveClaudeCliModelArg('claude-code-cli:claude-opus-4-8-1m')).toBe('claude-opus-4-8[1m]');
+    expect(resolveClaudeCliModelArg('claude-code-cli:claude-haiku-4-5-20251001')).toBe('claude-haiku-4-5-20251001');
+  });
+
+  it('still drops a claude- id that belongs to a provider other than the Claude Code family', () => {
+    expect(resolveClaudeCliModelArg('claude:claude-opus-4-8')).toBeUndefined();
   });
 
   it('drops a non-claude combined id (never sent to claude --model) and empty input', () => {
