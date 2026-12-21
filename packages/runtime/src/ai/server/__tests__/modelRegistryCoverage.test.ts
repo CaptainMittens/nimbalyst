@@ -18,9 +18,10 @@ import {
   configureDetectedModelCatalog,
   getCatalogState,
   recordReportedList,
+  requestExplicitCheck,
   resetDetectedModelCatalogForTests,
 } from '../modelCatalog/detectedModelCatalog';
-import type { FirstSeenRecord, SavedModelList } from '../modelCatalog/types';
+import type { DetectedModelRecord, FirstSeenRecord, SavedModelList } from '../modelCatalog/types';
 import { BaseAgentProvider } from '../providers/BaseAgentProvider';
 import { LMStudioProvider } from '../providers/LMStudioProvider';
 import { AI_PROVIDER_TYPES, type AIModel, type AIProviderType } from '../types';
@@ -528,5 +529,151 @@ describe('Copilot catalog', () => {
       stopListening();
       CopilotCLIProvider.setCopilotPathLoader(null);
     }
+  });
+});
+
+describe('LM Studio catalog', () => {
+  const BASE_URL = 'http://127.0.0.1:1234';
+  const fetchMock = vi.fn();
+  const saveList = vi.fn<(record: SavedModelList) => void>();
+  const record = (id: string, displayName: string): DetectedModelRecord => ({ rowId: `lmstudio:${id}`, model: id, displayName });
+  const row = (id: string, name: string): AIModel => ({ id: `lmstudio:${id}`, name, provider: 'lmstudio', maxTokens: 4096, contextWindow: 4096 });
+  const savedList = (models: DetectedModelRecord[], cacheKey = BASE_URL): SavedModelList =>
+    ({ version: 1, provider: 'lmstudio', cacheKey, refreshedAt: Date.now() - 1000, models });
+  const saved = record('saved-model', 'Saved Model');
+  const connectionRefused = () => new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } });
+
+  function configureCatalog(options: { lists?: SavedModelList[]; autoCheck?: boolean } = {}) {
+    resetDetectedModelCatalogForTests();
+    saveList.mockClear();
+    configureDetectedModelCatalog({
+      persistence: { loadAll: () => ({ lists: options.lists ?? [], firstSeen: [] }), saveList, saveFirstSeen: vi.fn() },
+      getRetainedModelIds: () => [],
+      isAutoCheckEnabled: () => options.autoCheck ?? true,
+      onNewModels: () => undefined,
+      onListChanged: () => undefined,
+      onStatusChanged: () => undefined,
+    });
+  }
+
+  /** The server answers with these ids. */
+  function serverLists(...ids: string[]) {
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ data: ids.map((id) => ({ id })) }), { status: 200 }));
+  }
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+    configureCatalog();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetDetectedModelCatalogForTests();
+  });
+
+  it('lists what the server reports, in a fixed order, and saves the list under the base URL', async () => {
+    serverLists('qwen2.5-7b-instruct-GGUF', 'llama-3-8b');
+
+    expect(await LMStudioProvider.getModels(BASE_URL)).toEqual([
+      row('llama-3-8b', 'Llama 3 8b'),
+      row('qwen2.5-7b-instruct-GGUF', 'Qwen2.5 7b Instruct'),
+    ]);
+
+    expect(fetchMock.mock.calls[0][0]).toBe(`${BASE_URL}/v1/models`);
+    expect(saveList).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      provider: 'lmstudio',
+      cacheKey: BASE_URL,
+      models: [record('llama-3-8b', 'Llama 3 8b'), record('qwen2.5-7b-instruct-GGUF', 'Qwen2.5 7b Instruct')],
+    }));
+    expect(getCatalogState('lmstudio').status).toMatchObject({ state: 'up-to-date', origin: 'fresh', modelCount: 2 });
+  });
+
+  it('gives the list request 5 seconds', async () => {
+    serverLists('llama-3-8b');
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+
+    await LMStudioProvider.getModels(BASE_URL);
+
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(5_000);
+    expect(fetchMock.mock.calls[0][1].signal).toBe(timeout.mock.results[0].value);
+  });
+
+  it('keeps the saved list and sets the status when the call fails', async () => {
+    configureCatalog({ lists: [savedList([saved])] });
+    fetchMock.mockRejectedValue(connectionRefused());
+
+    expect(await LMStudioProvider.getModels(BASE_URL)).toEqual([row('saved-model', 'Saved Model')]);
+
+    expect(getCatalogState('lmstudio').status).toMatchObject({ state: 'cannot-reach', origin: 'saved', message: 'Cannot reach LM Studio' });
+    expect(saveList).not.toHaveBeenCalled();
+  });
+
+  it('lists no models when the call fails and nothing is saved', async () => {
+    fetchMock.mockRejectedValue(connectionRefused());
+
+    expect(await LMStudioProvider.getModels(BASE_URL)).toEqual([]);
+
+    expect(getCatalogState('lmstudio').status).toMatchObject({ state: 'cannot-reach', origin: 'built-in' });
+  });
+
+  it.each([
+    ['a timeout', 'cannot-reach', 'LM Studio did not answer within 5 seconds',
+      () => { fetchMock.mockRejectedValue(new DOMException('The operation was aborted due to timeout', 'TimeoutError')); }],
+    ['an HTTP error', 'check-failed', 'LM Studio returned 500',
+      () => { fetchMock.mockResolvedValue(new Response('no', { status: 500 })); }],
+    ['a reply that is not a model list', 'check-failed', 'LM Studio returned a model list that the app cannot read',
+      () => { fetchMock.mockResolvedValue(new Response(JSON.stringify({ error: 'no' }), { status: 200 })); }],
+    ['a list with no models', 'check-failed', 'The tool listed no models',
+      () => { serverLists(); }],
+  ])('keeps the saved list and reports %s', async (_label, state, message, failWith) => {
+    configureCatalog({ lists: [savedList([saved])] });
+    failWith();
+
+    expect(await LMStudioProvider.getModels(BASE_URL)).toEqual([row('saved-model', 'Saved Model')]);
+
+    expect(getCatalogState('lmstudio').status).toMatchObject({ state, message });
+    expect(saveList).not.toHaveBeenCalled();
+  });
+
+  it('does not serve a list that another URL saved after a failed check', async () => {
+    configureCatalog({ lists: [savedList([saved], 'http://127.0.0.1:8234')] });
+    fetchMock.mockRejectedValue(connectionRefused());
+
+    expect(await LMStudioProvider.getModels(BASE_URL)).toEqual([]);
+  });
+
+  it('counts the same models in another order as no change', async () => {
+    serverLists('model-b', 'model-a');
+    await LMStudioProvider.getModels(BASE_URL);
+    serverLists('model-a', 'model-b');
+
+    const rows = await LMStudioProvider.getModels(BASE_URL);
+
+    expect(rows.map((model) => model.id)).toEqual(['lmstudio:model-a', 'lmstudio:model-b']);
+    expect(saveList).toHaveBeenCalledOnce();
+  });
+
+  it('calls the server with auto-check off only after a click', async () => {
+    configureCatalog({ autoCheck: false });
+    serverLists('llama-3-8b');
+
+    expect(await LMStudioProvider.getModels(BASE_URL)).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    requestExplicitCheck('lmstudio');
+
+    expect(await LMStudioProvider.getModels(BASE_URL)).toEqual([row('llama-3-8b', 'Llama 3 8b')]);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('reads the URL that the registry passes', async () => {
+    serverLists('llama-3-8b');
+
+    const rows = await ModelRegistry.getModelsForProvider('lmstudio', undefined, undefined, 'http://host.example:5678');
+
+    expect(fetchMock.mock.calls[0][0]).toBe('http://host.example:5678/v1/models');
+    expect(rows).toEqual([row('llama-3-8b', 'Llama 3 8b')]);
+    expect(saveList).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cacheKey: 'http://host.example:5678' }));
   });
 });

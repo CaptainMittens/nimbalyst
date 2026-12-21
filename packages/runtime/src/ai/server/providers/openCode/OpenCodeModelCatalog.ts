@@ -7,6 +7,9 @@ import {
   isUnsupportedOpenCodeVersion,
   unsupportedOpenCodeVersionMessage,
 } from '../../protocols/OpenCodeSDKProtocol';
+import { getCatalogState, recordCheckFailure, recordReportedList } from '../../modelCatalog/detectedModelCatalog';
+import { inRowIdOrder } from '../../modelCatalog/recordOrder';
+import { ModelDetectionError, type DetectedModelRecord } from '../../modelCatalog/types';
 import { loadOpenCodeSdkClientModule } from './OpenCodeSdkClient';
 import { createOpenCodeV2Client } from './OpenCodeV2Client';
 
@@ -15,6 +18,15 @@ const CATALOG_STALE_AFTER_MS = 24 * 60 * 60 * 1000;
 const MAX_PERSISTED_MODELS = 5_000;
 const MAX_MODEL_ID_LENGTH = 512;
 const MAX_MODEL_NAME_LENGTH = 512;
+
+/** The id that the shared model catalog uses for OpenCode: one status and one New tag record for all workspaces. */
+const CATALOG_PROVIDER = 'opencode';
+
+/** What the status says when a read serves a saved list that no check has confirmed. */
+const STALE_LIST_MESSAGE: Record<OpenCodeModelCatalogStaleReason, string> = {
+  'identity-changed': "OpenCode's setup changed since the list was saved. It refreshes when OpenCode runs.",
+  expired: 'The saved list is older than 24 hours. It refreshes when OpenCode runs.',
+};
 
 type ProviderListPayload = ProviderListResponses[200];
 
@@ -136,6 +148,7 @@ export async function getOpenCodeModelCatalog(
   const cached = await readCachedCatalog(normalizedWorkspacePath);
   const manager = dependencies.getServerManager();
   if (!manager.isRunning) {
+    recordStaleRead(cached);
     return cached;
   }
 
@@ -219,7 +232,39 @@ async function readCachedCatalog(
   };
 }
 
+/**
+ * A read that serves a saved list that is old, or saved under another setup,
+ * ran no check, because no server was running. Tell the shared catalog, so that
+ * the status says why the list may be out of date. A read that finds the status
+ * already saying it sends no new event.
+ */
+function recordStaleRead(snapshot: OpenCodeModelCatalogSnapshot): void {
+  if (snapshot.cacheStatus !== 'stale' || !snapshot.staleReason) return;
+  const message = STALE_LIST_MESSAGE[snapshot.staleReason];
+  if (getCatalogState(CATALOG_PROVIDER).status.message === message) return;
+  recordCheckFailure(CATALOG_PROVIDER, new ModelDetectionError('check-failed', message));
+}
+
+/**
+ * The one place where a check of the server ends: the opportunistic read and
+ * the explicit refresh both come through here. A good list goes to the shared
+ * catalog for the status and the New tag. A failure sets the status and passes
+ * on as it did before.
+ */
 async function refreshFromServer(
+  manager: OpenCodeCatalogServerManager,
+  workspacePath: string
+): Promise<OpenCodeModelCatalogSnapshot> {
+  try {
+    return await loadCatalogFromServer(manager, workspacePath);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    recordCheckFailure(CATALOG_PROVIDER, new ModelDetectionError('check-failed', message));
+    throw error;
+  }
+}
+
+async function loadCatalogFromServer(
   manager: OpenCodeCatalogServerManager,
   workspacePath: string
 ): Promise<OpenCodeModelCatalogSnapshot> {
@@ -258,11 +303,30 @@ async function refreshFromServer(
   };
   await dependencies.saveCache(cache);
 
+  // OpenCode keeps its own saved list, so the shared catalog saves nothing (`persist: false`).
+  // The records are the models that this refresh found. A model that only the user's
+  // settings keep in the list (marked unavailable) is not one of them, so it is never new.
+  recordReportedList(CATALOG_PROVIDER, recordsFor(discovered), {
+    cacheKey: cacheKeyAfterRequest,
+    persist: false,
+  });
+
   return {
     models: keepRetainedModels(discovered, await readRetainedModelIds(), true),
     cacheStatus: 'ready',
     refreshedAt,
   };
+}
+
+/** One record for each model, in the order of their ids, so that the same models at the next refresh read as no change. */
+function recordsFor(models: AIModel[]): DetectedModelRecord[] {
+  return inRowIdOrder(
+    models.map((model) => ({
+      rowId: model.id,
+      model: model.id.replace(/^opencode:/, ''),
+      displayName: model.name,
+    }))
+  );
 }
 
 /**

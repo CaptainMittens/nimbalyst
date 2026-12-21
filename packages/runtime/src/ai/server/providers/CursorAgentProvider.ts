@@ -13,9 +13,11 @@ import { DEFAULT_MODELS } from '../../modelConstants';
 import type { AIModel, AIProviderType } from '../types';
 import type { MCPServerConfig } from '../../../types/MCPServerConfig';
 import type { FileChangeFidelity } from '../providerFileTracking';
+import { runDetection } from '../modelCatalog/detectedModelCatalog';
+import { inRowIdOrder } from '../modelCatalog/recordOrder';
 import {
   HeadlessCliAgentProvider,
-  buildHeadlessChildEnvironment,
+  runHeadlessModelList,
   type HeadlessCliAgentDescriptor,
   type HeadlessCliEnvironmentLoaders,
 } from './HeadlessCliAgentProvider';
@@ -39,6 +41,13 @@ const DESCRIPTOR: HeadlessCliAgentDescriptor = {
     + 'write and shell access for the whole turn with no per-tool approval to '
     + 'intercept, so the turn is gated up front. Change the permission mode in '
     + 'workspace settings.',
+};
+
+/** `cursor-agent --list-models` may take 15 seconds. */
+const MODEL_LIST_CLI = {
+  executableName: DESCRIPTOR.executableName,
+  displayName: DESCRIPTOR.displayName,
+  timeoutMs: 15_000,
 };
 
 export class CursorAgentProvider extends HeadlessCliAgentProvider {
@@ -111,38 +120,25 @@ export class CursorAgentProvider extends HeadlessCliAgentProvider {
    * Cursor's catalog comes from `cursor-agent --list-models`, which reflects
    * the signed-in account's entitlements. Never hand-maintain this list — the
    * account-specific rows would be wrong for most users and would go stale
-   * (NIM-1486).
+   * (NIM-1486). The catalog keeps the last list that the CLI printed. With no
+   * saved list and no answer from the CLI, the picker gets the Auto row.
+   *
+   * The rows come in the order of their ids, whatever order the CLI prints, so
+   * that the same models at the next check read as no change.
    */
   static async getModels(): Promise<AIModel[]> {
     const command = CursorAgentProvider.cursorPathLoader?.() ?? 'cursor-agent';
-    try {
-      const { execFile } = await import('child_process');
-      const output = await new Promise<string>((resolve, reject) => {
-        execFile(command, ['--list-models'], {
-          timeout: 15_000,
-          encoding: 'utf8',
-          env: buildHeadlessChildEnvironment(CursorAgentProvider.loaders()),
-        }, (error, stdout) => {
-          if (error) reject(error);
-          else resolve(stdout);
-        });
-      });
-      const models = parseCursorModelList(output);
-      if (models.length > 0) {
-        return models.map(({ id, name }) => ({
-          id: `cursor-agent:${id}`,
-          name,
-          provider: 'cursor-agent' as AIProviderType,
-        }));
-      }
-    } catch {
-      // CLI missing or not logged in -- fall through to the default.
-    }
-    return [{
-      id: DEFAULT_MODELS['cursor-agent'],
-      name: 'Auto',
-      provider: 'cursor-agent' as AIProviderType,
-    }];
+    const { state } = await runDetection({
+      provider: DESCRIPTOR.providerName,
+      getCacheKey: () => command,
+      detect: async () => {
+        const output = await runHeadlessModelList(command, ['--list-models'], MODEL_LIST_CLI, CursorAgentProvider.loaders());
+        return inRowIdOrder(parseCursorModelList(output).map(({ id, name }) => ({ rowId: `cursor-agent:${id}`, model: id, displayName: name })));
+      },
+    });
+    const toRow = (id: string, name: string): AIModel => ({ id, name, provider: 'cursor-agent' as AIProviderType });
+    if (state.models) return state.models.map((record) => toRow(record.rowId, record.displayName));
+    return [toRow(DEFAULT_MODELS['cursor-agent'], 'Auto')];
   }
 
   static getDefaultModel(): string {

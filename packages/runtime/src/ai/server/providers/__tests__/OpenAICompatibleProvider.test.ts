@@ -2,6 +2,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenAICompatibleProvider } from '../OpenAICompatibleProvider';
 import { ModelIdentifier } from '../../ModelIdentifier';
+import { ModelRegistry } from '../../ModelRegistry';
+import {
+  configureDetectedModelCatalog,
+  getCatalogState,
+  requestExplicitCheck,
+  resetDetectedModelCatalogForTests,
+} from '../../modelCatalog/detectedModelCatalog';
+import type { DetectedModelRecord, SavedModelList } from '../../modelCatalog/types';
 import {
   formatOpenAICompatibleModelId,
   parseOpenAICompatibleModelId,
@@ -145,5 +153,230 @@ describe('OpenAICompatibleProvider', () => {
       'openai-compatible:ep_open/manual-model',
     ]);
     expect(models[0]).toEqual(expect.objectContaining({ provider: 'openai-compatible', name: 'Router / meta-llama/Llama-3-70b' }));
+  });
+
+  // The picker reads the endpoints through the shared catalog. A failed check serves
+  // the saved list, then the manual ids of each endpoint (the rows from before the catalog).
+  describe('getModels', () => {
+    const ROUTER_URL = 'https://router.example/api/v1/models';
+    const LOCAL_URL = 'http://127.0.0.1:8000/v1/models';
+    const CACHE_KEY = 'http://127.0.0.1:8000/v1|https://router.example/api/v1';
+    const saveList = vi.fn<(record: SavedModelList) => void>();
+    const ids = (rows: { id: string }[]) => rows.map((row) => row.id);
+    const record = (endpointId: string, modelId: string, displayName = modelId): DetectedModelRecord => ({
+      rowId: `openai-compatible:${endpointId}/${modelId}`, model: modelId, displayName,
+    });
+    const savedList = (models: DetectedModelRecord[], cacheKey = CACHE_KEY): SavedModelList =>
+      ({ version: 1, provider: 'openai-compatible', cacheKey, refreshedAt: Date.now() - 1000, models });
+
+    function configureCatalog(options: { lists?: SavedModelList[]; autoCheck?: boolean } = {}) {
+      resetDetectedModelCatalogForTests();
+      saveList.mockClear();
+      configureDetectedModelCatalog({
+        persistence: { loadAll: () => ({ lists: options.lists ?? [], firstSeen: [] }), saveList, saveFirstSeen: vi.fn() },
+        getRetainedModelIds: () => [],
+        isAutoCheckEnabled: () => options.autoCheck ?? true,
+        onNewModels: vi.fn(),
+        onListChanged: vi.fn(),
+        onStatusChanged: vi.fn(),
+      });
+    }
+
+    /** What each `/models` URL answers: model ids, an HTTP status, or the error that `fetch` throws. */
+    function answerWith(byUrl: Record<string, string[] | number | Error>) {
+      fetchMock.mockImplementation(async (url: string) => {
+        const answer = byUrl[url];
+        if (answer instanceof Error) throw answer;
+        if (typeof answer === 'number') return new Response('no', { status: answer, statusText: 'Refused' });
+        return new Response(JSON.stringify({ data: (answer ?? []).map((id) => ({ id })) }), { status: 200 });
+      });
+    }
+    const connectionRefused = () => new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } });
+
+    beforeEach(() => {
+      configureCatalog();
+    });
+    afterEach(() => {
+      ModelRegistry.clearCache();
+      resetDetectedModelCatalogForTests();
+    });
+
+    it('lists what each endpoint reports plus the manual ids, in a fixed order, and saves the list under the endpoint URLs', async () => {
+      answerWith({ [ROUTER_URL]: ['meta-llama/Llama-3-70b', 'alpha'], [LOCAL_URL]: ['qwen'] });
+
+      const rows = await OpenAICompatibleProvider.getModels();
+
+      expect(ids(rows)).toEqual([
+        'openai-compatible:ep_keyed/alpha',
+        'openai-compatible:ep_keyed/meta-llama/Llama-3-70b',
+        'openai-compatible:ep_open/qwen',
+        'openai-compatible:ep_open/manual-model',
+      ]);
+      expect(rows[0]).toEqual({ id: 'openai-compatible:ep_keyed/alpha', name: 'Router / alpha', provider: 'openai-compatible' });
+      expect(saveList).toHaveBeenCalledOnce();
+      const [saved] = saveList.mock.calls[0];
+      expect(saved).toMatchObject({
+        provider: 'openai-compatible',
+        cacheKey: CACHE_KEY,
+        // The manual ids come from the settings every time, so the list does not hold them.
+        models: [
+          record('ep_keyed', 'alpha', 'Router / alpha'),
+          record('ep_keyed', 'meta-llama/Llama-3-70b', 'Router / meta-llama/Llama-3-70b'),
+          record('ep_open', 'qwen', 'Local vLLM / qwen'),
+        ],
+      });
+      expect(JSON.stringify(saved)).not.toContain('sk-test');
+      expect(getCatalogState('openai-compatible').status).toMatchObject({ state: 'up-to-date', modelCount: 3 });
+    });
+
+    it('keeps the saved list and sets the status when every endpoint fails', async () => {
+      configureCatalog({ lists: [savedList([record('ep_keyed', 'gpt-saved')])] });
+      answerWith({ [ROUTER_URL]: connectionRefused(), [LOCAL_URL]: connectionRefused() });
+
+      const rows = await OpenAICompatibleProvider.getModels();
+
+      expect(ids(rows)).toEqual(['openai-compatible:ep_keyed/gpt-saved', 'openai-compatible:ep_open/manual-model']);
+      expect(getCatalogState('openai-compatible').status).toMatchObject({
+        state: 'cannot-reach',
+        origin: 'saved',
+        message: 'Cannot reach Router; Cannot reach Local vLLM',
+      });
+      expect(saveList).not.toHaveBeenCalled();
+    });
+
+    it('offers only the manual ids when every endpoint fails and nothing is saved', async () => {
+      answerWith({ [ROUTER_URL]: connectionRefused(), [LOCAL_URL]: connectionRefused() });
+
+      const rows = await OpenAICompatibleProvider.getModels();
+
+      expect(ids(rows)).toEqual(['openai-compatible:ep_open/manual-model']);
+      expect(getCatalogState('openai-compatible').status).toMatchObject({ state: 'cannot-reach', origin: 'built-in' });
+    });
+
+    it('takes the answer of the endpoints that answer, and keeps the manual ids of one that does not', async () => {
+      answerWith({ [ROUTER_URL]: ['alpha'], [LOCAL_URL]: connectionRefused() });
+
+      const rows = await OpenAICompatibleProvider.getModels();
+
+      expect(ids(rows)).toEqual(['openai-compatible:ep_keyed/alpha', 'openai-compatible:ep_open/manual-model']);
+      expect(getCatalogState('openai-compatible').status.state).toBe('up-to-date');
+    });
+
+    it('builds each row from the endpoints as they are now, so a rename shows and a removed endpoint does not', async () => {
+      configureCatalog({
+        autoCheck: false,
+        lists: [savedList([
+          record('ep_keyed', 'gpt-saved', 'Old name / gpt-saved'),
+          record('ep_gone', 'zzz', 'Gone / zzz'),
+        ])],
+      });
+      endpoints.ep_keyed = { ...endpoints.ep_keyed, name: 'Renamed' };
+
+      const rows = await OpenAICompatibleProvider.getModels();
+
+      expect(rows.map((row) => [row.id, row.name])).toEqual([
+        ['openai-compatible:ep_keyed/gpt-saved', 'Renamed / gpt-saved'],
+        ['openai-compatible:ep_open/manual-model', 'Local vLLM / manual-model'],
+      ]);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('counts a check that every endpoint answers with no models as a failure and keeps the saved list', async () => {
+      configureCatalog({ lists: [savedList([record('ep_keyed', 'gpt-saved')])] });
+      answerWith({ [ROUTER_URL]: [], [LOCAL_URL]: [] });
+
+      const rows = await OpenAICompatibleProvider.getModels();
+
+      expect(ids(rows)).toEqual(['openai-compatible:ep_keyed/gpt-saved', 'openai-compatible:ep_open/manual-model']);
+      expect(getCatalogState('openai-compatible').status).toMatchObject({ state: 'check-failed', message: 'The tool listed no models' });
+    });
+
+    it('does not serve a list that other endpoint URLs saved after a failed check', async () => {
+      configureCatalog({ lists: [savedList([record('ep_keyed', 'gpt-old')], 'https://old.example/v1')] });
+      answerWith({ [ROUTER_URL]: connectionRefused(), [LOCAL_URL]: connectionRefused() });
+
+      expect(ids(await OpenAICompatibleProvider.getModels())).toEqual(['openai-compatible:ep_open/manual-model']);
+    });
+
+    it('leaves a login and a query in an endpoint URL out of the saved key', async () => {
+      endpoints.ep_keyed = { ...endpoints.ep_keyed, baseUrl: 'https://user:secret-token@router.example/api/v1?key=secret-token' };
+      fetchMock.mockImplementation(async () => new Response(JSON.stringify({ data: [{ id: 'alpha' }] }), { status: 200 }));
+
+      await OpenAICompatibleProvider.getModels();
+
+      const [saved] = saveList.mock.calls[0];
+      expect(saved.cacheKey).toBe(CACHE_KEY);
+      expect(JSON.stringify(saved)).not.toContain('secret-token');
+    });
+
+    it('counts the same models in another order as no change', async () => {
+      answerWith({ [ROUTER_URL]: ['beta', 'alpha'], [LOCAL_URL]: [] });
+      await OpenAICompatibleProvider.getModels();
+      answerWith({ [ROUTER_URL]: ['alpha', 'beta'], [LOCAL_URL]: [] });
+
+      const rows = await OpenAICompatibleProvider.getModels();
+
+      expect(ids(rows).slice(0, 2)).toEqual(['openai-compatible:ep_keyed/alpha', 'openai-compatible:ep_keyed/beta']);
+      expect(saveList).toHaveBeenCalledOnce();
+    });
+
+    it('calls the endpoints with auto-check off only after a click', async () => {
+      configureCatalog({ autoCheck: false });
+      answerWith({ [ROUTER_URL]: ['alpha'], [LOCAL_URL]: [] });
+
+      expect(ids(await OpenAICompatibleProvider.getModels())).toEqual(['openai-compatible:ep_open/manual-model']);
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      requestExplicitCheck('openai-compatible');
+
+      expect(ids(await OpenAICompatibleProvider.getModels())).toEqual(['openai-compatible:ep_keyed/alpha', 'openai-compatible:ep_open/manual-model']);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('asks no endpoint and records no check when none is configured', async () => {
+      endpoints = {};
+
+      expect(await OpenAICompatibleProvider.getModels()).toEqual([]);
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(getCatalogState('openai-compatible').status).toMatchObject({ state: 'built-in', checkedAt: null });
+    });
+
+    it.each([
+      ['401', 'needs-sign-in', 'Router returned 401 Refused for https://router.example/api/v1/models', 401],
+      ['403', 'needs-sign-in', 'Router returned 403 Refused for https://router.example/api/v1/models', 403],
+      ['500', 'check-failed', 'Router returned 500 Refused for https://router.example/api/v1/models', 500],
+      ['a dropped connection', 'cannot-reach', 'Cannot reach Router', connectionRefused()],
+      ['a timeout', 'cannot-reach', 'Router did not answer within 5 seconds', new DOMException('The operation was aborted due to timeout', 'TimeoutError')],
+      ['a body that is not JSON', 'check-failed', expect.stringContaining('Router'), new Response('<html>', { status: 200 })],
+    ])('reports %s as "%s"', async (_label, state, message, answer) => {
+      delete endpoints.ep_open;
+      if (answer instanceof Response) fetchMock.mockImplementation(async () => answer.clone());
+      else answerWith({ [ROUTER_URL]: answer });
+
+      await OpenAICompatibleProvider.getModels();
+
+      expect(getCatalogState('openai-compatible').status).toMatchObject({ state, message });
+    });
+
+    // "Test connection" in Settings reads `listModels`. It must show what the endpoints
+    // answer now, so it never reads a saved list.
+    it('keeps the raw read, which "Test connection" uses, free of the saved list', async () => {
+      configureCatalog({ lists: [savedList([record('ep_keyed', 'gpt-saved')])] });
+      endpoints.ep_open = { ...endpoints.ep_open, manualModelIds: [] };
+      answerWith({ [ROUTER_URL]: connectionRefused(), [LOCAL_URL]: connectionRefused() });
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      expect(await OpenAICompatibleProvider.listModels()).toEqual([]);
+      expect(ids(await OpenAICompatibleProvider.getModels())).toEqual(['openai-compatible:ep_keyed/gpt-saved']);
+    });
+
+    it('reaches the catalog through the registry', async () => {
+      configureCatalog({ autoCheck: false, lists: [savedList([record('ep_keyed', 'gpt-saved')])] });
+
+      const rows = await ModelRegistry.getModelsForProvider('openai-compatible', undefined);
+
+      expect(ids(rows)).toEqual(['openai-compatible:ep_keyed/gpt-saved', 'openai-compatible:ep_open/manual-model']);
+    });
   });
 });

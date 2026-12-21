@@ -13,9 +13,12 @@
  * removed endpoint produces an error rather than a request to a stale URL.
  */
 
-import { LMStudioProvider } from './LMStudioProvider';
+import { LMStudioProvider, explainModelListFetchError } from './LMStudioProvider';
 import { AgentCapabilities, BUILTIN_AGENT_CAPABILITIES } from '../agentCapabilities';
 import type { AIModel, AIProviderType, DocumentContext, ProviderConfig, StreamChunk } from '../types';
+import { runDetection } from '../modelCatalog/detectedModelCatalog';
+import { inRowIdOrder } from '../modelCatalog/recordOrder';
+import { ModelDetectionError, type DetectedModelRecord } from '../modelCatalog/types';
 import {
   OPENAI_COMPATIBLE_PROVIDER,
   assertHttpBaseUrl,
@@ -33,6 +36,15 @@ export interface OpenAICompatibleEndpointSource {
 }
 
 const MODEL_LIST_TIMEOUT_MS = 5000;
+
+/**
+ * Every endpoint failed. The failure has each message, one after the other. It keeps
+ * the reason that all of them share, and counts as a plain failed check when they differ.
+ */
+function combineFailures(failures: ModelDetectionError[]): ModelDetectionError {
+  const reason = new Set(failures.map((failure) => failure.reason)).size === 1 ? failures[0].reason : 'check-failed';
+  return new ModelDetectionError(reason, failures.map((failure) => failure.message).join('; '));
+}
 
 export class OpenAICompatibleProvider extends LMStudioProvider {
   private static endpointSource: OpenAICompatibleEndpointSource | null = null;
@@ -135,7 +147,9 @@ export class OpenAICompatibleProvider extends LMStudioProvider {
       signal: AbortSignal.timeout(MODEL_LIST_TIMEOUT_MS),
     });
     if (!response.ok) {
-      throw new Error(`${endpoint.name} returned ${response.status} ${response.statusText} for ${apiRoot}/models`);
+      // A key that the endpoint rejects is the one failure that a user fixes in Settings.
+      const reason = response.status === 401 || response.status === 403 ? 'needs-sign-in' : 'check-failed';
+      throw new ModelDetectionError(reason, `${endpoint.name} returned ${response.status} ${response.statusText} for ${apiRoot}/models`);
     }
     const body = await response.json();
     const data = Array.isArray(body?.data) ? body.data : [];
@@ -144,10 +158,23 @@ export class OpenAICompatibleProvider extends LMStudioProvider {
       .filter((id: string | null): id is string => !!id);
   }
 
+  /** The picker rows for one endpoint: the ids that the server listed, then the user's manual ids, each once. */
+  private static rowsForEndpoint(endpoint: ResolvedOpenAICompatibleEndpoint, listed: string[]): AIModel[] {
+    const ids = [...new Set([...listed, ...(endpoint.manualModelIds ?? [])])];
+    return ids.map((modelId) => ({
+      id: formatOpenAICompatibleModelId(endpoint.id, modelId),
+      name: `${endpoint.name} / ${modelId}`,
+      provider: OPENAI_COMPATIBLE_PROVIDER as AIProviderType,
+    }));
+  }
+
   /**
    * Every endpoint's models: what the server lists plus the user's manual ids.
    * The list is not curated; an endpoint whose listing fails still offers its
    * manual ids.
+   *
+   * This is the raw read. It never serves a saved list, so "Test connection" in
+   * Settings shows what the endpoints answer now. The picker reads `getModels`.
    */
   static async listModels(endpoints?: ResolvedOpenAICompatibleEndpoint[]): Promise<AIModel[]> {
     const list = endpoints ?? (await OpenAICompatibleProvider.endpointSource?.list()) ?? [];
@@ -158,14 +185,83 @@ export class OpenAICompatibleProvider extends LMStudioProvider {
       } catch (error) {
         console.warn(`[OpenAICompatible] Could not list models for endpoint ${endpoint.id}:`, error instanceof Error ? error.message : String(error));
       }
-      const ids = [...new Set([...listed, ...(endpoint.manualModelIds ?? [])])];
-      return ids.map((modelId) => ({
-        id: formatOpenAICompatibleModelId(endpoint.id, modelId),
-        name: `${endpoint.name} / ${modelId}`,
-        provider: OPENAI_COMPATIBLE_PROVIDER as AIProviderType,
-      }));
+      return OpenAICompatibleProvider.rowsForEndpoint(endpoint, listed);
     }));
     return perEndpoint.flat();
+  }
+
+  /**
+   * Every endpoint's models for the picker. The catalog keeps the last list that
+   * the endpoints reported, under their URLs. An endpoint that cannot be reached
+   * leaves that list in use. The rows come from the endpoints as they are now:
+   * a renamed endpoint shows its new name, a removed one shows nothing, and the
+   * user's manual ids always show. The saved list holds only what the servers listed.
+   */
+  static async getModels(): Promise<AIModel[]> {
+    const endpoints = (await OpenAICompatibleProvider.endpointSource?.list()) ?? [];
+    // With no endpoint there is nothing to check, so no check is recorded.
+    if (endpoints.length === 0) return [];
+    const { state } = await runDetection({
+      provider: OPENAI_COMPATIBLE_PROVIDER,
+      getCacheKey: () => OpenAICompatibleProvider.endpointsCacheKey(endpoints),
+      detect: () => OpenAICompatibleProvider.detectEndpointModels(endpoints),
+    });
+    const saved = (state.models ?? []).map((record) => parseOpenAICompatibleModelId(record.rowId));
+    return endpoints.flatMap((endpoint) => OpenAICompatibleProvider.rowsForEndpoint(
+      endpoint,
+      saved.flatMap((entry) => (entry?.endpointId === endpoint.id ? [entry.modelId] : [])),
+    ));
+  }
+
+  /**
+   * The saved list is good for these endpoints: the API root of each, sorted, so that
+   * the order of the endpoints does not matter. A login, a query and a fragment in a URL
+   * stay out, so the key never holds a secret.
+   */
+  private static endpointsCacheKey(endpoints: ResolvedOpenAICompatibleEndpoint[]): string {
+    const roots = endpoints.flatMap((endpoint) => {
+      try {
+        const url = new URL(resolveApiRoot(endpoint.baseUrl));
+        url.username = '';
+        url.password = '';
+        url.search = '';
+        url.hash = '';
+        return [url.toString()];
+      } catch {
+        // Not a URL. The check of this endpoint fails by itself.
+        return [];
+      }
+    });
+    return roots.sort().join('|');
+  }
+
+  /**
+   * Ask every endpoint for its models. An endpoint that answers counts, and one that
+   * fails does not stop the others: the list is what the endpoints that answered
+   * report. The check fails only when no endpoint answers.
+   */
+  private static async detectEndpointModels(endpoints: ResolvedOpenAICompatibleEndpoint[]): Promise<DetectedModelRecord[]> {
+    const answers = await Promise.allSettled(
+      endpoints.map((endpoint) => OpenAICompatibleProvider.fetchEndpointModelIds(endpoint)),
+    );
+    const failures: ModelDetectionError[] = [];
+    const records: DetectedModelRecord[] = [];
+    answers.forEach((answer, index) => {
+      const endpoint = endpoints[index];
+      if (answer.status === 'rejected') {
+        failures.push(explainModelListFetchError(answer.reason, endpoint.name, MODEL_LIST_TIMEOUT_MS));
+        return;
+      }
+      for (const modelId of new Set(answer.value)) {
+        records.push({
+          rowId: formatOpenAICompatibleModelId(endpoint.id, modelId),
+          model: modelId,
+          displayName: `${endpoint.name} / ${modelId}`,
+        });
+      }
+    });
+    if (failures.length === endpoints.length) throw combineFailures(failures);
+    return inRowIdOrder(records);
   }
 
   /** No built-in default: the user picks a model from one of their endpoints. */

@@ -212,7 +212,7 @@ export class ModelRegistry {
         return LMStudioProvider.getModels(baseUrl || LMSTUDIO_DEFAULT_BASE_URL);
       case 'openai-compatible':
         const { OpenAICompatibleProvider } = await import('./providers/OpenAICompatibleProvider');
-        return OpenAICompatibleProvider.listModels();
+        return OpenAICompatibleProvider.getModels();
       case 'copilot-cli':
         const { CopilotCLIProvider } = await import('./providers/CopilotCLIProvider');
         return CopilotCLIProvider.getModels();

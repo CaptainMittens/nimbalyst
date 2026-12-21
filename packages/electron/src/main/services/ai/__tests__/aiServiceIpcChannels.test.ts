@@ -110,6 +110,7 @@ import { registerModelHandlers } from '../ipc/registerModelHandlers';
 import { registerProjectSettingsHandlers } from '../ipc/registerProjectSettingsHandlers';
 import { registerExtensionChatHandlers } from '../ipc/registerExtensionChatHandlers';
 import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
+import { OpenAICompatibleProvider } from '@nimbalyst/runtime/ai/server/providers/OpenAICompatibleProvider';
 import {
   configureDetectedModelCatalog,
   getCatalogState,
@@ -734,6 +735,61 @@ describe('ai:testConnection for OpenAI', () => {
       success: false,
       error: 'The API listed no chat models for this key',
     });
+  });
+});
+
+// "Test connection" for OpenAI-compatible endpoints passes when one endpoint lists a model. It
+// reads what the endpoints answer now. A list that the catalog saved at an earlier check must
+// not make it pass when every endpoint is down. These tests use the real provider and replace
+// only the HTTP call.
+describe('ai:testConnection for OpenAI-compatible endpoints', () => {
+  const endpoint = { id: 'ep_one', name: 'Router', baseUrl: 'https://router.example/api/v1' };
+  const savedList: SavedModelList = {
+    version: 1,
+    provider: 'openai-compatible',
+    cacheKey: 'https://router.example/api/v1',
+    refreshedAt: Date.now(),
+    models: [{ rowId: 'openai-compatible:ep_one/gpt-saved', model: 'gpt-saved', displayName: 'Router / gpt-saved' }],
+  };
+  const fetchMock = vi.fn();
+  const testConnection = () => handlers.get('ai:testConnection')!({}, 'openai-compatible');
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    OpenAICompatibleProvider.configureEndpoints({ list: async () => [endpoint], resolve: async () => endpoint });
+    configureDetectedModelCatalog({
+      persistence: { loadAll: () => ({ lists: [savedList], firstSeen: [] }), saveList: vi.fn(), saveFirstSeen: vi.fn() },
+      getRetainedModelIds: () => [],
+      isAutoCheckEnabled: () => true,
+      onNewModels: vi.fn(),
+      onListChanged: vi.fn(),
+      onStatusChanged: vi.fn(),
+    });
+    registerSettingsHandlers({ getApiKeyForProvider: vi.fn() } as unknown as AIServiceContext);
+  });
+
+  afterEach(() => {
+    OpenAICompatibleProvider.configureEndpoints(null);
+    resetDetectedModelCatalogForTests();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('fails when every endpoint is down, although the catalog holds a saved list', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+
+    await expect(testConnection()).resolves.toEqual({
+      success: false,
+      error: 'No endpoint returned a model. Test each endpoint in its settings.',
+    });
+  });
+
+  it('succeeds when an endpoint lists a model', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ data: [{ id: 'gpt-live' }] }), { status: 200 }));
+
+    await expect(testConnection()).resolves.toEqual({ success: true, provider: 'openai-compatible' });
   });
 });
 

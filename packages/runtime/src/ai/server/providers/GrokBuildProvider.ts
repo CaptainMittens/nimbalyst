@@ -22,9 +22,11 @@ import type { MCPServerConfig } from '../../../types/MCPServerConfig';
 import { generateToolPattern } from '../permissions/toolPermissionHelpers';
 import { handleToolPermissionFallback } from './claudeCode/toolAuthorization';
 import { isSessionHarnessed } from './claudeCode/isSessionHarnessed';
+import { runDetection } from '../modelCatalog/detectedModelCatalog';
+import { inRowIdOrder } from '../modelCatalog/recordOrder';
 import {
   HeadlessCliAgentProvider,
-  buildHeadlessChildEnvironment,
+  runHeadlessModelList,
   type HeadlessCliAgentDescriptor,
   type HeadlessCliEnvironmentLoaders,
 } from './HeadlessCliAgentProvider';
@@ -46,6 +48,13 @@ const DESCRIPTOR: HeadlessCliAgentDescriptor = {
     'Grok is not signed in. Run `grok login` in your terminal, then try again.',
   permissionModeMessage: 'Grok Build permission request could not be delivered.',
   supportsToolPermissions: true,
+};
+
+/** `grok models` may take 10 seconds. */
+const MODEL_LIST_CLI = {
+  executableName: DESCRIPTOR.executableName,
+  displayName: DESCRIPTOR.displayName,
+  timeoutMs: 10_000,
 };
 
 export class GrokBuildProvider extends HeadlessCliAgentProvider {
@@ -172,42 +181,31 @@ export class GrokBuildProvider extends HeadlessCliAgentProvider {
    * Grok exposes its catalog via `grok models`, which works without auth.
    *
    * The list is deliberately not hand-curated here: a static list is exactly
-   * the drift that hid newly released models (NIM-1486). If the CLI cannot be
-   * reached, return only the default so the picker is never empty.
+   * the drift that hid newly released models (NIM-1486). The catalog keeps the
+   * last list that the CLI printed. If the CLI cannot be reached and no list is
+   * saved, return only the default so the picker is never empty.
+   *
+   * The rows come in the order of their ids, whatever order the CLI prints, so
+   * that the same models at the next check read as no change.
    */
   static async getModels(): Promise<AIModel[]> {
-    const ids = await GrokBuildProvider.listModelIds();
-    return ids.map((id) => ({
-      id: `grok-build:${id}`,
-      name: id,
-      provider: 'grok-build' as AIProviderType,
-    }));
+    const command = GrokBuildProvider.grokPathLoader?.() ?? 'grok';
+    const { state } = await runDetection({
+      provider: DESCRIPTOR.providerName,
+      getCacheKey: () => command,
+      detect: async () => {
+        const output = await runHeadlessModelList(command, ['models'], MODEL_LIST_CLI, GrokBuildProvider.loaders());
+        return inRowIdOrder(parseGrokModelList(output).map((id) => ({ rowId: `grok-build:${id}`, model: id, displayName: id })));
+      },
+    });
+    const toRow = (id: string, name: string): AIModel => ({ id, name, provider: 'grok-build' as AIProviderType });
+    if (state.models) return state.models.map((record) => toRow(record.rowId, record.displayName));
+    const defaultId = bareModelId(DEFAULT_MODELS['grok-build']);
+    return [toRow(`grok-build:${defaultId}`, defaultId)];
   }
 
   static getDefaultModel(): string {
     return DEFAULT_MODELS['grok-build'];
-  }
-
-  private static async listModelIds(): Promise<string[]> {
-    const command = GrokBuildProvider.grokPathLoader?.() ?? 'grok';
-    try {
-      const { execFile } = await import('child_process');
-      const output = await new Promise<string>((resolve, reject) => {
-        execFile(command, ['models'], {
-          timeout: 10_000,
-          encoding: 'utf8',
-          env: buildHeadlessChildEnvironment(GrokBuildProvider.loaders()),
-        }, (error, stdout) => {
-          if (error) reject(error);
-          else resolve(stdout);
-        });
-      });
-      const ids = parseGrokModelList(output);
-      if (ids.length > 0) return ids;
-    } catch {
-      // CLI missing or not runnable -- fall through to the default.
-    }
-    return [bareModelId(DEFAULT_MODELS['grok-build'])];
   }
 }
 
