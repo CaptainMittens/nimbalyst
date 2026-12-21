@@ -111,6 +111,7 @@ import { publishQueuedPromptClaim } from './queuedPromptClaimEvents';
 import { broadcastStoppedPrompts } from './stopSessionQueuedWork';
 import { canDispatchIntoDrain, isLeadTurnPending } from './drainFollowUp';
 import { isWaitReleased } from './waitRelease';
+import { configureLateAnswerWindow, resumeWithLateAskUserQuestionAnswer } from './requestUserInputOrphanedAnswer';
 import { hasLiveInteractivePrompt } from '../../mcp/tools/interactivePromptLiveness';
 import { isCommitProposalInFlight } from '@nimbalyst/runtime/ai/server/commitProposalInFlight';
 import { deferInterruptDuringCommit, deferUserSendNowDuringCommit } from './commitInterruptDeferral';
@@ -257,6 +258,9 @@ export class AIService {
       this.cachedNormalizedProviderSettings = null;
       scheduleMobileSettingsSync();
     });
+
+    // A late answer from the phone starts its turn through the project window.
+    configureLateAnswerWindow((workspacePath) => findWindowByWorkspace(workspacePath));
 
     // Initialize SessionStateManager with the database worker
     // Import dynamically to avoid circular dependencies
@@ -923,6 +927,24 @@ export class AIService {
           respondedBy,
           sessionId,
         });
+      }
+
+      // A question that no live waiter holds (its Claude Code process was released
+      // while it waited) gets the answer as one new turn. Only `claude-code` does this,
+      // and only for a question with a saved request row. An unknown id stays "not found".
+      if (
+        !resolved && !hasAskUserQuestionWaiter && !hasSessionFallbackWaiter
+        && hasPersistedQuestionRequest && !response.cancelled && session.provider === 'claude-code'
+      ) {
+        const outcome = await resumeWithLateAskUserQuestionAnswer({
+          sessionId,
+          questionId: promptId,
+          answers: response.answers || response,
+          session,
+        });
+        return outcome === 'already-answered'
+          ? { success: false, error: 'Question already answered' }
+          : { success: true };
       }
 
       return resolved || hasAskUserQuestionWaiter || hasSessionFallbackWaiter || hasPersistedQuestionRequest

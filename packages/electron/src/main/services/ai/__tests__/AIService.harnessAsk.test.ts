@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 /**
  * A harness ask needs a person. An agent answers prompts through the shared
@@ -11,11 +11,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  * `getPendingPromptReason` in later tasks; this test only needs the shape.
  */
 
-const { getProvider, reservePromptAnswer, dbQuery, getSession } = vi.hoisted(() => ({
+const { getProvider, reservePromptAnswer, dbQuery, getSession, lateAnswer } = vi.hoisted(() => ({
   getProvider: vi.fn(),
   reservePromptAnswer: vi.fn(() => true),
   dbQuery: vi.fn(async () => ({ rows: [] })),
   getSession: vi.fn(),
+  lateAnswer: vi.fn(async () => 'resumed'),
 }));
 
 // Import-cost trims, copied from aiServiceIpcChannels.test.ts. The method under
@@ -64,6 +65,11 @@ vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
 }));
 vi.mock('../PromptAnswerReservation', () => ({ reservePromptAnswer }));
 vi.mock('../../../database/PGLiteDatabaseWorker', () => ({ database: { query: dbQuery } }));
+
+vi.mock('../requestUserInputOrphanedAnswer', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../requestUserInputOrphanedAnswer')>()),
+  resumeWithLateAskUserQuestionAnswer: lateAnswer,
+}));
 
 import { AIService } from '../AIService';
 
@@ -126,5 +132,45 @@ describe('respondToInteractivePrompt and a harness ask', () => {
 
     expect(reservePromptAnswer).not.toHaveBeenCalled();
     expect(dbQuery).not.toHaveBeenCalled();
+  });
+});
+
+describe('respondToInteractivePrompt and a question with no live waiter', () => {
+  const answer = () => AIService.prototype.respondToInteractivePrompt.call({}, {
+    sessionId: SESSION_ID, promptId: PROMPT_ID, promptType: 'ask_user_question_request',
+    response: { answers: { Q: 'A' } }, respondedBy: 'desktop',
+  });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    reservePromptAnswer.mockReturnValue(true);
+    getSession.mockResolvedValue({ id: SESSION_ID, provider: 'claude-code', workspacePath: '/ws' });
+    getProvider.mockReturnValue({});
+    dbQuery.mockResolvedValue({ rows: [{ id: 'saved-request' }] });
+  });
+  afterEach(() => { dbQuery.mockResolvedValue({ rows: [] }); });
+
+  it('starts the session again with the answer of a parent session', async () => { // spec test 9
+    expect(await answer()).toEqual({ success: true });
+    expect(lateAnswer.mock.calls).toEqual([[{
+      sessionId: SESSION_ID, questionId: PROMPT_ID, answers: { Q: 'A' },
+      session: expect.objectContaining({ provider: 'claude-code', workspacePath: '/ws' }),
+    }]]);
+  });
+
+  it('keeps Question not found for an id with no saved question row', async () => { // Ruling B
+    dbQuery.mockResolvedValue({ rows: [] });
+    expect(await answer()).toEqual({ success: false, error: 'Question not found' });
+    expect(lateAnswer).not.toHaveBeenCalled();
+  });
+
+  it('refuses an answer to a question that has its final result', async () => {
+    lateAnswer.mockResolvedValueOnce('already-answered');
+    expect(await answer()).toEqual({ success: false, error: 'Question already answered' });
+  });
+
+  it('starts no late-answer turn for a session of another provider', async () => { // spec rule 1
+    getSession.mockResolvedValue({ id: SESSION_ID, provider: 'openai-codex', workspacePath: '/ws' });
+    await answer();
+    expect(lateAnswer).not.toHaveBeenCalled();
   });
 });

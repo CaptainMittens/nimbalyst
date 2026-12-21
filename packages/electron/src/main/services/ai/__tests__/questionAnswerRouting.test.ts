@@ -29,7 +29,10 @@ const h = vi.hoisted(() => {
 });
 
 vi.mock('electron', () => ({ ipcMain: h.ipcMain }));
-vi.mock('../../../utils/logger', () => ({ logger: { main: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } }));
+vi.mock('../../../utils/logger', () => {
+  const spies = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() });
+  return { logger: { main: spies(), ai: spies() } };
+});
 vi.mock('../../../mcp/tools/interactivePromptTranscript', () => ({
   persistInteractivePromptToolResult: vi.fn(async (a: { sessionId: string; toolUseId: string; result: any }) => { h.rows.push(a); }),
 }));
@@ -85,7 +88,8 @@ vi.mock('../../RepositoryManager', () => ({
 
 import { registerSessionPromptResponseHandler } from '../../../ipc/sessionPromptResponseHandler';
 import { registerAskUserQuestionAnswerHandler } from '../ipc/registerAskUserQuestionAnswerHandler';
-import { configureRequestUserInputResume, LATE_ANSWER_PREAMBLE, takeLateAnswersForRunningTurn } from '../requestUserInputOrphanedAnswer';
+import { configureLateAnswerWindow, configureRequestUserInputResume, LATE_ANSWER_PREAMBLE, takeLateAnswersForRunningTurn } from '../requestUserInputOrphanedAnswer';
+import { deliverMobilePromptResponse } from '../MobilePromptDelivery';
 import { registerInteractivePromptHandlers } from '../ipc/registerInteractivePromptHandlers';
 import { configureWaitRelease, noteReleasedTurnUnwound, registerReleasableWait, resetWaitRelease } from '../waitRelease';
 import { clearLiveInteractivePrompt, noteLiveInteractivePrompt } from '../../../mcp/tools/interactivePromptLiveness';
@@ -434,5 +438,87 @@ describe('a late answer on a released session', () => {
     await settle();
     expect(sendMessageHandler).toHaveBeenCalledTimes(1);
     expect(h.queued.size).toBe(0);
+  });
+});
+
+describe('a late answer from the phone', () => {
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const projectWindow = { isDestroyed: () => false, webContents: { mainFrame: {} } };
+  const resume = vi.fn(async (_args: { message: string }) => undefined);
+  const fromPhone = (promptType: 'ask_user_question' | 'request_user_input', ipcPayload: Record<string, unknown>) =>
+    deliverMobilePromptResponse({
+      promptType, sessionId: sid, waiterIds: ['toolu_q'],
+      mcpChannel: (id, waiterId) => `${promptType === 'ask_user_question' ? 'ask-user-question-response' : 'request-user-input-response'}:${id}:${waiterId}`,
+      ipcPayload, dbRecord: { type: `${promptType}_response`, ...ipcPayload }, notify: vi.fn(),
+    });
+  const question = { questionId: 'toolu_q', answers: { Q: 'A' }, cancelled: false, respondedBy: 'mobile' };
+
+  beforeEach(() => { configureRequestUserInputResume(resume, vi.fn(async () => {}), drive); });
+  afterEach(() => { configureLateAnswerWindow(null); });
+
+  it('starts one new turn through the project window, and refuses a repeat', async () => { // spec test 8
+    releaseSession();
+    configureLateAnswerWindow(() => projectWindow as never);
+    expect(await fromPhone('ask_user_question', question)).toBe(true);
+    await settle();
+    expect(resume.mock.calls).toEqual([[{
+      event: { sender: projectWindow.webContents, senderFrame: projectWindow.webContents.mainFrame },
+      sessionId: sid, workspacePath: '/ws', message: '[Resuming after answering a question]\n\nQ: A',
+    }]]);
+    expect(h.rows).toEqual([expect.objectContaining({ toolUseId: 'toolu_q' })]);
+    expect(await fromPhone('ask_user_question', question)).toBe(false);
+    await settle();
+    expect(resume).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts the turn through the queue when the project has no open window', async () => { // Review Focus 3
+    configureLateAnswerWindow(() => null);
+    expect(await fromPhone('ask_user_question', question)).toBe(true);
+    await settle();
+    expect(resume).not.toHaveBeenCalled();
+    expect([...h.queued.values()]).toEqual([expect.objectContaining({
+      sessionId: sid, prompt: '[Resuming after answering a question]\n\nQ: A', documentContext: { promptOrigin: 'interactive-question' },
+    })]);
+    expect(drive).toHaveBeenCalledWith(sid, '/ws', 'send-now');
+  });
+
+  it('starts one new turn for a late form answer, and none for a repeat', async () => {
+    configureLateAnswerWindow(() => projectWindow as never);
+    const form = { promptId: 'toolu_q', answers: { ok: { type: 'confirm', value: true } }, cancelled: false, respondedBy: 'mobile' };
+    await fromPhone('request_user_input', form);
+    await fromPhone('request_user_input', form);
+    await settle();
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(resume.mock.calls[0][0].message).toContain('"ok"');
+  });
+
+  it.each(['opencode', 'openai-codex'])('starts no turn and queues no row for a session of the %s provider', async (provider) => { // spec rule 1
+    h.provider = provider;
+    configureLateAnswerWindow(() => null);
+    const form = { promptId: 'toolu_q', answers: { ok: { type: 'confirm', value: true } }, cancelled: false, respondedBy: 'mobile' };
+    await fromPhone('request_user_input', form);
+    await settle();
+    expect(resume).not.toHaveBeenCalled();
+    expect(h.queued.size).toBe(0);
+    expect(h.rows).toEqual([]);
+  });
+
+  it('starts no turn and queues no row for a question on a session of another provider', async () => { // spec rule 1
+    h.provider = 'opencode';
+    configureLateAnswerWindow(() => null);
+    await fromPhone('ask_user_question', question);
+    await settle();
+    expect(resume).not.toHaveBeenCalled();
+    expect(h.queued.size).toBe(0);
+    expect(h.rows).toEqual([]);
+  });
+
+  it('starts no turn when a live waiter takes the answer', async () => {
+    configureLateAnswerWindow(() => projectWindow as never);
+    h.ipcMain.on(`ask-user-question-response:${sid}:toolu_q`, vi.fn());
+    expect(await fromPhone('ask_user_question', question)).toBe(true);
+    await settle();
+    expect(resume).not.toHaveBeenCalled();
+    expect(h.rows).toEqual([]);
   });
 });
