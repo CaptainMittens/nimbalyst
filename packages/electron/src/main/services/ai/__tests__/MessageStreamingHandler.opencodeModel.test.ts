@@ -1,11 +1,14 @@
 // @vitest-environment node
 
 import { EventEmitter } from "events";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   pushChange: vi.fn(),
-  getModelsForProvider: vi.fn(async (): Promise<unknown[]> => []),
+  // What the real registry asks of the vendor: provider, workspace, key and base URL.
+  vendor: vi.fn(async (..._args: unknown[]): Promise<unknown[]> => []),
+  // The keys that the pickers read from the credential vault.
+  globalKeys: {} as Record<string, string>,
   providerFactory: {
     getProvider: vi.fn(),
     createProvider: vi.fn(),
@@ -31,10 +34,13 @@ vi.mock("electron", async () => ({
   },
 }));
 
+vi.mock("../../credentials/providerCredentials", () => ({
+  getProviderCredentials: () => ({ availableKeys: () => mocks.globalKeys }),
+}));
+
 vi.mock("@nimbalyst/runtime/ai/server", () => ({
   ProviderFactory: mocks.providerFactory,
   ModelRegistry: {
-    getModelsForProvider: mocks.getModelsForProvider,
     getDefaultModel: vi.fn(),
   },
   OpenAICodexProvider: {
@@ -57,6 +63,8 @@ vi.mock("@nimbalyst/runtime/ai/server/utils/errorDetection", () => ({
 vi.mock("@nimbalyst/runtime/ai/server/effortLevels", () => ({
   resolveSessionEffortLevel: vi.fn(() => undefined),
   resolveThinkingMode: vi.fn(() => undefined),
+  // The real registry calls it after it refreshes a Codex or Claude Code catalog.
+  registerModelEffortLevels: vi.fn(),
 }));
 
 vi.mock("@nimbalyst/runtime/storage/repositories/AISessionsRepository", () => ({
@@ -222,6 +230,18 @@ import { logger } from '../../../utils/logger';
 import { resolveClaudeCodeParentContextWindow } from '@nimbalyst/runtime/ai/modelConstants';
 import { resetPushOutcomeWarnings } from '@nimbalyst/runtime/sync/pushOutcome';
 
+// The handler reads the model catalog through the real registry. Only the vendor fetch is
+// replaced, so a test sees the questions that reach the vendor.
+beforeEach(() => {
+  mocks.globalKeys = {};
+  ModelRegistry.clearCache();
+  vi.spyOn(ModelRegistry as any, "fetchFreshModels").mockImplementation(mocks.vendor);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 /**
  * OpenCode replaces its whole config on every `initialize`, which is how the
  * session model was lost in #730. This records both the initialize calls and
@@ -323,7 +343,7 @@ describe("MessageStreamingHandler Codex speed", () => {
     ["gpt-6.1", "default", undefined],
   ])("checks %s against the current catalog before applying %s", async (model, tier, expected) => {
     mocks.providerFactory.getProvider.mockReturnValue(null);
-    mocks.getModelsForProvider.mockResolvedValueOnce([
+    mocks.vendor.mockResolvedValueOnce([
       { id: "openai-codex:gpt-6.3", supportsCodexFast: true },
       { id: "openai-codex:gpt-6.2" },
     ]);
@@ -347,24 +367,20 @@ describe("MessageStreamingHandler model catalog read", () => {
     mocks.providerFactory.getProvider.mockReturnValue(null);
   });
 
-  // The picker reads the catalog with the provider's key and base URL. A read
-  // without them replaces the picker's cache slot, and the next picker read asks
-  // the vendor again.
-  it("reads the catalog with the key and base URL of the session provider", async () => {
-    const getApiKeyForProvider = vi.fn(() => "sk-codex-key");
+  // The pickers read the catalog with the global keys. A read with any other key replaces
+  // the picker's cache slot, and the next picker read asks the vendor again. The key of a
+  // run is such a key: a project key replaces the global key, so it must not reach the vendor.
+  it("reads the catalog of the session provider with the global key, not the key of the project", async () => {
+    mocks.globalKeys = { openai: "sk-global" };
+    const getApiKeyForProvider = vi.fn(() => "sk-project");
 
     await runTurn({
       session: openCodeSession({ id: "catalog-key", provider: "openai-codex", model: "openai-codex:gpt-6.3" }),
       provider: new RecordingProvider(),
-      service: {
-        getApiKeyForProvider,
-        getNormalizedProviderSettings: () => ({ "openai-codex": { baseUrl: "http://127.0.0.1:9" } }),
-      },
+      service: { getApiKeyForProvider },
     });
 
-    expect(mocks.getModelsForProvider).toHaveBeenCalledWith(
-      "openai-codex", "/workspace", "sk-codex-key", "http://127.0.0.1:9",
-    );
+    expect(mocks.vendor).toHaveBeenCalledExactlyOnceWith("openai-codex", "/workspace", "sk-global", undefined);
   });
 });
 

@@ -53,6 +53,7 @@ import type { DocumentContextService } from '@nimbalyst/runtime/ai/services/Docu
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { resolveClaudeCodeParentContextWindow } from '@nimbalyst/runtime/ai/modelConstants';
 import { resolveModelForRun } from './resolveModelForRun';
+import { readProviderModels } from './enabledModelCatalog';
 import { ApiRetryTracker } from '@nimbalyst/runtime/ai/server/providers/claudeCode/apiRetry';
 import { accumulateClaudeCodeTurnUsage, accumulateProviderTurnUsage } from './tokenUsageAccumulation';
 import { provisionalTitleForFirstMessage } from './provisionalSessionTitle';
@@ -84,6 +85,7 @@ function resolveOpenCodeAgentRole(session: { provider?: string; metadata?: unkno
 
 import { extractFilePath } from './tools/extractFilePath';
 import { geminiUsageService } from '../GeminiUsageService';
+import { getProviderCredentials } from '../credentials/providerCredentials';
 import { SoundNotificationService } from '../SoundNotificationService';
 import { notificationService } from '../NotificationService';
 import { TrayManager } from '../../tray/TrayManager';
@@ -1032,15 +1034,16 @@ export class MessageStreamingHandler {
     let codexServiceTier: DocumentContext['codexServiceTier'];
     const sessionModelId = session.model || session.providerConfig?.model;
     if (sessionModelId) {
-      // The key and base URL are what the picker's read passes. Without them this read
-      // would replace the picker's cache slot, and the next picker read would ask the
-      // vendor again.
-      const models = await ModelRegistry.getModelsForProvider(
-        session.provider as AIProviderType,
-        effectiveWorkspacePath,
-        this.svc.getApiKeyForProvider(session.provider, effectiveWorkspacePath),
-        this.svc.getNormalizedProviderSettings()[session.provider]?.baseUrl,
-      );
+      // Read the catalog the way the pickers read it. The same keys and settings give the
+      // same cache slot in the registry, so this read does not make the next picker read
+      // ask the vendor again. The key of the run is not used here: a project key can
+      // replace the global key, and three providers get a placeholder key.
+      const models = await readProviderModels({
+        provider: session.provider as AIProviderType,
+        providerSettings: this.svc.getNormalizedProviderSettings(),
+        apiKeys: getProviderCredentials().availableKeys(),
+        workspacePath: effectiveWorkspacePath,
+      });
       const selectedModel = models.find(m => m.id === sessionModelId);
       selectedModelContextWindow = selectedModel?.contextWindow;
       // The session preference can outlive a model switch or a catalog refresh.

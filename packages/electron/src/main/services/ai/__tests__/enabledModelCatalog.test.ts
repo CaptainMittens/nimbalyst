@@ -1,0 +1,136 @@
+// @vitest-environment node
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
+import type { AIProviderType } from '@nimbalyst/runtime/ai/server/types';
+import { listEnabledModels, readProviderModels } from '../enabledModelCatalog';
+
+// Grok Build, Cursor Agent and Antigravity ask the machine whether their tool is installed,
+// unless the settings say so. No provider in these tests leaves its setting open.
+vi.mock('../headlessAgentAvailability', () => ({ isHeadlessAgentAvailable: () => false }));
+
+/**
+ * The registry keeps one cache slot per provider and serves it only to a read with an equal
+ * key and base URL. A read of one provider that passes another key replaces the slot of the
+ * pickers, and the next picker read asks the vendor again. These tests use the real registry
+ * and replace only the vendor fetch, so they count the questions that reach the vendor.
+ */
+const globalKeys = { anthropic: 'sk-ant-global', openai: 'sk-openai-global' };
+
+/**
+ * The vendor fetch of the registry takes the provider, workspace, key and base URL. The
+ * method is private, so the test names its shape here.
+ */
+type VendorFetch = (provider: string, ...rest: unknown[]) => Promise<unknown[]>;
+
+const vendor = vi.fn(async (provider: string, ..._rest: unknown[]) => [
+  { id: `${provider}:model`, name: 'Model', provider },
+]);
+
+beforeEach(() => {
+  vendor.mockClear();
+  ModelRegistry.clearCache();
+  vi.spyOn(ModelRegistry as unknown as { fetchFreshModels: VendorFetch }, 'fetchFreshModels')
+    .mockImplementation(vendor);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  ModelRegistry.clearCache();
+});
+
+const asked = (provider: string) => vendor.mock.calls.filter(([name]) => name === provider);
+
+interface PickerCase {
+  name: string;
+  provider: AIProviderType;
+  providerSettings: Record<string, unknown>;
+  workspacePath?: string;
+  /** What the picker passes to the vendor fetch: provider, workspace, key, base URL. */
+  fetched: [string, string | undefined, string | undefined, string | undefined];
+}
+
+// Claude Chat and OpenAI have a global key. A project key can replace it in the key of a run.
+// LM Studio, an OpenAI-compatible endpoint and Antigravity have no key in the picker's read,
+// and the key of a run is the text "not-required" for all three.
+const CASES: PickerCase[] = [
+  {
+    name: 'Claude Chat',
+    provider: 'claude',
+    providerSettings: { claude: { enabled: true } },
+    fetched: ['claude', undefined, 'sk-ant-global', undefined],
+  },
+  {
+    name: 'OpenAI',
+    provider: 'openai',
+    providerSettings: { openai: { enabled: true } },
+    fetched: ['openai', undefined, 'sk-openai-global', undefined],
+  },
+  {
+    name: 'LM Studio with a base URL',
+    provider: 'lmstudio',
+    providerSettings: { lmstudio: { enabled: true, baseUrl: 'http://127.0.0.1:9999' } },
+    fetched: ['lmstudio', undefined, undefined, 'http://127.0.0.1:9999'],
+  },
+  {
+    name: 'LM Studio with no base URL',
+    provider: 'lmstudio',
+    providerSettings: { lmstudio: { enabled: true } },
+    fetched: ['lmstudio', undefined, undefined, 'http://127.0.0.1:8234'],
+  },
+  {
+    name: 'an OpenAI-compatible endpoint',
+    provider: 'openai-compatible',
+    providerSettings: { 'openai-compatible': { enabled: true } },
+    fetched: ['openai-compatible', undefined, undefined, undefined],
+  },
+  {
+    name: 'Antigravity',
+    provider: 'antigravity-gemini-agent',
+    providerSettings: { 'antigravity-gemini-agent': { enabled: true } },
+    fetched: ['antigravity-gemini-agent', undefined, undefined, undefined],
+  },
+  {
+    name: 'OpenCode in a project',
+    provider: 'opencode',
+    providerSettings: { opencode: { enabled: true } },
+    workspacePath: '/project',
+    fetched: ['opencode', '/project', undefined, undefined],
+  },
+];
+
+describe('readProviderModels', () => {
+  it.each(CASES)(
+    'asks the vendor once for $name when a picker read, this read and a picker read follow in turn',
+    async ({ provider, providerSettings, workspacePath, fetched }) => {
+      const pick = () => listEnabledModels({ providerSettings, apiKeys: globalKeys, workspacePath });
+
+      await pick();
+      const models = await readProviderModels({ provider, providerSettings, apiKeys: globalKeys, workspacePath });
+      await pick();
+
+      expect(models.map(model => model.id)).toEqual([`${provider}:model`]);
+      expect(asked(provider)).toEqual([fetched]);
+    },
+  );
+
+  it('reads a provider that the settings turn off, because a lookup of a model id needs every provider', async () => {
+    const models = await readProviderModels({
+      provider: 'openai',
+      providerSettings: { openai: { enabled: false } },
+      apiKeys: globalKeys,
+    });
+
+    expect(models.map(model => model.id)).toEqual(['openai:model']);
+    expect(asked('openai')).toEqual([['openai', undefined, 'sk-openai-global', undefined]]);
+  });
+
+  it('reads only the provider that it is given', async () => {
+    await readProviderModels({
+      provider: 'claude',
+      providerSettings: { claude: { enabled: true }, openai: { enabled: true } },
+      apiKeys: globalKeys,
+    });
+
+    expect(vendor.mock.calls.map(([name]) => name)).toEqual(['claude']);
+  });
+});

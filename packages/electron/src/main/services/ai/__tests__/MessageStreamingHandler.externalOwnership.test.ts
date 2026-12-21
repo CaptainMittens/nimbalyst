@@ -33,10 +33,18 @@ vi.mock("electron", async () => ({
   },
 }));
 
+// The handler reads the model catalog with the global keys to find the context window of
+// the session model. These tests do not look at the catalog, so no provider is asked.
+vi.mock("../enabledModelCatalog", () => ({
+  readProviderModels: vi.fn(async () => []),
+}));
+vi.mock("../../credentials/providerCredentials", () => ({
+  getProviderCredentials: () => ({ availableKeys: () => ({}) }),
+}));
+
 vi.mock("@nimbalyst/runtime/ai/server", () => ({
   ProviderFactory: mocks.providerFactory,
   ModelRegistry: {
-    getModelsForProvider: vi.fn(async () => []),
     getDefaultModel: vi.fn(),
   },
   OpenAICodexProvider: {

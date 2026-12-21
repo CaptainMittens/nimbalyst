@@ -121,6 +121,7 @@ import type { AIModel } from '@nimbalyst/runtime/ai/server/types';
 import type { ProviderConfig } from '../../../../shared/settings/keys';
 import { createModelCatalogSettingsHooks } from '../modelCatalogSettings';
 import type { ModelChecksDeps } from '../modelChecks';
+import { listEnabledModels } from '../enabledModelCatalog';
 import { getProviderCredentials } from '../../credentials/providerCredentials';
 import { windows, windowStates } from '../../../window/windowState';
 import type { AIServiceContext } from '../ipc/AIServiceContext';
@@ -737,28 +738,55 @@ describe('ai:testConnection for OpenAI', () => {
 });
 
 // A model id with no provider prefix makes the handler ask each chat provider for its
-// models. The read must carry the key and base URL that the picker's read carries, or it
-// replaces the picker's cache slot and the next picker read asks the vendor again.
+// models. The read must give the registry what the picker's read gives it: the global keys
+// and the LM Studio base URL. Any other key replaces the picker's cache slot, and the next
+// picker read asks the vendor again. The key of a run is not the picker's key: a project key
+// replaces the global key, and LM Studio gets the text "not-required".
+// These tests use the real registry and replace only the vendor fetch.
 describe('extension chat provider lookup', () => {
-  it('reads the models of each chat provider with its own key and base URL', async () => {
-    readCatalog.mockReset().mockResolvedValue([]);
-    const keys: Record<string, string> = { claude: 'sk-ant-key', openai: 'sk-openai-key' };
+  const CHAT_PROVIDERS = ['claude', 'openai', 'lmstudio'];
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    ModelRegistry.clearCache();
+  });
+
+  it('reads each chat provider as the picker does, and the picker and the lookup then share the cache slots', async () => {
+    ModelRegistry.clearCache();
+    const vendor = vi.spyOn(ModelRegistry as any, 'fetchFreshModels').mockResolvedValue([]);
+    vi.spyOn(getProviderCredentials(), 'availableKeys')
+      .mockReturnValue({ anthropic: 'sk-ant-key', openai: 'sk-openai-key' });
+    const providerSettings = {
+      claude: { enabled: true },
+      openai: { enabled: true },
+      lmstudio: { enabled: true, baseUrl: 'http://127.0.0.1:9999' },
+    };
     registerExtensionChatHandlers({
-      getApiKeyForProvider: (provider: string) => keys[provider],
-      getNormalizedProviderSettings: () => ({ lmstudio: { baseUrl: 'http://127.0.0.1:9999' } }),
+      getApiKeyForProvider: (provider: string) => (provider === 'lmstudio' ? 'not-required' : `sk-project-${provider}`),
+      getNormalizedProviderSettings: () => providerSettings,
       isProviderEnabledForWorkspace: () => false,
     } as unknown as AIServiceContext);
-
-    await expect(handlers.get('extensions:ai-chat-completion')!({}, {
+    const lookup = () => expect(handlers.get('extensions:ai-chat-completion')!({}, {
       messages: [{ role: 'user', content: 'Hello' }],
       model: 'some-model',
     })).rejects.toThrow('No chat provider available');
+    const pick = () => listEnabledModels({ providerSettings, apiKeys: getProviderCredentials().availableKeys() });
+    const asked = () => vendor.mock.calls.filter(([provider]) => CHAT_PROVIDERS.includes(provider as string));
 
-    expect(readCatalog.mock.calls).toEqual([
+    // The lookup runs first, so the vendor sees what it passed. It reads each provider,
+    // although the context says that none is enabled, and it names no workspace.
+    await lookup();
+    expect(asked()).toEqual([
       ['claude', undefined, 'sk-ant-key', undefined],
       ['openai', undefined, 'sk-openai-key', undefined],
       ['lmstudio', undefined, undefined, 'http://127.0.0.1:9999'],
     ]);
+
+    await pick();
+    await lookup();
+    await pick();
+
+    expect(asked()).toHaveLength(3);
   });
 });
 

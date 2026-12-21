@@ -65,6 +65,47 @@ export function buildEnabledProviders(
 }
 
 /**
+ * The config that `ModelRegistry.getAllModels` reads: the global API keys and the
+ * LM Studio base URL (a default when the user set none). The registry keeps one cache
+ * slot per provider and serves it only to a read with an equal key and base URL. A read
+ * that builds its config another way replaces the slot of the pickers, and the next
+ * picker read asks the vendor again. So every read of the registry for a picker, or
+ * for a lookup that must share the slot of a picker, builds its config here.
+ */
+export function registryModelsConfig(
+  providerSettings: ProviderSettings,
+  apiKeys: Record<string, unknown>,
+): Record<string, string> {
+  return {
+    ...apiKeys,
+    lmstudio_url: providerSettings['lmstudio']?.baseUrl || 'http://127.0.0.1:8234',
+  } as Record<string, string>;
+}
+
+/**
+ * The models of one provider, read the way `listEnabledModels` reads them. Use it where
+ * code needs one catalog, for example the context window of a session model. Do not read
+ * the registry with the key of a run: that key is not the key of the pickers. A project
+ * key replaces the global key, and LM Studio, OpenAI-compatible endpoints and Antigravity
+ * get the text "not-required". A read with that key replaces the picker's cache slot.
+ * This function does not look at the enabled flag: it reads a provider that the user
+ * turned off, as the lookup of a model id needs.
+ */
+export function readProviderModels(options: {
+  provider: AIProviderType;
+  providerSettings: ProviderSettings;
+  apiKeys: Record<string, unknown>;
+  workspacePath?: string;
+}): Promise<AIModel[]> {
+  const { provider, providerSettings, apiKeys, workspacePath } = options;
+  return ModelRegistry.getAllModels(
+    registryModelsConfig(providerSettings, apiKeys),
+    workspacePath,
+    new Set([provider]),
+  );
+}
+
+/**
  * List the enabled models. Fetches only from enabled providers (a disabled
  * LMStudio must not make a network call). `workspacePath` scopes OpenCode,
  * whose provider set comes from project config.
@@ -82,11 +123,11 @@ export async function listEnabledModels(options: {
       .filter(([, v]) => v.enabled)
       .map(([k]) => k),
   );
-  const modelsConfig = {
-    ...apiKeys,
-    lmstudio_url: providerSettings['lmstudio']?.baseUrl || 'http://127.0.0.1:8234',
-  };
-  const allModels = await ModelRegistry.getAllModels(modelsConfig as any, workspacePath, enabledProviderSet);
+  const allModels = await ModelRegistry.getAllModels(
+    registryModelsConfig(providerSettings, apiKeys),
+    workspacePath,
+    enabledProviderSet,
+  );
 
   // The gate is a pure, unit-tested function so the claude-code family (SDK +
   // CLI) can't silently hide a shipped variant again (NIM-1486).
