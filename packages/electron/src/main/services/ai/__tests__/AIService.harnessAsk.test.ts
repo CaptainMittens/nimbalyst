@@ -14,7 +14,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const { getProvider, reservePromptAnswer, dbQuery, getSession, lateAnswer } = vi.hoisted(() => ({
   getProvider: vi.fn(),
   reservePromptAnswer: vi.fn(() => true),
-  dbQuery: vi.fn(async () => ({ rows: [] })),
+  dbQuery: vi.fn(async (): Promise<{ rows: Array<{ id: string }> }> => ({ rows: [] })),
   getSession: vi.fn(),
   lateAnswer: vi.fn(async () => 'resumed'),
 }));
