@@ -2,6 +2,7 @@ import { track } from '../../analytics/track';
 import { ProjectAppearancePanel } from './panels/ProjectAppearancePanel';
 import { SAVED_CREDENTIAL } from '../../../shared/providerCredentials';
 import { ProviderCredentialsPanel } from '../GlobalSettings/panels/ProviderCredentialsPanel';
+import { AllModelsPanel } from '../GlobalSettings/panels/AllModelsPanel';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime';
@@ -982,6 +983,8 @@ export function SettingsView({
     }
 
     switch (selectedCategory) {
+      case 'all-models':
+        return <AllModelsPanel onNavigateToCategory={setSelectedCategory} />;
       case 'provider-credentials':
         return <ProviderCredentialsPanel />;
       case 'claude':

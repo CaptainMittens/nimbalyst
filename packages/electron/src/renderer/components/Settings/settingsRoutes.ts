@@ -2,6 +2,7 @@ export type SettingsScope = 'application' | 'account' | 'project';
 
 export type ApplicationSettingsCategory =
   | 'mobile-app'
+  | 'all-models'
   | 'provider-credentials'
   | 'notifications'
   | 'themes'
@@ -164,6 +165,7 @@ const builtinSettingsRouteDefinitions: readonly Omit<BuiltinSettingsRoute, 'sour
   { id: 'storage', scope: 'application', group: 'Application', label: 'Storage', icon: 'hard_drive' },
   { id: 'database', scope: 'application', group: 'Application', label: 'Database', icon: 'database', isAvailable: developerOrPglite },
   { id: 'beta-features', scope: 'application', group: 'Application', label: 'Beta Features', icon: 'biotech', isAvailable: () => false },
+  { id: 'all-models', scope: 'application', group: 'Agent Providers', label: 'All models', icon: 'list' },
   { id: 'provider-credentials', scope: 'application', group: 'Agent Providers', label: 'Saved API keys', icon: 'key' },
   { id: 'claude-code', scope: 'application', group: 'Agent Providers', label: 'Claude Agent', icon: 'smart_toy' },
   { id: 'openai-codex', scope: 'application', group: 'Agent Providers', label: 'OpenAI Codex', icon: 'smart_toy' },

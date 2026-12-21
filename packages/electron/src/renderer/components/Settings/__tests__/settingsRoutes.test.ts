@@ -107,6 +107,23 @@ describe('settings route registry', () => {
     expect(ids).toContain('storage');
   });
 
+  // The All models page lists every model source, so it opens the provider
+  // group, ahead of the saved API keys. It needs no chat-provider switch.
+  it('shows the All models route to every install, ahead of the saved API keys', () => {
+    const ids = getSettingsRoutesForScope('application', {
+      developerMode: false,
+      showDirectChatProviders: false,
+      teamsConfigured: false,
+    }).map((route) => route.id);
+
+    expect(ids).toContain('all-models');
+    expect(ids.indexOf('all-models')).toBeLessThan(ids.indexOf('provider-credentials'));
+    expect(normalizeSettingsDestination({ category: 'all-models' })).toEqual({
+      scope: 'application',
+      category: 'all-models',
+    });
+  });
+
   it('hides the project Sharing route until the account has a team (invite-only beta)', () => {
     const withoutTeams = getSettingsRoutesForScope('project', {
       developerMode: true,

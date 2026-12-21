@@ -11,9 +11,9 @@ export function toolNameOf(provider: string): string {
     : getProviderDisplayName(provider);
 }
 
-type Tone = 'checking' | 'ok' | 'info' | 'warn' | 'error' | 'off';
+export type Tone = 'checking' | 'ok' | 'info' | 'warn' | 'error' | 'off';
 
-interface SourceLine {
+export interface SourceLine {
   tone: Tone;
   /** The first words of the line. They show in bold, except while a check runs. */
   lead: string;
@@ -38,9 +38,17 @@ function listInUse(status: ModelSourceStatus): string {
 /**
  * One line for each state a source can be in. A provider with no status at all
  * has never been asked, so it reads as the built-in list.
+ *
+ * `tool` is the name that the wording gives to the tool. It defaults to the name
+ * of the built-in provider. An extension agent has no built-in name, so its
+ * caller passes the label of the agent.
  */
-function describeSource(provider: string, status: ModelSourceStatus | undefined, checking: boolean): SourceLine {
-  const tool = toolNameOf(provider);
+export function describeSource(
+  provider: string,
+  status: ModelSourceStatus | undefined,
+  checking: boolean,
+  tool: string = toolNameOf(provider),
+): SourceLine {
   if (checking) {
     return {
       tone: 'checking',
@@ -89,7 +97,7 @@ const TONE_STYLES: Record<Tone, { border: string; dot: string }> = {
   off: { border: 'border-[var(--nim-border)]', dot: 'bg-[var(--nim-text-faint)]' },
 };
 
-const SMALL_BUTTON =
+export const SMALL_BUTTON =
   'inline-flex items-center justify-center shrink-0 whitespace-nowrap py-1 px-2 rounded text-[11px] font-medium cursor-pointer transition-all bg-[var(--nim-bg-tertiary)] text-[var(--nim-text)] border border-[var(--nim-border)] hover:bg-[var(--nim-bg-hover)] hover:border-[var(--nim-primary)] disabled:opacity-60 disabled:cursor-not-allowed';
 
 export interface ModelSourceStatusStripProps {
@@ -102,6 +110,18 @@ export interface ModelSourceStatusStripProps {
   checking: boolean;
 }
 
+/** The mark in front of a status line: a spinner while a check runs, a colored dot otherwise. */
+export function ToneMark({ tone }: { tone: Tone }) {
+  return tone === 'checking' ? (
+    <span
+      aria-hidden="true"
+      className="inline-block w-3 h-3 shrink-0 border-2 border-[var(--nim-bg-tertiary)] border-t-[var(--nim-primary)] rounded-full animate-spin"
+    />
+  ) : (
+    <span aria-hidden="true" className={`inline-block w-2 h-2 shrink-0 rounded-full ${TONE_STYLES[tone].dot}`} />
+  );
+}
+
 /** Where a provider's model list comes from, and a button that asks the tool again. */
 export function ModelSourceStatusStrip({ provider, status, onCheck, checking }: ModelSourceStatusStripProps) {
   const line = describeSource(provider, status, checking);
@@ -111,14 +131,7 @@ export function ModelSourceStatusStrip({ provider, status, onCheck, checking }: 
       data-testid="model-source-status"
       className={`model-source-status flex items-center gap-2.5 py-2 px-3 rounded-md border bg-[var(--nim-bg-secondary)] text-[13px] text-[var(--nim-text)] ${style.border}`}
     >
-      {line.tone === 'checking' ? (
-        <span
-          aria-hidden="true"
-          className="inline-block w-3 h-3 shrink-0 border-2 border-[var(--nim-bg-tertiary)] border-t-[var(--nim-primary)] rounded-full animate-spin"
-        />
-      ) : (
-        <span aria-hidden="true" className={`inline-block w-2 h-2 shrink-0 rounded-full ${style.dot}`} />
-      )}
+      <ToneMark tone={line.tone} />
       <span className="flex-1 min-w-0" aria-live="polite">
         <span className={line.tone === 'checking' ? '' : 'font-semibold'}>{line.lead}</span>
         {line.rest}
