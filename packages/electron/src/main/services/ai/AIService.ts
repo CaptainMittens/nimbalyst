@@ -110,6 +110,7 @@ import { dispatchQueuedPromptToClaudeCli } from './claudeCliQueueDispatch';
 import { publishQueuedPromptClaim } from './queuedPromptClaimEvents';
 import { broadcastStoppedPrompts } from './stopSessionQueuedWork';
 import { canDispatchIntoDrain, isLeadTurnPending } from './drainFollowUp';
+import { isWaitReleased } from './waitRelease';
 import { hasLiveInteractivePrompt } from '../../mcp/tools/interactivePromptLiveness';
 import { isCommitProposalInFlight } from '@nimbalyst/runtime/ai/server/commitProposalInFlight';
 import { deferInterruptDuringCommit, deferUserSendNowDuringCommit } from './commitInterruptDeferral';
@@ -1224,7 +1225,7 @@ export class AIService {
       resolveLiveWindow: findWindowByWorkspace,
       resolveSessionTitle: async (id) => (await AISessionsRepository.get(id))?.title ?? undefined,
       canBypassChainGuard: () => canDispatchIntoDrain(sessionId),
-      isLeadTurnPending: () => isLeadTurnPending(sessionId),
+      isLeadTurnPending: () => isLeadTurnPending(sessionId) || isWaitReleased(sessionId),
       onAfterSettled: async () => {
         try {
           const { AISessionsRepository } = await import('@nimbalyst/runtime/storage/repositories/AISessionsRepository');

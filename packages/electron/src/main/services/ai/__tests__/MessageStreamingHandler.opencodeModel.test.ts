@@ -5,6 +5,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   pushChange: vi.fn(),
+  released: new Set<string>(),
+  unwound: vi.fn(),
+  tryDispatch: vi.fn(async () => false),
+  requestQueueDrive: vi.fn(),
   getModelsForProvider: vi.fn(async (): Promise<unknown[]> => []),
   providerFactory: {
     getProvider: vi.fn(),
@@ -211,6 +215,12 @@ vi.mock("../sessionSettlePolicy", () => ({
   shouldSettleUnterminatedTurn: vi.fn(() => false),
 }));
 
+vi.mock('../waitRelease', () => ({
+  isWaitReleased: (id: string) => mocks.released.has(id),
+  clearWaitReleased: (id: string) => { mocks.released.delete(id); },
+  noteReleasedTurnUnwound: mocks.unwound,
+}));
+
 vi.mock("../../tutorial/tutorialAnalytics", () => ({
   captureTutorialMilestone: vi.fn(),
 }));
@@ -221,6 +231,7 @@ import { ModelRegistry } from "@nimbalyst/runtime/ai/server/ModelRegistry";
 import { logger } from '../../../utils/logger';
 import { resolveClaudeCodeParentContextWindow } from '@nimbalyst/runtime/ai/modelConstants';
 import { resetPushOutcomeWarnings } from '@nimbalyst/runtime/sync/pushOutcome';
+import { shouldSettleUnterminatedTurn } from '../sessionSettlePolicy';
 
 /**
  * OpenCode replaces its whole config on every `initialize`, which is how the
@@ -297,8 +308,8 @@ async function runTurn(options: {
     getNormalizedProviderSettings: () => ({ opencode: { hiddenModels: ['opencode:vendor/alpha-5'] } }),
     getApiKeyForProvider: vi.fn(() => undefined),
     buildClaudeCodeRuntimeConfig: vi.fn(),
-    tryDispatchNextQueuedPrompt: vi.fn(async () => false),
-    requestQueueDrive: vi.fn(),
+    tryDispatchNextQueuedPrompt: mocks.tryDispatch,
+    requestQueueDrive: mocks.requestQueueDrive,
     createToolHandler: vi.fn(() => vi.fn()),
   };
 
@@ -565,5 +576,76 @@ describe('stream publication warnings', () => {
     expect(mocks.pushChange).toHaveBeenCalledTimes(3);
     release();
     await running;
+  });
+});
+
+describe('a wait release is not a turn end', () => {
+  const ID = 'released-session';
+  const complete = { type: 'complete', isComplete: true, usage: { input_tokens: 100, output_tokens: 10 } };
+  /** Marks the session as released while its turn runs, then reports that background work ended */
+  class ReleasedProvider extends RecordingProvider {
+    async *sendMessage(): AsyncGenerator<Record<string, unknown>> {
+      mocks.released.add(ID);
+      // Both listeners end an active session at once when no guard stops them.
+      mocks.stateManager.isSessionActive.mockReturnValue(true);
+      this.emit('subagents:drainSettled', { sessionId: ID });
+      this.emit('teammates:allCompleted', { sessionId: ID });
+      mocks.stateManager.isSessionActive.mockReturnValue(false);
+      yield* super.sendMessage();
+    }
+  }
+  class ThrowingReleasedProvider extends ReleasedProvider {
+    async *sendMessage(): AsyncGenerator<Record<string, unknown>> {
+      yield* super.sendMessage();
+      throw new Error('stream closed');
+    }
+  }
+  const turn = (provider: RecordingProvider) => runTurn({
+    session: openCodeSession({ id: ID, provider: 'claude-code', tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextWindow: 200000 } }),
+    provider, sessionManager: { updateSessionTokenUsage: vi.fn() },
+  });
+  const expectNoTurnEnd = () => {
+    expect(mocks.stateManager.endSession).not.toHaveBeenCalled(); // no session:completed
+    expect(mocks.stateManager.updateActivity).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'error' })); // no session:error
+    expect(mocks.tryDispatch).not.toHaveBeenCalled(); // spec test 12
+    expect(mocks.requestQueueDrive).not.toHaveBeenCalled();
+    expect(mocks.pushChange.mock.calls.filter(([, change]) => change?.metadata?.hasPendingPrompt === false)).toEqual([]);
+    expect(mocks.unwound).toHaveBeenCalledWith(ID);
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.released.clear();
+    mocks.providerFactory.getProvider.mockReturnValue(null);
+    vi.mocked(resolveClaudeCodeParentContextWindow).mockReturnValue(200000);
+    mocks.pushChange.mockImplementation(async () => ({ published: true }));
+  });
+
+  it('runs no turn-end effect when the released turn completes', async () => { // spec tests 10, 11, 12
+    await turn(new ReleasedProvider([complete]));
+    expectNoTurnEnd();
+  });
+
+  it('runs no turn-end effect when the released turn throws', async () => {
+    await turn(new ThrowingReleasedProvider([complete])).catch(() => undefined);
+    expectNoTurnEnd();
+  });
+
+  it('runs no turn-end effect when the released turn ends on an error chunk', async () => {
+    vi.mocked(shouldSettleUnterminatedTurn).mockReturnValue(true);
+    try {
+      await turn(new ReleasedProvider([{ type: 'error', error: 'aborted' }]));
+      expectNoTurnEnd();
+    } finally {
+      vi.mocked(shouldSettleUnterminatedTurn).mockReturnValue(false);
+    }
+  });
+
+  it('clears the mark at the next turn start, and that turn ends in the normal way', async () => {
+    mocks.released.add(ID);
+    await turn(new RecordingProvider([complete]));
+    expect(mocks.released.has(ID)).toBe(false);
+    expect(mocks.stateManager.endSession).toHaveBeenCalledWith(ID);
+    expect(mocks.unwound).not.toHaveBeenCalled();
   });
 });
