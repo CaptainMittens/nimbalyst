@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- Changes to existing functionality go here -->
 - New Agent sessions start with the right pane open or closed as you last chose
 - Run Manager no longer requires developer mode
+- Claude Agent sessions that wait for your answer now free their memory after 5 minutes. The question stays open, and your answer continues the same conversation. Change the time in Settings > Agent Features.
 
 ### Fixed
 <!-- Bug fixes go here -->
