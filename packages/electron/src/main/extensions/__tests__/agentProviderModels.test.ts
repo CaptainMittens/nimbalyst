@@ -279,6 +279,73 @@ describe('the model source of a dynamic agent', () => {
     ]);
   });
 
+  it.each([
+    [
+      'the same id twice',
+      [
+        { id: 'alpha', name: 'Alpha' },
+        { id: 'alpha', name: 'Alpha again' },
+      ],
+    ],
+    [
+      'an id with and without the provider prefix',
+      [
+        { id: 'alpha', name: 'Alpha again' },
+        { id: 'acme-agent:alpha', name: 'Alpha' },
+      ],
+    ],
+    [
+      'the same name with and without the provider prefix',
+      [
+        { id: 'alpha', name: 'Alpha' },
+        { id: 'acme-agent:alpha', name: 'Alpha' },
+      ],
+    ],
+  ])('lists one row when the extension lists %s, whatever the order of its reply', async (_label, rows) => {
+    const entry = registerAgent();
+    extensionLists(...rows);
+    registerAgentProviderModelSource(entry, __getBridgeForTests());
+    await checkEnds();
+
+    extensionLists(...[...rows].reverse());
+    const second = await checkProvider(PROVIDER);
+
+    // The picker keys its rows by the id, so one id is one row.
+    expect(getAgentProviderModels(entry)).toEqual([{ id: 'acme-agent:alpha', name: 'Alpha' }]);
+    // The reply in the other order gives the same row, so the second check finds no change.
+    expect(second.changed).toBe(false);
+  });
+
+  it('drops a row that has no model id, with or without the provider prefix', async () => {
+    const entry = registerAgent();
+    extensionLists(
+      { id: '', name: 'No id' },
+      { id: 'acme-agent:', name: 'Prefix only' },
+      { id: '  ', name: 'Spaces only' },
+      alpha
+    );
+
+    registerAgentProviderModelSource(entry, __getBridgeForTests());
+    await checkEnds();
+
+    // Such an id does not parse as `<provider id>:<model>`, so a session that picked it would start with another provider.
+    expect(getAgentProviderModels(entry)).toEqual([{ id: 'acme-agent:alpha', name: 'Alpha' }]);
+  });
+
+  it('fails the check when no row has a model id, and keeps the list in use', async () => {
+    const entry = registerAgent();
+    extensionLists(alpha);
+    registerAgentProviderModelSource(entry, __getBridgeForTests());
+    await checkEnds();
+
+    extensionLists({ id: 'acme-agent:', name: 'Prefix only' });
+    const second = await checkProvider(PROVIDER);
+
+    expect(second.changed).toBe(false);
+    expect(second.state.status).toMatchObject({ state: 'check-failed' });
+    expect(getAgentProviderModels(entry)).toEqual([{ id: 'acme-agent:alpha', name: 'Alpha' }]);
+  });
+
   it('returns the models in one fixed order, so a second check that lists them differently reports no change', async () => {
     const entry = registerAgent();
     extensionLists(beta, alpha);
@@ -313,7 +380,18 @@ describe('the model source of a dynamic agent', () => {
 
   it.each([
     ['an extension with no listModels method', 'Unknown method: listModels', 'The extension does not list its models'],
-    ['a module that is not running', 'module not running: com.acme.agents/acme-server', 'module not running: com.acme.agents/acme-server'],
+    [
+      'a module that is not running',
+      '[PrivilegedExtensionHost] module not running: com.acme.agents/acme-server',
+      'The extension is not running',
+    ],
+    [
+      'an extension that does not answer in time',
+      '[PrivilegedExtensionHost] com.acme.agents/acme-server did not answer listModels within 10000ms',
+      'The extension did not answer within 10 seconds',
+    ],
+    // The extension's own message stays as it is. Only the two texts of the host change.
+    ['an extension that fails with its own message', 'The vendor API did not answer', 'The vendor API did not answer'],
   ])('fails the check with a plain message for %s', async (_label, thrown, message) => {
     const entry = registerAgent();
     host.request.mockRejectedValue(new Error(thrown));
@@ -398,5 +476,42 @@ describe('when an extension agent becomes active', () => {
     expect(getAgentProviderRegistry().get(EXTENSION, PROVIDER)?.status).toBe('active');
     expect(hasDetectionSource(PROVIDER)).toBe(false);
     expect(host.request.mock.calls.map(([call]) => call.method)).toEqual(['initialize']);
+  });
+
+  it('asks the module in the workspace where it started, and not in the window that has the focus now', async () => {
+    let focused = '/workspace-a';
+    installExtensionAgentBridge({ resolveActiveWorkspacePath: () => focused });
+    registerAgent('registered');
+    extensionLists(alpha);
+
+    await initialize();
+    await checkEnds();
+    // The user moves to another project and clicks "Check now" there.
+    focused = '/workspace-b';
+    host.request.mockClear();
+    await checkProvider(PROVIDER);
+
+    expect(host.request).toHaveBeenCalledTimes(1);
+    expect(host.request).toHaveBeenCalledWith(
+      expect.objectContaining({ method: 'listModels', workspacePath: '/workspace-a' })
+    );
+  });
+
+  it.each([
+    ['a start that the user declined', { status: 'denied', reason: 'declined' }, 'denied'],
+    ['a start that waits for trust in the workspace', { status: 'awaiting-trust' }, 'registered'],
+    ['a start that waits for consent', { status: 'awaiting-consent' }, 'registered'],
+    ['a start that crashes', { status: 'crashed', exitCode: 1 }, 'registered'],
+  ])('starts no check and registers no source for %s', async (_label, state, status) => {
+    registerAgent('registered');
+    host.startModule.mockResolvedValue({ state });
+
+    await expect(initialize()).rejects.toThrow();
+    await settle();
+
+    expect(getAgentProviderRegistry().get(EXTENSION, PROVIDER)?.status).toBe(status);
+    expect(hasDetectionSource(PROVIDER)).toBe(false);
+    expect(getCatalogState(PROVIDER).status).toMatchObject({ checking: false, checkedAt: null });
+    expect(host.request).not.toHaveBeenCalled();
   });
 });

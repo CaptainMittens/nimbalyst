@@ -47,14 +47,19 @@ export const MAX_AGENT_PROVIDERS_PER_EXTENSION = 4;
 export type AiAgentProviderModelDiscovery = 'static' | 'dynamic';
 
 /**
- * A single static model entry advertised by an agent provider. Used
- * only when `modelDiscovery` is `'static'`; dynamic providers populate
- * model metadata at runtime via `listModels()` on the protocol.
+ * A single model entry advertised by an agent provider. A `static`
+ * provider lists its models in the manifest. A `dynamic` provider
+ * reports its models at runtime through `listModels()` on the
+ * protocol. The manifest `models` of a `dynamic` provider are the
+ * fallback until its first good check.
  */
 export interface AiAgentProviderModel {
   /**
-   * Stable model id passed back to the provider on each turn. Opaque
-   * to the host; recorded in session history.
+   * Stable model id passed back to the provider on each turn, and
+   * recorded in session history. The host uses a manifest id as
+   * written. For a model that `listModels()` reports, the host adds
+   * the prefix `<provider id>:` unless the id has it already, and
+   * passes the full id back.
    */
   id: string;
 

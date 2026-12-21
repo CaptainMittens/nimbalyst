@@ -45,8 +45,22 @@ export function getAgentProviderModels(entry: AgentProviderEntry): AiAgentProvid
   return [{ id: pickerId(entry.contributionId, 'default'), name: `${label} (default)` }];
 }
 
-/** What an extension answers to `listModels`. It comes from code that is not the app's, so the app checks its shape. */
-const listedModels = z.array(z.object({ id: z.string().min(1), name: z.string().min(1) }));
+/**
+ * What an extension answers to `listModels`. It comes from code that is not the app's, so the app
+ * checks its shape. An id may be empty here: `detectModels` drops that row and keeps the others.
+ */
+const listedModels = z.array(z.object({ id: z.string(), name: z.string().min(1) }));
+
+/** True when the id names a model. An id with nothing after the provider prefix does not. */
+function namesAModel(providerId: string, id: string): boolean {
+  const prefix = `${providerId}:`;
+  return (id.startsWith(prefix) ? id.slice(prefix.length) : id).trim() !== '';
+}
+
+/** Which of two rows with one row id stays: the one with the lower name, then the lower listed id. */
+function stays(row: DetectedModelRecord, other: DetectedModelRecord): boolean {
+  return row.displayName !== other.displayName ? row.displayName < other.displayName : row.model < other.model;
+}
 
 async function detectModels(
   entry: AgentProviderEntry,
@@ -59,15 +73,19 @@ async function detectModels(
   });
   const listed = listedModels.safeParse(reply);
   if (!listed.success) throw new Error('The extension returned models in a format the app cannot read');
+  // The picker keys its rows by the row id, so one row id is one row. Two listed ids can make one
+  // row id (`alpha` and `acme-agent:alpha`). The row that stays follows a fixed rule, so the order
+  // of the reply does not decide, and the next check finds no change.
+  const rows = new Map<string, DetectedModelRecord>();
+  for (const { id, name } of listed.data) {
+    if (!namesAModel(entry.contributionId, id)) continue;
+    const row = { rowId: pickerId(entry.contributionId, id), model: id, displayName: name };
+    const same = rows.get(row.rowId);
+    if (!same || stays(row, same)) rows.set(row.rowId, row);
+  }
   // The catalog compares two lists in order. The extension may list the same models in another
   // order at the next check, and that must not read as a change.
-  return inRowIdOrder(
-    listed.data.map(({ id, name }) => ({
-      rowId: pickerId(entry.contributionId, id),
-      model: id,
-      displayName: name,
-    }))
-  );
+  return inRowIdOrder([...rows.values()]);
 }
 
 /**

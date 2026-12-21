@@ -322,15 +322,18 @@ export interface AgentProtocol {
    * The host calls it only after the provider is active: the user approved the
    * backend module and the module runs. A model check never starts the module
    * and never asks for consent. Until then, the model picker shows the manifest
-   * `models`, or one default row when the manifest has none. The host keeps the
-   * last good list and shows it again at the next start.
+   * `models`, or one default row when the manifest has none. The model id of a
+   * first session that uses the default row is `<provider id>:default`, so the
+   * provider must accept that id. The host keeps the last good list and shows
+   * it again at the next start.
    *
    * The model picker shows each model as `<provider id>:<id>`, and the host
    * passes that full id back to the provider on each turn. An id that already
-   * starts with `<provider id>:` stays as it is. The host sorts the list by id,
-   * so the order of the list that you return does not matter. The call must end
-   * within 10 seconds. A list with no models counts as a failed check, and the
-   * host keeps the list that it had.
+   * starts with `<provider id>:` stays as it is. The host drops a model with an
+   * empty id, and keeps one row for each picker id. It sorts the list by id, so
+   * the order of the list that you return does not matter. The `default` flag of
+   * a listed model is ignored. The call must end within 10 seconds. A list with
+   * no models counts as a failed check, and the host keeps the list that it had.
    *
    * @returns The models, each with an `id` and a `name`
    */

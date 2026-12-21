@@ -69,11 +69,12 @@
  *
  * Model lists
  * -----------
- * `listModels` is the one call that never starts the module. It serves the model
- * check of a `dynamic` provider (`agentProviderModels.ts`), and a check must not
- * raise the consent prompt for a provider that the user has not used. So it asks
- * only an `active` entry. When an entry becomes `active`, the bridge registers the
- * provider as a model source and starts its first check in the background.
+ * `listModels` never starts the module, as `abort` and `destroy` do not. It serves the
+ * model check of a `dynamic` provider (`agentProviderModels.ts`), and a check must not
+ * raise the consent prompt for a provider that the user has not used. So it asks only
+ * an `active` entry, in the workspace where the module started. When an entry becomes
+ * `active`, the bridge registers the provider as a model source and starts its first
+ * check in the background.
  */
 
 import type {
@@ -156,6 +157,17 @@ const inFlightStarts = new Map<string, Promise<ModuleHandle>>();
 
 function startKey(extensionId: string, contributionId: string, workspacePath: string): string {
   return `${extensionId}/${contributionId}::${workspacePath}`;
+}
+
+/**
+ * The workspace where the module of each agent started, by `<extension id>/<contribution id>`.
+ * A model check asks the module there. The window that has the focus at a click on "Check now"
+ * may show another project, where this agent has no running module.
+ */
+const startedIn = new Map<string, string>();
+
+function agentKey(extensionId: string, contributionId: string): string {
+  return `${extensionId}/${contributionId}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -290,6 +302,7 @@ async function ensureModuleStarted(
   switch (handle.state.status) {
     case 'running':
       registry.updateStatus(entry.extensionId, entry.contributionId, 'active');
+      startedIn.set(agentKey(entry.extensionId, entry.contributionId), workspacePath);
       // A `dynamic` agent lists its own models. The module runs now and the user approved
       // it, so its model check can start. It runs in the background and nothing waits for it.
       if (entry.contribution.modelDiscovery === 'dynamic') {
@@ -613,7 +626,9 @@ const bridge: ExtensionAgentBridge = {
     // does not call `ensureModuleStarted`. Only a provider that already runs can list.
     if (entry.status !== 'active') throw new Error('The extension agent is not running');
     const { backendModuleId } = findBackendModule(entry);
-    const workspacePath = resolveWorkspacePath();
+    // Ask the module where it started. Use the focused window only when no start is stored.
+    const workspacePath =
+      startedIn.get(agentKey(entry.extensionId, entry.contributionId)) ?? resolveWorkspacePath();
     try {
       return await getPrivilegedExtensionHost().request<AiAgentProviderModel[]>({
         extensionId: entry.extensionId,
@@ -625,9 +640,17 @@ const bridge: ExtensionAgentBridge = {
         timeoutMs: LIST_MODELS_TIMEOUT_MS,
       });
     } catch (err) {
-      // A module that does not export `listModels` answers "Unknown method".
+      // The status line shows this text. A module that does not export `listModels` answers
+      // "Unknown method". The host words its two failures in its own log style, so they get plain
+      // words here. A message from the extension itself stays as it is.
       const message = err instanceof Error ? err.message : String(err);
       if (/Unknown method/i.test(message)) throw new Error('The extension does not list its models');
+      if (/^\[PrivilegedExtensionHost\] module not running/.test(message)) {
+        throw new Error('The extension is not running');
+      }
+      if (/^\[PrivilegedExtensionHost\] .+ did not answer listModels within/.test(message)) {
+        throw new Error(`The extension did not answer within ${LIST_MODELS_TIMEOUT_MS / 1000} seconds`);
+      }
       throw err;
     }
   },
@@ -670,6 +693,7 @@ export function uninstallExtensionAgentBridge(): void {
   setExtensionAgentBridge(null);
   activeStreams.clear();
   inFlightStarts.clear();
+  startedIn.clear();
   resolveActiveWorkspace = () => null;
 }
 
