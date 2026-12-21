@@ -112,6 +112,7 @@ import { broadcastStoppedPrompts } from './stopSessionQueuedWork';
 import { canDispatchIntoDrain, isLeadTurnPending } from './drainFollowUp';
 import { endReleasedWait, isWaitReleased } from './waitRelease';
 import { configureLateAnswerWindow, resumeWithLateAskUserQuestionAnswer } from './requestUserInputOrphanedAnswer';
+import { wireWaitRelease } from './waitReleaseWiring';
 import { hasLiveInteractivePrompt } from '../../mcp/tools/interactivePromptLiveness';
 import { isCommitProposalInFlight } from '@nimbalyst/runtime/ai/server/commitProposalInFlight';
 import { deferInterruptDuringCommit, deferUserSendNowDuringCommit } from './commitInterruptDeferral';
@@ -261,6 +262,9 @@ export class AIService {
 
     // A late answer from the phone starts its turn through the project window.
     configureLateAnswerWindow((workspacePath) => findWindowByWorkspace(workspacePath));
+
+    // Close the process of a session that waits long on a question card.
+    wireWaitRelease();
 
     // Initialize SessionStateManager with the database worker
     // Import dynamically to avoid circular dependencies

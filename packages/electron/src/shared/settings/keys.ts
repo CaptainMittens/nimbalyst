@@ -302,6 +302,16 @@ export const SETTINGS_REGISTRY = {
     'queue',
   ),
   /**
+   * Minutes a Claude Agent session waits on a question card before Nimbalyst
+   * closes its `claude` process to free memory. The card stays open and the
+   * answer continues the same conversation. 0 means never.
+   */
+  'ai.waitReleaseMinutes': setting(
+    z.union([z.literal(0), z.literal(5), z.literal(15), z.literal(60)]),
+    { store: 'ai-settings', path: 'waitReleaseMinutes' },
+    5,
+  ),
+  /**
    * Whether the composer's Actions menu lists the generated built-in actions
    * ("Review with <agent>"). Toggled from the menu itself.
    */

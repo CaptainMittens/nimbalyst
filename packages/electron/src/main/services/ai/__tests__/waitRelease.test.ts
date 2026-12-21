@@ -5,6 +5,19 @@ import {
   clearWaitReleased, configureWaitRelease, endReleasedWait, isWaitReleased, noteReleasedTurnUnwound,
   registerReleasableWait, resetWaitRelease, waitReleaseBlocker, whenWaitReleaseSettles, WAIT_RELEASE_SETTLE_TIMEOUT_MS,
 } from '../waitRelease';
+import { wireWaitRelease } from '../waitReleaseWiring';
+
+const app = vi.hoisted(() => ({
+  minutes: 5 as number,
+  getProvider: vi.fn(),
+  updateActivity: vi.fn(async () => {}),
+  interruptSession: vi.fn(async () => {}),
+  info: vi.fn(),
+}));
+vi.mock('../../SettingsService', () => ({ getSettingsService: () => ({ get: (key: string) => (key === 'ai.waitReleaseMinutes' ? app.minutes : undefined) }) }));
+vi.mock('@nimbalyst/runtime/ai/server', () => ({ ProviderFactory: { getProvider: app.getProvider } }));
+vi.mock('@nimbalyst/runtime/ai/server/SessionStateManager', () => ({ getSessionStateManager: () => ({ updateActivity: app.updateActivity, interruptSession: app.interruptSession }) }));
+vi.mock('../../../utils/logger', () => ({ logger: { main: { info: app.info, warn: vi.fn(), error: vi.fn() } } }));
 
 const MIN = 60_000;
 const QUIET = { toolCallsInFlight: 1, runningTaskToolUseIds: [] as Array<string | undefined>, pendingUserInteraction: false, teammateWork: false };
@@ -235,6 +248,42 @@ describe('wait release', () => {
     const pending = whenWaitReleaseSettles('s14');
     clearWaitReleased('s14');
     await pending;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('wireWaitRelease', () => {
+  const question = (sessionId: string) => {
+    noteLiveInteractivePrompt(sessionId);
+    registerReleasableWait(sessionId, 'q1', () => clearLiveInteractivePrompt(sessionId));
+  };
+  beforeEach(() => { vi.useFakeTimers(); vi.clearAllMocks(); });
+  afterEach(() => { resetWaitRelease(); vi.useRealTimers(); });
+
+  it('releases through the setting, the Claude Code provider and the session state', async () => {
+    const releaseWaitingTurn = vi.fn();
+    app.getProvider.mockImplementation((type: string, id: string) => (type === 'claude-code' && id === 'w1' ? { getWaitReleaseFacts: () => QUIET, releaseWaitingTurn } : null));
+    app.minutes = 15;
+    wireWaitRelease();
+    question('w1');
+    vi.advanceTimersByTime(15 * MIN - 1);
+    expect(releaseWaitingTurn).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(releaseWaitingTurn).toHaveBeenCalledTimes(1);
+    expect(app.updateActivity).toHaveBeenCalledWith({ sessionId: 'w1', isStreaming: false });
+    expect(app.info).toHaveBeenCalledWith('[WaitRelease] Released session w1 after 15 minutes'); // rule 13
+    expect(app.interruptSession).not.toHaveBeenCalled(); // spec test 10: no session:interrupted at the release
+    expect(await endReleasedWait('w1')).toBe(true);
+    expect(app.interruptSession).toHaveBeenCalledWith('w1');
+  });
+
+  it('leaves a session of another provider alone', () => { // rule 1
+    app.getProvider.mockReturnValue(null);
+    app.minutes = 5;
+    wireWaitRelease();
+    question('w2');
+    vi.advanceTimersByTime(60 * MIN);
+    expect(isWaitReleased('w2')).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
   });
 });

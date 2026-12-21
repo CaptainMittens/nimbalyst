@@ -70,6 +70,16 @@ describe('SettingsService', () => {
     reloaded.delete(key);
     expect(reloaded.get(key)).toBe('automatic');
   });
+  it('holds the wait release time: 5 by default, and the four values only', async () => {
+    const { getSettingsService } = await import('../SettingsService');
+    const svc = getSettingsService();
+    expect(svc.get('ai.waitReleaseMinutes')).toBe(5);
+    for (const minutes of [0, 15, 60, 5] as const) {
+      svc.set('ai.waitReleaseMinutes', minutes);
+      expect(svc.get('ai.waitReleaseMinutes')).toBe(minutes);
+    }
+    expect(() => svc.set('ai.waitReleaseMinutes', 7 as any)).toThrow(/schema validation failed/);
+  });
   it('keeps provider credentials out of JSON and generic snapshots', async () => {
     const { getSettingsService } = await import('../SettingsService');
     const svc = getSettingsService();
