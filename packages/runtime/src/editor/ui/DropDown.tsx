@@ -175,6 +175,7 @@ export default function DropDown({
   buttonAriaLabel,
   buttonClassName,
   buttonIconClassName,
+  buttonContent,
   children,
   stopCloseOnClickSelf,
   className = '',
@@ -184,6 +185,7 @@ export default function DropDown({
   buttonClassName: string;
   buttonIconClassName?: string;
   buttonLabel?: string;
+  buttonContent?: ReactNode;
   children: ReactNode;
   stopCloseOnClickSelf?: boolean;
   className?: string;
@@ -251,11 +253,15 @@ export default function DropDown({
         {...getReferenceProps({
           onClick: () => setShowDropDown(!showDropDown),
         })}>
-        {buttonIconClassName && <span className={buttonIconClassName} />}
-        {buttonLabel && (
-          <span className="text dropdown-button-text">{buttonLabel}</span>
+        {buttonContent ?? (
+          <>
+            {buttonIconClassName && <span className={buttonIconClassName} />}
+            {buttonLabel && (
+              <span className="text dropdown-button-text">{buttonLabel}</span>
+            )}
+            <i className="chevron-down" />
+          </>
         )}
-        <i className="chevron-down" />
       </button>
 
       {showDropDown &&

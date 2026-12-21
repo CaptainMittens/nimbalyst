@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { store } from '@nimbalyst/runtime/store';
 import { sessionStoreAtom, sessionWorkflowAtom } from '../../../store/atoms/sessions';
 import { initSessionListListeners } from '../../../store/listeners/sessionListListeners';
-import { SessionWorkflowPicker } from '../SessionWorkflowPicker';
+import { AIInputControls } from '../AIInputControls';
 
 it('loads on demand, joins, switches and leaves for just this session, retaining membership on failure', async () => {
   let notify!: (id: string, updates: Record<string, unknown>) => void;
@@ -16,6 +16,7 @@ it('loads on demand, joins, switches and leaves for just this session, retaining
   };
   let reject = false;
   const invoke = vi.fn(async (channel, request) => {
+    if (channel === 'action-prompts:list') return { actions: [] };
     if (channel === 'sessions:list') {
       const sessions = ['lead', 'second', 'foreign'].map((id) => ({
         id,
@@ -45,9 +46,16 @@ it('loads on demand, joins, switches and leaves for just this session, retaining
   });
   vi.stubGlobal('electronAPI', { on, invoke });
   const dispose = initSessionListListeners();
-  const picker = (id: string) => (
+  const picker = (id: string, showWorkflowPicker = true) => (
     <Provider store={store}>
-      <SessionWorkflowPicker key={id} sessionId={id} workspacePath="/project" />
+      <AIInputControls
+        sessionId={id}
+        workspacePath="/project"
+        showWorkflowPicker={showWorkflowPicker}
+        modelPickerOpenRequest={0}
+        focusInput={() => {}}
+        onActionInsert={() => {}}
+      />
     </Provider>
   );
   for (const id of ['one', 'two']) {
@@ -61,8 +69,10 @@ it('loads on demand, joins, switches and leaves for just this session, retaining
     });
   }
   try {
-    const view = render(picker('one'));
-    expect(invoke).not.toHaveBeenCalled();
+    const view = render(picker('one', false));
+    expect(screen.queryByRole('button', { name: /^Session workflow/ })).toBeNull();
+    view.rerender(picker('one'));
+    expect(invoke.mock.calls.some(([channel]) => channel === 'sessions:list')).toBe(false);
     const open = () => fireEvent.click(screen.getByRole('button', { name: /^Session workflow/ }));
     open();
     const option = await screen.findByRole('button', { name: /Workflow lead/ });
@@ -75,7 +85,7 @@ it('loads on demand, joins, switches and leaves for just this session, retaining
       workspacePath: '/project',
     });
     view.rerender(picker('two'));
-    expect(screen.getByRole('button').textContent).toContain('Join workflow');
+    expect(screen.getByRole('button', { name: /^Session workflow/ }).textContent).toContain('Join workflow');
     view.rerender(picker('one'));
     open();
     fireEvent.click(await screen.findByRole('button', { name: /Workflow second/ }));

@@ -5,6 +5,7 @@ import { parseRunSheet } from '@nimbalyst/runtime/core/runSheet';
 import DropDown, { DropDownItem } from '@nimbalyst/runtime/editor/ui/DropDown';
 import { RUN_SHEET_CHANNELS, type MoveStepResult, type ProjectRunSheets } from '../../../shared/runSheet';
 import { sessionWorkflowAtom } from '../../store/atoms/sessions';
+import { InputMenuButtonContent, inputMenuButtonClass } from './InputMenuButtonContent';
 
 interface Props {
   sessionId: string;
@@ -132,12 +133,12 @@ export function SessionWorkflowPicker({ sessionId, workspacePath }: Props) {
 
   const label = saving ? 'Saving…' : membership?.title ?? 'Join workflow';
   return (
-    <div className="session-workflow-picker flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 text-xs text-nim-muted">
+    <div className="session-workflow-picker flex min-w-0 max-w-full flex-wrap items-center gap-2">
       <DropDown
         disabled={saving}
         buttonAriaLabel={'Session workflow, ' + label}
-        buttonLabel={membership ? 'Workflow · ' + label : label}
-        buttonClassName="inline-flex items-center gap-1.5 max-w-full rounded border border-nim bg-nim-secondary px-2 py-1 hover:bg-nim-hover [&>span]:truncate [&>i]:shrink-0"
+        buttonContent={<InputMenuButtonContent icon="account_tree" label={membership ? 'Workflow · ' + label : label} />}
+        buttonClassName={`session-workflow-button ${inputMenuButtonClass} max-w-[min(200px,100%)]`}
         className="session-workflow-menu z-[1000] max-h-[min(50vh,320px)] w-80 max-w-[90vw] overflow-y-auto rounded-lg border border-nim bg-nim-secondary p-1 text-xs text-nim shadow-lg"
       >
         <WorkflowOptions
@@ -147,7 +148,7 @@ export function SessionWorkflowPicker({ sessionId, workspacePath }: Props) {
         />
       </DropDown>
       {error && (
-        <span role="alert" className="select-text text-nim-error">
+        <span role="alert" className="select-text text-xs text-nim-error">
           {error}
         </span>
       )}

@@ -12,6 +12,7 @@ import {
 import { agentReadinessSnapshotAtom } from '../../store/atoms/agentReadiness';
 import { buildBuiltinActions, isBuiltinAction } from '../../store/atoms/builtinActionPrompts';
 import { settingAtom } from '../../store/atoms/settingAtomFamily';
+import { InputMenuButtonContent, inputMenuButtonClass } from './InputMenuButtonContent';
 
 interface ActionPromptsDropdownProps {
   open?: boolean;
@@ -230,17 +231,11 @@ export function ActionPromptsDropdown({ open, onOpenChange, workspacePath, onIns
         {...menu.getReferenceProps()}
         type="button"
         data-testid="action-prompts-dropdown"
-        className="action-prompts-dropdown-button flex items-center gap-1 px-2 py-[3px] rounded-xl text-[11px] font-medium cursor-pointer transition-all duration-200 outline-none whitespace-nowrap bg-[var(--nim-bg-secondary)] text-[var(--nim-text-muted)] border border-[var(--nim-border)] hover:bg-[var(--nim-bg-hover)] hover:border-[var(--nim-primary)]"
+        className={`action-prompts-dropdown-button ${inputMenuButtonClass}`}
         onClick={() => menu.setIsOpen(!menu.isOpen)}
         aria-label={`${buttonLabel} (${actions.length})`}
       >
-        <MaterialSymbol icon="bolt" size={12} />
-        <span>{buttonLabel}</span>
-        <MaterialSymbol
-          icon="expand_more"
-          size={14}
-          className={`transition-transform duration-200 shrink-0 ${menu.isOpen ? 'rotate-180' : ''}`}
-        />
+        <InputMenuButtonContent icon="bolt" label={buttonLabel} />
       </button>
 
       {menu.isOpen && (

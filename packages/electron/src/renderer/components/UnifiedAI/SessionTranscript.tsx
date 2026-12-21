@@ -39,7 +39,6 @@ import type { TodoItem } from '@nimbalyst/runtime/ui/AgentTranscript/types';
 import { isToolLikeMessage } from '@nimbalyst/runtime/ui/AgentTranscript/utils/messageTypeHelpers';
 import type { AIInputRef } from './AIInput';
 import { SessionAIInput } from './SessionAIInput';
-import { SessionWorkflowPicker } from './SessionWorkflowPicker';
 import { PromptQueueList } from './PromptQueueList';
 import { TranscriptEmbeddedFileCard } from './TranscriptEmbeddedFileCard';
 import { getDiffPeekSizeForInteractiveWidgetHost } from './interactiveWidgetHostProxy';
@@ -3016,15 +3015,12 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         />
       )}
 
-      {!isArchived && hasSessionData && (
-        <SessionWorkflowPicker key={sessionId} sessionId={sessionId} workspacePath={workspacePath} />
-      )}
-
       {/* Input area — wrapped so the draftInput subscription doesn't
           re-render the entire SessionTranscript on every keystroke. */}
       <SessionAIInput
         ref={inputRef}
         testId={mode === 'chat' ? 'files-mode-chat-input' : 'agent-mode-chat-input'}
+        showWorkflowPicker={!isArchived && hasSessionData}
         onSend={handleSend}
         onCancel={handleCancel}
         isLoading={isLoading}
