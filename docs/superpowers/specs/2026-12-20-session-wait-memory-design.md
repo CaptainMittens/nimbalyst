@@ -3,6 +3,7 @@ Design read: nimbalyst-forked at bff462f10.
 # Free the memory of a session that waits for an answer — Design
 
 **Status:** Approved. The owner approved this design on 2026-12-20. The approach is the author's pick, and the owner accepted it.
+**Build plan:** `docs/superpowers/specs/2026-12-20-session-wait-memory-plan.md`. The plan lists the calls that it adds to this design.
 **Author:** Claude (Mythos 5.2), from a brainstorm with the owner
 **Date:** 2026-12-20
 **Size:** a project. The first draft said "a small project". A builder check found three more parts (see "What the builder check changed").
