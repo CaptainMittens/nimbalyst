@@ -880,8 +880,8 @@ describe('ai:testConnection for OpenAI-compatible endpoints', () => {
 });
 
 // A model id with no provider prefix makes the handler look for the provider that lists it.
-// A request never waits for a model check, so the lookup reads only what the app knows now,
-// and only for the providers that are on. These tests use the real registry. The vendor never
+// A request never waits for a model check, so the lookup reads only what the app knows now.
+// It reads every chat provider, the ones that are off too. These tests use the real registry. The vendor never
 // answers: a lookup that asked it would never come back.
 describe('extension chat provider lookup', () => {
   afterEach(() => {

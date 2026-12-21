@@ -61,7 +61,7 @@ it('offers the phone the same providers and models as the desktop picker listing
   expect(catalog.defaultModel).toBe('claude-code:opus');
 });
 
-it('lists for agents the models the picker offers, minus ones that the tool no longer lists', async () => {
+it('lists for agents the models the picker offers, minus ones a new session could not run', async () => {
   h.getAllModels.mockImplementation(async () => [
     { id: 'claude-code:opus', name: 'Opus', provider: 'claude-code' },
     { id: 'openai:gpt-5.5', name: 'GPT-5.5', provider: 'openai' },
