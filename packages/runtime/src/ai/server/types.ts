@@ -425,6 +425,11 @@ export interface AIModel {
    */
   unavailable?: boolean;
   /**
+   * Model detection first listed this model less than 7 days ago, and the user
+   * has not picked it yet. The picker shows a New tag.
+   */
+  isNew?: boolean;
+  /**
    * Custom Claude gateway models only: the Anthropic model id whose
    * capabilities this model shares (from Claude settings `modelPicker`).
    */
