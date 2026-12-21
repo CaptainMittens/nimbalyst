@@ -21,7 +21,13 @@ import { getAgentProviderRegistry, type AgentProviderEntry } from './AgentProvid
  *   the manifest `models` when it has some, else one default row. The default row
  *   lets the user start the first session. A check cannot run before then,
  *   because a check never starts the extension.
+ *
+ * A read of a running `dynamic` agent also asks for a new check when its last
+ * check is more than an hour old. The read does not wait for the check.
  */
+
+/** A read of the models asks for a new check when the last check is older than this. */
+const READ_CHECK_MAX_AGE_MS = 60 * 60 * 1000;
 
 /**
  * The id that the picker shows for a model of this provider: `<provider id>:<model id>`.
@@ -36,6 +42,11 @@ function pickerId(providerId: string, modelId: string): string {
 export function getAgentProviderModels(entry: AgentProviderEntry): AiAgentProviderModel[] {
   const manifestModels = entry.contribution.models ?? [];
   if (entry.contribution.modelDiscovery !== 'dynamic') return manifestModels;
+
+  // The catalog skips this request while auto-check is off, and for an agent that has
+  // no source yet. An agent that does not run has nothing to list, and a check never
+  // starts it, so only an active agent asks.
+  if (entry.status === 'active') requestBackgroundCheck(entry.contributionId, READ_CHECK_MAX_AGE_MS);
 
   const detected = getCatalogState(entry.contributionId).models;
   if (detected) return detected.map(({ rowId, displayName }) => ({ id: rowId, name: displayName }));

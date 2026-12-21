@@ -434,6 +434,30 @@ describe('OpenAICodexProvider', () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
+  // The owner reads the Settings status. A codex binary that Nimbalyst cannot find
+  // reads as a plain sentence there, and the raw reason stays in the log.
+  it('says in plain words that Nimbalyst cannot find the Codex tool, and logs the raw reason', async () => {
+    useModelCatalog();
+    // No packaged binary, and no platform package to find through module resolution.
+    vi.spyOn(codexBinaryPath, 'resolvePackagedCodexBinaryPath').mockReturnValue(undefined);
+    vi.spyOn(codexBinaryPath, 'getCodexTargetTriple').mockReturnValue(undefined);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const listCatalogModels = vi.fn(async () => MODEL_LIST_REPLY);
+
+    const models = await OpenAICodexProvider.getModels(undefined, { listCatalogModels });
+
+    expect(models[0].id).toBe('openai-codex:gpt-6.2-sol');
+    expect(listCatalogModels).not.toHaveBeenCalled();
+    expect(getCatalogState('openai-codex').status).toMatchObject({
+      state: 'check-failed',
+      message: 'Nimbalyst cannot find the Codex tool',
+    });
+    expect(warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ message: expect.stringContaining('could not resolve codex binary') })
+    );
+  });
+
   it('builds the rows of one model/list reply as it did before detection', async () => {
     useModelCatalog();
     const models = await OpenAICodexProvider.getModels(undefined, {

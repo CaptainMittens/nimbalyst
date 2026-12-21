@@ -31,6 +31,7 @@ import {
   AIProviderType,
   ChatAttachment,
 } from '../types';
+import { ModelIdentifier } from '../ModelIdentifier';
 import { getCatalogState, recordReportedList } from '../modelCatalog/detectedModelCatalog';
 import type { DetectedModelRecord } from '../modelCatalog/types';
 import { CopilotACPProtocol, readCopilotModelOptions } from '../protocols/CopilotACPProtocol';
@@ -187,7 +188,7 @@ export class CopilotCLIProvider extends BaseAgentProvider {
    */
   static async getModels(): Promise<AIModel[]> {
     const defaultRow: AIModel = {
-      id: 'copilot-cli:default',
+      id: ModelIdentifier.create('copilot-cli', 'default').combined,
       name: 'Copilot (default)',
       provider: 'copilot-cli' as AIProviderType,
     };
@@ -215,7 +216,7 @@ export class CopilotCLIProvider extends BaseAgentProvider {
     const reported = readCopilotModelOptions(reply);
     if (!reported) return false;
     const records: DetectedModelRecord[] = reported.models.map((model) => ({
-      rowId: `copilot-cli:${model.value}`,
+      rowId: ModelIdentifier.create('copilot-cli', model.value).combined,
       model: model.value,
       displayName: model.name,
       ...(model.description ? { description: model.description } : {}),

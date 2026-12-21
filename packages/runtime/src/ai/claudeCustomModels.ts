@@ -183,25 +183,35 @@ export function setClaudeModelPickerSource(source: ClaudeModelPickerSource | nul
  * on the custom id keeps its capabilities. With `replaceBuiltInOptions` no row
  * is left out, because the detected rows go away there too. Without
  * `detectedModels` (no detected list) no row is left out.
+ *
+ * A custom row that the user uses stays, even when it names a detected model.
+ * `getUsedModelIds` answers with the ids that the user uses (the default model
+ * and the explicit enabled list). Without the row, a default that was set on the
+ * custom row would come back as a "No longer offered" row. The function runs only
+ * when a custom row names a detected model.
  */
 export async function withClaudeCustomModels(
   provider: 'claude-code' | 'claude-code-cli',
   builtIns: AIModel[],
   workspacePath: string | undefined,
   detectedModels?: ReadonlySet<string>,
+  getUsedModelIds?: () => readonly string[],
 ): Promise<AIModel[]> {
   const picker = pickerSource ? await pickerSource(workspacePath) : EMPTY_PICKER;
   if (picker.options.length === 0) return builtIns;
   registerClaudeCustomModelOptions(picker.options);
 
   const prefix = provider === 'claude-code-cli' ? 'Claude Code CLI' : 'Claude Agent';
+  const customId = (option: ClaudeCustomModelOption) => `${provider}:${toClaudeCustomModelSegment(option.model)}`;
+  let used: ReadonlySet<string> | undefined;
+  const isUsed = (option: ClaudeCustomModelOption) => (used ??= new Set(getUsedModelIds?.() ?? [])).has(customId(option));
   const shown = picker.replaceBuiltInOptions || !detectedModels
     ? picker.options
-    : picker.options.filter((option) => !detectedModels.has(option.model.toLowerCase()));
+    : picker.options.filter((option) => !detectedModels.has(option.model.toLowerCase()) || isUsed(option));
   const custom: AIModel[] = shown.map((option) => {
     const variant = variantForBehavesAs(option.behavesAs);
     return {
-      id: `${provider}:${toClaudeCustomModelSegment(option.model)}`,
+      id: customId(option),
       name: `${prefix} · ${option.label ?? option.model}`,
       provider,
       maxTokens: 8192,

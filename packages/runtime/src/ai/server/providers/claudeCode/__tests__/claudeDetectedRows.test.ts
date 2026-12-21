@@ -1,10 +1,12 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CLAUDE_CODE_VARIANTS } from '../../../types';
+import { setClaudeModelPickerSource } from '../../../../claudeCustomModels';
 import { CLAUDE_CODE_VARIANT_VERSIONS } from '../../../../modelConstants';
 import { getClaudeCodeModelShortLabel } from '../../../../modelLabels';
 import {
   configureDetectedModelCatalog,
+  decorateCatalogRows,
   recordReportedList,
   registerDetectionSource,
   resetDetectedModelCatalogForTests,
@@ -251,5 +253,44 @@ describe.each([
     finishCheck([rec(`${provider}:claude-mythos-5-2`, 'Mythos 5.2')]);
     await settle();
     expect(await ids()).toEqual([`${provider}:claude-mythos-5-2`]);
+  });
+
+  // The Mythos stop-gap: a `modelPicker` row for a model that Claude Code lists later.
+  describe('with a custom row for a model that the tool lists', () => {
+    const customId = `${provider}:custom/claude-mythos-5-2`;
+    const detectedId = `${provider}:claude-mythos-5-2`;
+
+    /** The user uses `usedIds`; the tool lists the model; Claude settings hold the custom row. */
+    function setUp(usedIds: string[]): void {
+      configureDetectedModelCatalog({
+        persistence: { loadAll: () => ({ lists: [], firstSeen: [] }), saveList: () => undefined, saveFirstSeen: () => undefined },
+        getRetainedModelIds: () => usedIds,
+        isAutoCheckEnabled: () => false,
+        onNewModels: () => undefined,
+        onListChanged: () => undefined,
+        onStatusChanged: () => undefined,
+      });
+      useDetectedList(provider, [rec(detectedId, 'Mythos 5.2')]);
+      setClaudeModelPickerSource(async () => ({
+        options: [{ model: 'claude-mythos-5-2', label: 'My Mythos' }],
+        replaceBuiltInOptions: false,
+      }));
+    }
+    afterEach(() => setClaudeModelPickerSource(null));
+
+    /** The rows as the picker handler builds them: the provider rows, then the catalog pass. */
+    const pickerRows = async () => decorateCatalogRows(provider, await getModels());
+
+    it('keeps the custom row of the default model as a normal row, and adds no unavailable row', async () => {
+      setUp([customId]);
+      const rows = await pickerRows();
+      expect(rows.map((row) => row.id)).toEqual([customId, detectedId]);
+      expect(rows.filter((row) => row.unavailable)).toEqual([]);
+    });
+
+    it('shows one row when the user does not use the custom row', async () => {
+      setUp([]);
+      expect((await pickerRows()).map((row) => row.id)).toEqual([detectedId]);
+    });
   });
 });

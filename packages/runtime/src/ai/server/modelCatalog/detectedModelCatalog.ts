@@ -172,6 +172,7 @@ export function resetDetectedModelCatalogForTests(): void {
   checksInFlight.clear();
   explicitChecks.clear();
   backgroundQueue.length = 0;
+  drainingBackgroundQueue = false;
 }
 
 /** Register how to check a provider. The factory runs at every check, so it reads the current settings. */
@@ -436,8 +437,12 @@ export function recordReportedList(
   entry.list = list;
   entry.listIsForOtherKey = false;
   if (needsSave) {
-    entry.stored = list;
-    callHost('saveList', undefined, () => deps.persistence.saveList(list));
+    const saved = callHost('saveList', false, () => {
+      deps.persistence.saveList(list);
+      return true;
+    });
+    // A save that threw leaves `stored` as it was, so the next run saves the list again.
+    if (saved) entry.stored = list;
   }
 
   if (!isDeepStrictEqual(entry.firstSeen, seen.record)) {
@@ -492,6 +497,16 @@ export function getModelSourceStatuses(): ModelSourceStatus[] {
 }
 
 /**
+ * The ids that the user uses and has not hidden, as the host reports them: the
+ * default model and the explicit enabled list. Empty when the host has no
+ * answer. `decorateCatalogRows` keeps these ids in the picker, and the Claude
+ * providers keep a custom row that has one of them.
+ */
+export function getUsedModelIds(provider: string): string[] {
+  return callHost<string[]>('getRetainedModelIds', [], () => deps.getRetainedModelIds(provider));
+}
+
+/**
  * Put the New tag on the rows that are new, and bring back the models that the
  * user uses but the tool no longer lists, marked unavailable. Both apply only
  * while a detected list is in use. With the built-in list, rows pass unchanged.
@@ -508,7 +523,7 @@ export function decorateCatalogRows(provider: string, rows: AIModel[], now: numb
 
   const present = new Set(rows.map((row) => row.id));
   const names = entry.firstSeen?.names ?? {};
-  const retained = callHost<string[]>('getRetainedModelIds', [], () => deps.getRetainedModelIds(provider));
+  const retained = getUsedModelIds(provider);
   const missing = [...new Set(retained)]
     .filter((id) => !present.has(id))
     .map((id) => ({

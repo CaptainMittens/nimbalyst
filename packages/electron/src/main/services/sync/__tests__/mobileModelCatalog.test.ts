@@ -19,8 +19,6 @@ import { buildAgentModelCatalog, formatModelListing } from '../../ai/agentModelC
 import { CLAUDE_CODE_VARIANT_VERSIONS } from '@nimbalyst/runtime/ai/modelConstants';
 import { recordReportedList, resetDetectedModelCatalogForTests } from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
 import type { DetectedModelRecord } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
-// Loading this module registers the lookup that gives labels the name the tool reported.
-import '@nimbalyst/runtime/ai/server/providers/claudeCode/claudeDetectedRows';
 
 const providerSettings = {
   'claude-code': { enabled: true, hiddenModels: ['claude-code:opus-4-6'] },
@@ -63,7 +61,7 @@ it('offers the phone the same providers and models as the desktop picker listing
   expect(catalog.defaultModel).toBe('claude-code:opus');
 });
 
-it('lists for agents the models the picker offers, minus ones a new session could not run', async () => {
+it('lists for agents the models the picker offers, minus ones that the tool no longer lists', async () => {
   h.getAllModels.mockImplementation(async () => [
     { id: 'claude-code:opus', name: 'Opus', provider: 'claude-code' },
     { id: 'openai:gpt-5.5', name: 'GPT-5.5', provider: 'openai' },

@@ -33,10 +33,10 @@ vi.mock("electron", async () => ({
   },
 }));
 
-// The handler reads the model catalog with the global keys to find the context window of
+// The handler reads the models that the app knows now to find the context window of
 // the session model. These tests do not look at the catalog, so no provider is asked.
 vi.mock("../enabledModelCatalog", () => ({
-  readProviderModels: vi.fn(async () => []),
+  readKnownProviderModels: vi.fn(async () => []),
 }));
 vi.mock("../../credentials/providerCredentials", () => ({
   getProviderCredentials: () => ({ availableKeys: () => ({}) }),

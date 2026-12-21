@@ -486,6 +486,75 @@ describe('the model source of a dynamic agent', () => {
     await checkProvider(PROVIDER);
     expect(host.request).toHaveBeenCalledTimes(1);
   });
+
+  // A picker read asks for a new check when the last one is more than an hour old, as the
+  // Claude providers do. The read does not wait for it.
+  describe('on a read of its models', () => {
+    const HOUR = 60 * 60 * 1000;
+    /** The clock jumps ahead, so the last check of the agent is older than the hour. */
+    const clockJumps = (ms: number) => {
+      const now = Date.now();
+      return vi.spyOn(Date, 'now').mockReturnValue(now + ms);
+    };
+
+    it('asks for a new check when the last one is more than an hour old, and not before', async () => {
+      const entry = registerAgent();
+      extensionLists(alpha);
+      registerAgentProviderModelSource(entry, __getBridgeForTests());
+      await checkEnds();
+      expect(host.request).toHaveBeenCalledTimes(1);
+
+      getAgentProviderModels(entry);
+      await settle();
+      expect(host.request).toHaveBeenCalledTimes(1);
+
+      const clock = clockJumps(HOUR + 1000);
+      try {
+        // The read comes back at once with the list in use. The check runs behind it.
+        expect(getAgentProviderModels(entry)).toEqual([{ id: 'acme-agent:alpha', name: 'Alpha' }]);
+        await vi.waitFor(() => expect(host.request).toHaveBeenCalledTimes(2));
+      } finally {
+        clock.mockRestore();
+      }
+      await checkEnds();
+    });
+
+    it('asks for no check while auto-check is off', async () => {
+      const entry = registerAgent();
+      extensionLists(alpha);
+      registerAgentProviderModelSource(entry, __getBridgeForTests());
+      await checkEnds();
+      autoCheck = false;
+
+      const clock = clockJumps(HOUR + 1000);
+      try {
+        getAgentProviderModels(entry);
+        await settle();
+      } finally {
+        clock.mockRestore();
+      }
+
+      expect(host.request).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks for no check for an agent that is not active', async () => {
+      const entry = registerAgent('pending-consent');
+      registerAgentProviderModelSource(entry, __getBridgeForTests());
+      await checkEnds();
+      const { checkedAt } = getCatalogState(PROVIDER).status;
+
+      const clock = clockJumps(HOUR + 1000);
+      try {
+        getAgentProviderModels(entry);
+        await settle();
+      } finally {
+        clock.mockRestore();
+      }
+
+      expect(getCatalogState(PROVIDER).status.checkedAt).toBe(checkedAt);
+      expect(host.request).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('when an extension agent becomes active', () => {

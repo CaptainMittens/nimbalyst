@@ -53,7 +53,7 @@ import type { DocumentContextService } from '@nimbalyst/runtime/ai/services/Docu
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { resolveClaudeCodeParentContextWindow } from '@nimbalyst/runtime/ai/modelConstants';
 import { resolveModelForRun } from './resolveModelForRun';
-import { readProviderModels } from './enabledModelCatalog';
+import { readKnownProviderModels } from './enabledModelCatalog';
 import { ApiRetryTracker } from '@nimbalyst/runtime/ai/server/providers/claudeCode/apiRetry';
 import { accumulateClaudeCodeTurnUsage, accumulateProviderTurnUsage } from './tokenUsageAccumulation';
 import { provisionalTitleForFirstMessage } from './provisionalSessionTitle';
@@ -1034,11 +1034,10 @@ export class MessageStreamingHandler {
     let codexServiceTier: DocumentContext['codexServiceTier'];
     const sessionModelId = session.model || session.providerConfig?.model;
     if (sessionModelId) {
-      // Read the catalog the way the pickers read it. The same keys and settings give the
-      // same cache slot in the registry, so this read does not make the next picker read
-      // ask the vendor again. The key of the run is not used here: a project key can
-      // replace the global key, and three providers get a placeholder key.
-      const models = await readProviderModels({
+      // A message never waits for a model check. This read takes the list of the last picker
+      // read, else the saved or built-in list, and asks no vendor. With none of these the
+      // sizes stay unknown, and the turn uses its defaults.
+      const models = await readKnownProviderModels({
         provider: session.provider as AIProviderType,
         providerSettings: this.svc.getNormalizedProviderSettings(),
         apiKeys: getProviderCredentials().availableKeys(),

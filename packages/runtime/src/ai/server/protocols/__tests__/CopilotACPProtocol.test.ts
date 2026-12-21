@@ -325,6 +325,121 @@ describe('CopilotACPProtocol model pick', () => {
     ]);
   });
 
+  it('gives up on a pick that Copilot does not answer within 10 seconds, warns once, and goes on', async () => {
+    vi.useFakeTimers();
+    try {
+      const { protocol, picks } = protocolWith((method) => (method === 'session/new' ? NEW_SESSION : new Promise(() => undefined)));
+
+      const creating = protocol.createSession(OPUS);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(await Promise.race([creating, Promise.resolve('waiting')])).toBe('waiting');
+      await vi.advanceTimersByTimeAsync(1);
+
+      // The session starts with the model that Copilot chose. It does not wait longer for the pick.
+      expect(await Promise.race([creating, Promise.resolve('waiting')])).toMatchObject({ id: 's1' });
+      expect(picks()).toHaveLength(1);
+      expect(console.warn).toHaveBeenCalledTimes(1);
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('claude-opus-5-5'), expect.any(Error));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe('picking Copilot (default)', () => {
+    const DEFAULT = { workspacePath: '/work', model: 'copilot-cli:default' };
+    const switchTo = (model: string) => ({ workspacePath: '/work', model: `copilot-cli:${model}` });
+    /** Copilot's normal answers: a list on `session/new`, "already loaded" on the next `session/load`, the new options for a pick. */
+    const liveSession = (listReply: unknown = NEW_SESSION) => protocolWith((method, params) => {
+      if (method === 'session/new') return listReply;
+      if (method === 'session/load') return new Error('Session s1 is already loaded');
+      return { configOptions: [{ ...MODEL_SELECT, currentValue: params?.value }] };
+    });
+    /** Each pick as the request method and the model that it names. */
+    const picked = (picks: () => Array<[method: string, params?: Record<string, unknown>]>) =>
+      picks().map(([method, params]) => [method, params?.value ?? params?.modelId]);
+
+    it('sends the first model that the session reported, so a session that the user switched comes back to it', async () => {
+      const { protocol, picks } = liveSession();
+
+      await protocol.createSession(switchTo('claude-opus-5-5'));
+      await protocol.resumeSession('s1', DEFAULT);
+
+      // The reply to the first pick names Opus as the current model, but the first model stays gpt-6.
+      expect(picked(picks)).toEqual([
+        ['session/set_config_option', 'claude-opus-5-5'],
+        ['session/set_config_option', 'gpt-6'],
+      ]);
+
+      // The session runs the default now, so a second default pick sends nothing.
+      await protocol.resumeSession('s1', DEFAULT);
+      expect(picks()).toHaveLength(2);
+    });
+
+    it('sends set_model with the first model when the reply has only the models field', async () => {
+      const { protocol, picks } = protocolWith((method) => {
+        if (method === 'session/new') return { sessionId: 's1', models: MODELS_FIELD };
+        if (method === 'session/load') return new Error('Session s1 is already loaded');
+        return {};
+      });
+
+      await protocol.createSession(switchTo('claude-opus-5-5'));
+      await protocol.resumeSession('s1', DEFAULT);
+
+      expect(picked(picks)).toEqual([
+        ['session/set_model', 'claude-opus-5-5'],
+        ['session/set_model', 'gpt-6'],
+      ]);
+    });
+  });
+
+  describe('what the protocol remembers of a session', () => {
+    const alreadyLoaded = (method: string) => {
+      if (method === 'session/new') return { sessionId: 's1', models: MODELS_FIELD };
+      if (method === 'session/load') return new Error('Session s1 is already loaded');
+      return {};
+    };
+
+    it('remembers the model that set_model switched to, so a repeat of the pick is not sent again', async () => {
+      const { protocol, picks } = protocolWith(alreadyLoaded);
+
+      await protocol.createSession(OPUS);
+      await protocol.resumeSession('s1', OPUS);
+      expect(picks()).toEqual([['session/set_model', { sessionId: 's1', modelId: 'claude-opus-5-5' }]]);
+
+      // The memory says Opus, so a switch back to the first model is a real change and is sent.
+      await protocol.resumeSession('s1', { workspacePath: '/work', model: 'copilot-cli:gpt-6' });
+      expect(picks()).toEqual([
+        ['session/set_model', { sessionId: 's1', modelId: 'claude-opus-5-5' }],
+        ['session/set_model', { sessionId: 's1', modelId: 'gpt-6' }],
+      ]);
+    });
+
+    it('forgets the models and the first model of every session when it is destroyed', async () => {
+      let loadAnswer: unknown = new Error('Session s1 is already loaded');
+      const { protocol, picks } = protocolWith((method) => {
+        if (method === 'session/new') return NEW_SESSION;
+        if (method === 'session/load') return loadAnswer;
+        return {};
+      });
+      await protocol.createSession(OPUS);
+      expect(picks()).toHaveLength(1);
+
+      protocol.destroy();
+      vi.mocked(console.warn).mockClear();
+
+      // Nothing is known of the session now: the pick is not checked or sent, and the log says why.
+      await protocol.resumeSession('s1', OPUS);
+      expect(picks()).toHaveLength(1);
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('claude-opus-5-5'));
+
+      // A new Copilot process reports the session again, on Opus. Opus is its first model now,
+      // so Copilot (default) has nothing to switch to. The old first model, gpt-6, is gone.
+      loadAnswer = { configOptions: [{ ...MODEL_SELECT, currentValue: 'claude-opus-5-5' }] };
+      await protocol.resumeSession('s1', { workspacePath: '/work', model: 'copilot-cli:default' });
+      expect(picks()).toHaveLength(1);
+    });
+  });
+
   describe('a session that Copilot already holds in memory', () => {
     it.each([
       ['the new options', (value: unknown) => ({ configOptions: [{ ...MODEL_SELECT, currentValue: value }] })],

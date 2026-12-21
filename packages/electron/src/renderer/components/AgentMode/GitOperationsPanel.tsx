@@ -553,9 +553,7 @@ export const GitOperationsPanel: React.FC<GitOperationsPanelProps> = React.memo(
           const agents: AgentModelOption[] = [];
           for (const [provider, models] of Object.entries(response.grouped)) {
             if (provider !== 'claude-code' && provider !== 'openai-codex') continue;
-            for (const model of models as Array<AgentModelOption & { unavailable?: boolean }>) {
-              // The tool no longer offers it, so a turn on it would fail.
-              if (model.unavailable) continue;
+            for (const model of models as AgentModelOption[]) {
               agents.push(model);
             }
           }

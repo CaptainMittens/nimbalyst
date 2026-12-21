@@ -43,7 +43,7 @@ import {
   baseContextWindowForVariant,
 } from '../../modelConstants';
 import { withClaudeCustomModels } from '../../claudeCustomModels';
-import { getCatalogState, requestBackgroundCheck } from '../modelCatalog/detectedModelCatalog';
+import { getCatalogState, getUsedModelIds, requestBackgroundCheck } from '../modelCatalog/detectedModelCatalog';
 import { buildClaudeDetectedRows } from './claudeCode/claudeDetectedRows';
 import type { ProviderSessionData } from './ProviderSessionManager';
 
@@ -91,7 +91,7 @@ export class ClaudeCodeCliProvider extends BaseAgentProvider {
     if (detected !== null) {
       // The tool's list is the whole list: a built-in variant that it does not report gets no row.
       const detectedModels = new Set(detected.map((record) => record.model.toLowerCase()));
-      return withClaudeCustomModels('claude-code-cli', buildClaudeDetectedRows('claude-code-cli', detected), workspacePath, detectedModels);
+      return withClaudeCustomModels('claude-code-cli', buildClaudeDetectedRows('claude-code-cli', detected), workspacePath, detectedModels, () => getUsedModelIds('claude-code-cli'));
     }
 
     const models: AIModel[] = [];

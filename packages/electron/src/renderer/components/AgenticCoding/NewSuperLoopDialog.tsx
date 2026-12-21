@@ -19,7 +19,6 @@ interface AgentModel {
   id: string;
   name: string;
   provider: string;
-  unavailable?: boolean;
 }
 
 interface NewSuperLoopDialogProps {
@@ -58,8 +57,6 @@ export const NewSuperLoopDialog: React.FC<NewSuperLoopDialogProps> = ({
           for (const [provider, models] of Object.entries(response.grouped)) {
             if (provider === 'claude-code' || provider === 'openai-codex') {
               for (const model of models as AgentModel[]) {
-                // The tool no longer offers it, so a run on it would fail.
-                if (model.unavailable) continue;
                 agents.push(model);
               }
             }

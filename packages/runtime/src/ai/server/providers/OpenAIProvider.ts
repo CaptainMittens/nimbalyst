@@ -17,7 +17,7 @@ import {
   ModelIdentifier
 } from '../types';
 import { OPENAI_MODELS, DEFAULT_MODELS } from '../../modelConstants';
-import { runDetection } from '../modelCatalog/detectedModelCatalog';
+import { getCatalogState, runDetection } from '../modelCatalog/detectedModelCatalog';
 import { ModelDetectionError, type DetectedModelRecord } from '../modelCatalog/types';
 import { buildUserMessageAddition } from './documentContextUtils';
 
@@ -43,6 +43,11 @@ function openAIModelFromRecord(record: DetectedModelRecord): AIModel {
     provider: 'openai',
     ...(known ? { maxTokens: known.maxTokens, contextWindow: known.contextWindow } : {})
   };
+}
+
+/** The rows of a saved list, or the built-in list while no list is saved. */
+function openAIModelsFromList(models: DetectedModelRecord[] | null): AIModel[] {
+  return models ? models.map(openAIModelFromRecord) : OpenAIProvider.getDefaultModels();
 }
 
 /**
@@ -709,7 +714,16 @@ export class OpenAIProvider extends BaseAIProvider {
       getCacheKey: () => `api|${client.baseURL}`,
       detect: () => listOpenAIChatModels(client)
     });
-    return state.models ? state.models.map(openAIModelFromRecord) : this.getDefaultModels();
+    return openAIModelsFromList(state.models);
+  }
+
+  /**
+   * The models that are known without a call: the saved list of the shared catalog,
+   * else the built-in list. It starts no check and waits for nothing. The read of a
+   * message uses it, because a message must not wait for the API.
+   */
+  static getKnownModels(): AIModel[] {
+    return openAIModelsFromList(getCatalogState('openai').models);
   }
 
   /**

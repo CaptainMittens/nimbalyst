@@ -77,6 +77,12 @@ export interface CatalogSettingsAccess {
  * Both hooks read the settings as the picker does: a provider that finds its
  * own models has no explicit list. A list that the picker ignores must not bring
  * back rows, and must not get new ids written into it.
+ *
+ * The default model sits in a settings file that is slow to read. One picker read
+ * asks for the retained ids of every provider in one run of code with no wait in
+ * between, so the first ask reads the default model and the rest of that run reuse
+ * it. The next run reads again. A new default model, or one that a startup
+ * migration wrote straight into the store, shows at once.
  */
 export function createModelCatalogSettingsHooks(
   access: CatalogSettingsAccess
@@ -85,10 +91,20 @@ export function createModelCatalogSettingsHooks(
     const config = access.getProviderConfig(provider);
     return config && normalizeCodexProviderConfig({ [provider]: config })[provider];
   };
+  let defaultModelOfThisRun: { value: string | undefined } | null = null;
+  const readDefaultModel = (): string | undefined => {
+    if (defaultModelOfThisRun === null) {
+      defaultModelOfThisRun = { value: access.getDefaultModel() };
+      queueMicrotask(() => {
+        defaultModelOfThisRun = null;
+      });
+    }
+    return defaultModelOfThisRun.value;
+  };
   return {
     getRetainedModelIds: (provider) =>
       getRetainedModelIds(provider, {
-        defaultModel: access.getDefaultModel(),
+        defaultModel: readDefaultModel(),
         providerSettings: { [provider]: readConfig(provider) },
       }),
     onNewModels: (provider, rowIds) => {

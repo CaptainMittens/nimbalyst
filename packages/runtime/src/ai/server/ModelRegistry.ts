@@ -357,6 +357,57 @@ export class ModelRegistry {
     return this.cachedModels.get(provider);
   }
 
+  /**
+   * The models of one provider that are known right now, for a caller on the path of
+   * a message. Such a caller needs only the size of a model and its Codex fast flag,
+   * and must never wait for a model check. This read starts no check, asks no vendor
+   * and loads no tool. It gives the list of the last read, else the list that the
+   * shared catalog holds (saved at an earlier start or by the last check), else the
+   * built-in list. A provider whose rows carry no sizes gives an empty list, and the
+   * caller uses its defaults. A read that fails gives an empty list too.
+   *
+   * The Claude family has no entry here: its own read never waits for a check, so it
+   * keeps `getModelsForProvider`.
+   */
+  static async getKnownModels(provider: AIProviderType): Promise<AIModel[]> {
+    const cached = this.getCachedModels(provider);
+    if (cached) return cached;
+    try {
+      return await this.readSavedOrBuiltInModels(provider);
+    } catch (error) {
+      console.error(`Failed to read the known models for ${provider}:`, error);
+      return [];
+    }
+  }
+
+  private static async readSavedOrBuiltInModels(provider: AIProviderType): Promise<AIModel[]> {
+    switch (provider) {
+      case 'claude': {
+        const { ClaudeProvider } = await import('./providers/ClaudeProvider');
+        return ClaudeProvider.getKnownModels();
+      }
+      case 'openai': {
+        const { OpenAIProvider } = await import('./providers/OpenAIProvider');
+        return OpenAIProvider.getKnownModels();
+      }
+      case 'openai-codex': {
+        const { OpenAICodexProvider } = await import('./providers/OpenAICodexProvider');
+        return OpenAICodexProvider.getKnownModels();
+      }
+      case 'openai-codex-acp': {
+        // A static list, or the list that a session reported. It never waits.
+        const { OpenAICodexACPProvider } = await import('./providers/OpenAICodexACPProvider');
+        return OpenAICodexACPProvider.getModels();
+      }
+      case 'lmstudio': {
+        const { LMStudioProvider } = await import('./providers/LMStudioProvider');
+        return LMStudioProvider.getKnownModels();
+      }
+      default:
+        return [];
+    }
+  }
+
   private static catalogListeners = new Set<(provider: AIProviderType) => void>();
 
   /**

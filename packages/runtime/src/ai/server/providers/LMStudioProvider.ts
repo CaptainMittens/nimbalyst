@@ -17,7 +17,7 @@ import {
 import { buildUserMessageAddition } from './documentContextUtils';
 import { decodeJsonStringPrefix, findJsonStringEnd } from './jsonStringFragment';
 import { LMSTUDIO_DEFAULT_BASE_URL } from './lmStudioDefaults';
-import { runDetection } from '../modelCatalog/detectedModelCatalog';
+import { getCatalogState, runDetection } from '../modelCatalog/detectedModelCatalog';
 import { inRowIdOrder } from '../modelCatalog/recordOrder';
 import { ModelDetectionError, type DetectedModelRecord } from '../modelCatalog/types';
 
@@ -906,8 +906,22 @@ export class LMStudioProvider extends BaseAIProvider {
       getCacheKey: () => baseUrl,
       detect: () => LMStudioProvider.listServerModels(baseUrl),
     });
-    if (!state.models) return LMStudioProvider.getDefaultModels();
-    return state.models.map((record) => ({
+    return LMStudioProvider.modelsFromList(state.models);
+  }
+
+  /**
+   * The models that are known without a call: the saved list of the shared catalog,
+   * else the default list. It asks no server and waits for nothing. The read of a
+   * message uses it, because a message must not wait for LM Studio.
+   */
+  static getKnownModels(): AIModel[] {
+    return LMStudioProvider.modelsFromList(getCatalogState('lmstudio').models);
+  }
+
+  /** The rows of a saved list, or the default list while no list is saved. */
+  private static modelsFromList(models: DetectedModelRecord[] | null): AIModel[] {
+    if (!models) return LMStudioProvider.getDefaultModels();
+    return models.map((record) => ({
       id: record.rowId,
       name: record.displayName,
       provider: 'lmstudio' as const,

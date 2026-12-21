@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { setDetectedClaudePinLookup } from '@nimbalyst/runtime/ai/server/types';
 import { buildClaudeCliSpawnConfig, resolveClaudeCliModelArg } from '../claudeCliSpawnConfig';
 
@@ -544,7 +544,9 @@ describe('resolveClaudeCliModelArg', () => {
     expect(resolveClaudeCliModelArg('claude-code-cli:claude-mythos-5-2-1m')).toBe('claude-mythos-5-2[1m]');
   });
 
-  it('keeps the full id of a moving alias as that id, and a pinned full id gives its variant value', () => {
+  // The opus alias pins to the same value as claude-opus-5-5 today, so the first line cannot tell the
+  // id from the alias. "does not pin a full claude- id" below can.
+  it('passes the full id claude-opus-5-5 unchanged, and gives a pinned full id its variant value', () => {
     expect(resolveClaudeCliModelArg('claude-code-cli:claude-opus-5-5')).toBe('claude-opus-5-5');
     expect(resolveClaudeCliModelArg('claude-code-cli:claude-opus-4-8')).toBe('claude-opus-4-8');
     expect(resolveClaudeCliModelArg('claude-code-cli:claude-opus-4-8-1m')).toBe('claude-opus-4-8[1m]');
@@ -621,6 +623,22 @@ describe('resolveClaudeCliModelArg', () => {
       expect(resolveClaudeCliModelArg('claude-code-cli:opus')).toBe('claude-opus-5-5');
       expect(resolveClaudeCliModelArg('claude-code-cli:opus-1m')).toBe('claude-opus-5-5[1m]');
     });
+  });
+
+  // The CLI launch path must not depend on what else has loaded the detected Claude lookups.
+  // A fresh module graph, with only this module loaded, shows what that path sets up by itself.
+  it('follows the model that Claude Code reports behind an alias, when this module is the only one loaded', async () => {
+    vi.resetModules();
+    const { recordReportedList } = await import('@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog');
+    const { resolveClaudeCliModelArg: resolveWhenLoadedAlone } = await import('../claudeCliSpawnConfig');
+
+    recordReportedList(
+      'claude-code-cli',
+      [{ rowId: 'claude-code-cli:opus', model: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-9-9' }],
+      { cacheKey: 'key', persist: false }
+    );
+
+    expect(resolveWhenLoadedAlone('claude-code-cli:opus')).toBe('claude-opus-9-9');
   });
 });
 

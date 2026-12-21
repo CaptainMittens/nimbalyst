@@ -7,7 +7,7 @@ import { getAgentWorkflowService } from '../../AgentWorkflowService';
 import { safeSend } from '.././aiServiceUtils';
 import { claudeCliSessionSupportsPlugins } from '.././claudeCliLauncherSingleton';
 import { resolveProviderEnabled } from '.././modelEnablementFilter';
-import { listEnabledModels } from '../enabledModelCatalog';
+import { listEnabledModels, registryModelsConfig } from '../enabledModelCatalog';
 import { checkNow } from '../modelChecks';
 import { installModelCatalogBroadcast } from '../modelMenuDiscovery';
 import { type AIServiceContext } from './AIServiceContext';
@@ -110,11 +110,11 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
     if (providerSettings['lmstudio']?.enabled === true) enabledSet.add('lmstudio');
     if (providerSettings['openai-compatible']?.enabled === true) enabledSet.add('openai-compatible');
 
-    const modelsConfig = {
-      ...apiKeys,
-      lmstudio_url: providerSettings['lmstudio']?.baseUrl || 'http://127.0.0.1:8234'
-    };
-    const allModels = await ModelRegistry.getAllModels(modelsConfig, workspacePath, enabledSet);
+    const allModels = await ModelRegistry.getAllModels(
+      registryModelsConfig(providerSettings, apiKeys),
+      workspacePath,
+      enabledSet,
+    );
 
     // Append extension-contributed agent provider models (see ai:getModels).
     for (const agentEntry of getAgentProviderRegistry().list()) {

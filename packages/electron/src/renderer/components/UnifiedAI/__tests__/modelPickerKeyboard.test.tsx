@@ -832,7 +832,7 @@ describe('model picker model detection', () => {
     expect(kimi.queryByText('No longer offered')).toBeNull();
     expect(within(optionFor('opencode:glm')).queryByText('provider not connected')).toBeNull();
 
-    // The row is not blocked: the field says a turn on it would fail, and the pill says why.
+    // The row is not blocked: a turn on a model that the tool no longer lists can still work, and the pill says why the row is marked.
     fireEvent.click(optionFor('openai-codex:retired'));
     expect(onModelChange).toHaveBeenCalledWith('openai-codex:retired');
     expect(api.pickedCalls()).toEqual([]);

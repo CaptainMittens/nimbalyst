@@ -12,6 +12,7 @@ import {
   runDetection,
 } from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
 import type { DetectedModelRecord, DetectionSource } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
+import { LMSTUDIO_DEFAULT_BASE_URL } from '@nimbalyst/runtime/ai/server/providers/lmStudioDefaults';
 import { SAVED_CREDENTIAL } from '../../../../shared/providerCredentials';
 import type { SettingKey } from '../../../../shared/settings/keys';
 import { getAgentProviderRegistry, type AgentProviderStatus } from '../../../extensions/AgentProviderRegistry';
@@ -659,6 +660,25 @@ describe('createModelChecksDeps', () => {
       new Set(['openai-codex'])
     );
     expect(clear.mock.invocationCallOrder[0]).toBeLessThan(read.mock.invocationCallOrder[0]);
+  });
+
+  // A check that read with another address would replace the cache slot of the pickers.
+  it('reads with the default LM Studio address when the user set none', async () => {
+    vi.spyOn(ModelRegistry, 'clearCache').mockImplementation(() => undefined);
+    const read = vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([]);
+    const deps = createModelChecksDeps({
+      getProviderSettings: () => ({}),
+      getApiKeys: () => ({ openai: 'key-for-test' }),
+      isAutoCheckEnabled: () => true,
+    });
+
+    await deps.refreshRegistryProvider('lmstudio');
+
+    expect(read).toHaveBeenCalledWith(
+      { openai: 'key-for-test', lmstudio_url: LMSTUDIO_DEFAULT_BASE_URL },
+      undefined,
+      new Set(['lmstudio'])
+    );
   });
 });
 

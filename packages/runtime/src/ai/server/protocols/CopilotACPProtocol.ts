@@ -58,6 +58,12 @@ interface PendingRequest {
   reject: (error: Error) => void;
 }
 
+/**
+ * The longest wait for Copilot to answer a model pick. A Copilot that answers
+ * `session/new` but never answers the pick must not hold the start of a turn.
+ */
+const MODEL_PICK_TIMEOUT_MS = 10_000;
+
 /** The models that one Copilot session reply lists, and the model that the session runs now. */
 export interface CopilotModelOptions {
   /** The `configOptions` entry that holds the models. Null when only the unstable `models` field exists. */
@@ -147,6 +153,12 @@ export class CopilotACPProtocol implements AgentProtocol {
    * checks a changed pick against this copy.
    */
   private readonly modelOptionsBySession = new Map<string, CopilotModelOptions>();
+  /**
+   * The model that each session ran when Copilot first reported a list for it.
+   * It is the default that "Copilot (default)" goes back to. A later reply never
+   * replaces it, so a session that the user switched can return to it.
+   */
+  private readonly firstModelBySession = new Map<string, string>();
 
   constructor(copilotPath?: string) {
     this.command = copilotPath || 'copilot';
@@ -246,6 +258,26 @@ export class CopilotACPProtocol implements AgentProtocol {
       this.pendingRequests.set(id, { resolve, reject });
       proc.stdin!.write(JSON.stringify(request) + '\n');
     });
+  }
+
+  /**
+   * Send a model pick, and give up on it after `MODEL_PICK_TIMEOUT_MS`. The
+   * request stays pending until Copilot answers or the process ends. The caller
+   * logs the failure and goes on with the model that Copilot chose.
+   */
+  private async sendModelPick(method: string, params: Record<string, unknown>): Promise<unknown> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`Copilot did not answer within ${MODEL_PICK_TIMEOUT_MS / 1000} seconds`)),
+        MODEL_PICK_TIMEOUT_MS,
+      );
+    });
+    try {
+      return await Promise.race([this.sendRequest(method, params), timedOut]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private sendNotification(method: string, params?: Record<string, unknown>): void {
@@ -365,17 +397,27 @@ export class CopilotACPProtocol implements AgentProtocol {
    * that the user picked. `reply` is the answer to `session/new` or
    * `session/load`. It is undefined for a session that Copilot already holds.
    *
-   * The method sends nothing for the default model, for the model that the
-   * session already runs, or for a model that Copilot does not list. A failed
-   * request only logs a warning, and the session goes on with the model that
-   * Copilot chose. This method never throws, so a pick cannot fail a turn.
+   * "Copilot (default)" means the model that the session ran when Copilot first
+   * reported its list. A session that the user switched goes back to that model.
+   * The method sends nothing for the model that the session already runs, for a
+   * model that Copilot does not list, or for a default pick of a session that
+   * never reported a model. A request that fails, or that Copilot does not answer
+   * within `MODEL_PICK_TIMEOUT_MS`, only logs a warning, and the session goes on
+   * with the model that Copilot chose. This method never throws, so a pick cannot
+   * fail or hold a turn.
    */
   private async applyPickedModel(sessionId: string, reply: unknown, picked: string | undefined): Promise<void> {
-    const model = typeof picked === 'string' ? picked.trim().replace(/^copilot-cli:/, '') : '';
+    let model = typeof picked === 'string' ? picked.trim().replace(/^copilot-cli:/, '') : '';
     try {
       const listed = readCopilotModelOptions(reply);
-      if (listed) this.modelOptionsBySession.set(sessionId, listed);
-      if (!model || model === 'default') return;
+      if (listed) {
+        this.modelOptionsBySession.set(sessionId, listed);
+        if (listed.currentValue && !this.firstModelBySession.has(sessionId)) {
+          this.firstModelBySession.set(sessionId, listed.currentValue);
+        }
+      }
+      if (model === 'default') model = this.firstModelBySession.get(sessionId) ?? '';
+      if (!model) return;
 
       const options = this.modelOptionsBySession.get(sessionId);
       if (!options?.models.some((entry) => entry.value === model)) {
@@ -386,13 +428,13 @@ export class CopilotACPProtocol implements AgentProtocol {
 
       if (options.configId !== null) {
         const request: SetSessionConfigOptionRequest = { sessionId, configId: options.configId, value: model };
-        const answer = await this.sendRequest('session/set_config_option', request);
+        const answer = await this.sendModelPick('session/set_config_option', request);
         // The answer holds every option with its new value. Without it, trust the accepted request.
         const updated = readCopilotModelOptions(answer);
         this.modelOptionsBySession.set(sessionId, updated?.configId ? updated : { ...options, currentValue: model });
       } else {
         const request: SetSessionModelRequest = { sessionId, modelId: model };
-        await this.sendRequest('session/set_model', request);
+        await this.sendModelPick('session/set_model', request);
         this.modelOptionsBySession.set(sessionId, { ...options, currentValue: model });
       }
     } catch (error) {
@@ -523,6 +565,7 @@ export class CopilotACPProtocol implements AgentProtocol {
     this.rejectAllPending(new Error('Protocol destroyed'));
     this.notificationHandlers = [];
     this.modelOptionsBySession.clear();
+    this.firstModelBySession.clear();
   }
 
   private formatMcpServers(mcpServers: Record<string, unknown>): unknown[] {

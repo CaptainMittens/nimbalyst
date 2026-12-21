@@ -111,6 +111,7 @@ import { registerProjectSettingsHandlers } from '../ipc/registerProjectSettingsH
 import { registerExtensionChatHandlers } from '../ipc/registerExtensionChatHandlers';
 import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
 import { OpenAICompatibleProvider } from '@nimbalyst/runtime/ai/server/providers/OpenAICompatibleProvider';
+import { LMSTUDIO_DEFAULT_BASE_URL } from '@nimbalyst/runtime/ai/server/providers/lmStudioDefaults';
 import {
   configureDetectedModelCatalog,
   getCatalogState,
@@ -122,7 +123,6 @@ import type { AIModel } from '@nimbalyst/runtime/ai/server/types';
 import type { ProviderConfig } from '../../../../shared/settings/keys';
 import { createModelCatalogSettingsHooks } from '../modelCatalogSettings';
 import type { ModelChecksDeps } from '../modelChecks';
-import { listEnabledModels } from '../enabledModelCatalog';
 import { getProviderCredentials } from '../../credentials/providerCredentials';
 import { windows, windowStates } from '../../../window/windowState';
 import type { AIServiceContext } from '../ipc/AIServiceContext';
@@ -606,6 +606,44 @@ describe('model catalog handlers', () => {
     expect(response.grouped).not.toHaveProperty('openai');
   });
 
+  // One call decorates every provider that has a detected list, and each of them asks
+  // which models the user uses. The default model sits in a settings file that is slow
+  // to read, so one call reads it once. The next call reads again, so a change of the
+  // default model shows at once.
+  it('ai:getModels reads the default model once per call, however many providers it decorates', async () => {
+    serveOpenAiList();
+    let defaultModel = 'claude-code:opus';
+    const getDefaultModel = vi.fn(() => defaultModel);
+    retainedIds = createModelCatalogSettingsHooks({
+      getDefaultModel,
+      getProviderConfig: (provider) => providerSettings[provider] as ProviderConfig | undefined,
+      saveProviderConfig: vi.fn(),
+    }).getRetainedModelIds;
+    providerSettings = { 'copilot-cli': { enabled: true }, openai: { enabled: true } };
+    vi.spyOn(getProviderCredentials(), 'availableKeys').mockReturnValue({ openai: 'sk-test-key' });
+    vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([
+      ...claudeRows,
+      { id: 'copilot-cli:gpt-6', name: 'GPT 6', provider: 'copilot-cli' },
+      { id: 'openai:gpt-9', name: 'GPT 9', provider: 'openai' },
+    ]);
+
+    const first = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(Object.keys(first.grouped)).toEqual(expect.arrayContaining(['claude-code', 'copilot-cli', 'openai']));
+    expect(getDefaultModel).toHaveBeenCalledTimes(1);
+
+    defaultModel = 'claude-code:retired';
+    const second = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(getDefaultModel).toHaveBeenCalledTimes(2);
+    expect(second.grouped['claude-code']).toContainEqual({
+      id: 'claude-code:retired',
+      name: 'Retired model',
+      provider: 'claude-code',
+      unavailable: true,
+    });
+  });
+
   it('ai:getModelSourceStatuses returns the status of every source', async () => {
     const response = await handlers.get('ai:getModelSourceStatuses')!({});
 
@@ -696,6 +734,24 @@ describe('model catalog handlers', () => {
     expect(response.success).toBe(true);
     expect(clearCache).not.toHaveBeenCalled();
     expect(getAllModels).toHaveBeenCalledTimes(1);
+  });
+
+  // The registry keeps one cache slot per provider, and a slot answers only a read with an
+  // equal key and an equal LM Studio address. Settings must build its config as the pickers
+  // do, or each of its reads replaces the slot of the pickers.
+  it('ai:getAllModels reads the registry with the keys and the LM Studio address, the default one when the user set none', async () => {
+    vi.spyOn(ModelRegistry, 'clearCache').mockImplementation(() => undefined);
+    const getAllModels = vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([]);
+    vi.spyOn(getProviderCredentials(), 'availableKeys').mockReturnValue({ openai: 'sk-test-key' });
+
+    await handlers.get('ai:getAllModels')!({ sender: {} });
+    providerSettings = { lmstudio: { enabled: true, baseUrl: 'http://lm.test:1' } };
+    await handlers.get('ai:getAllModels')!({ sender: {} });
+
+    expect(getAllModels.mock.calls.map(([config]) => config)).toEqual([
+      { openai: 'sk-test-key', lmstudio_url: LMSTUDIO_DEFAULT_BASE_URL },
+      { openai: 'sk-test-key', lmstudio_url: 'http://lm.test:1' },
+    ]);
   });
 });
 
@@ -823,56 +879,53 @@ describe('ai:testConnection for OpenAI-compatible endpoints', () => {
   });
 });
 
-// A model id with no provider prefix makes the handler ask each chat provider for its
-// models. The read must give the registry what the picker's read gives it: the global keys
-// and the LM Studio base URL. Any other key replaces the picker's cache slot, and the next
-// picker read asks the vendor again. The key of a run is not the picker's key: a project key
-// replaces the global key, and LM Studio gets the text "not-required".
-// These tests use the real registry and replace only the vendor fetch.
+// A model id with no provider prefix makes the handler look for the provider that lists it.
+// A request never waits for a model check, so the lookup reads only what the app knows now,
+// and only for the providers that are on. These tests use the real registry. The vendor never
+// answers: a lookup that asked it would never come back.
 describe('extension chat provider lookup', () => {
-  const CHAT_PROVIDERS = ['claude', 'openai', 'lmstudio'];
-
   afterEach(() => {
     vi.restoreAllMocks();
     ModelRegistry.clearCache();
   });
 
-  it('reads each chat provider as the picker does, and the picker and the lookup then share the cache slots', async () => {
+  function setup(enabled: (provider: string) => boolean) {
     ModelRegistry.clearCache();
-    const vendor = vi.spyOn(ModelRegistry as any, 'fetchFreshModels').mockResolvedValue([]);
-    vi.spyOn(getProviderCredentials(), 'availableKeys')
-      .mockReturnValue({ anthropic: 'sk-ant-key', openai: 'sk-openai-key' });
-    const providerSettings = {
-      claude: { enabled: true },
-      openai: { enabled: true },
-      lmstudio: { enabled: true, baseUrl: 'http://127.0.0.1:9999' },
-    };
+    const vendor = vi.spyOn(ModelRegistry as any, 'fetchFreshModels').mockImplementation(() => new Promise(() => undefined));
+    const known = vi.spyOn(ModelRegistry, 'getKnownModels');
+    vi.spyOn(getProviderCredentials(), 'availableKeys').mockReturnValue({ anthropic: 'sk-ant-key' });
     registerExtensionChatHandlers({
-      getApiKeyForProvider: (provider: string) => (provider === 'lmstudio' ? 'not-required' : `sk-project-${provider}`),
-      getNormalizedProviderSettings: () => providerSettings,
-      isProviderEnabledForWorkspace: () => false,
+      getApiKeyForProvider: () => undefined,
+      getNormalizedProviderSettings: () => ({ claude: { enabled: true }, openai: { enabled: true } }),
+      isProviderEnabledForWorkspace: enabled,
     } as unknown as AIServiceContext);
-    const lookup = () => expect(handlers.get('extensions:ai-chat-completion')!({}, {
+    const request = () => handlers.get('extensions:ai-chat-completion')!({}, {
       messages: [{ role: 'user', content: 'Hello' }],
       model: 'some-model',
-    })).rejects.toThrow('No chat provider available');
-    const pick = () => listEnabledModels({ providerSettings, apiKeys: getProviderCredentials().availableKeys() });
-    const asked = () => vendor.mock.calls.filter(([provider]) => CHAT_PROVIDERS.includes(provider as string));
+    });
+    return { vendor, known, request };
+  }
 
-    // The lookup runs first, so the vendor sees what it passed. It reads each provider,
-    // although the context says that none is enabled, and it names no workspace.
-    await lookup();
-    expect(asked()).toEqual([
-      ['claude', undefined, 'sk-ant-key', undefined],
-      ['openai', undefined, 'sk-openai-key', undefined],
-      ['lmstudio', undefined, undefined, 'http://127.0.0.1:9999'],
-    ]);
+  it('reads every chat provider, the ones that are off too, and asks the vendor nothing', async () => {
+    const { vendor, known, request } = setup((provider) => provider === 'openai');
 
-    await pick();
-    await lookup();
-    await pick();
+    // The model is in no list, so the handler falls back to the first provider that is on.
+    await expect(request()).rejects.toThrow('API key not configured for provider openai');
 
-    expect(asked()).toHaveLength(3);
+    expect(known.mock.calls).toEqual([['claude'], ['openai'], ['lmstudio']]);
+    expect(vendor).not.toHaveBeenCalled();
+  });
+
+  it('finds a bare model id that only a provider that is off lists', async () => {
+    const { vendor, known, request } = setup(() => false);
+    known.mockImplementation(async (provider) =>
+      provider === 'claude' ? [{ id: 'some-model', name: 'Some model', provider: 'claude' }] : []);
+
+    // The lookup picks Claude, so the request fails on the Claude key, not on "No chat provider".
+    await expect(request()).rejects.toThrow('API key not configured for provider claude');
+
+    expect(known.mock.calls).toEqual([['claude']]);
+    expect(vendor).not.toHaveBeenCalled();
   });
 });
 

@@ -167,7 +167,9 @@ describe('resolveClaudeCodeModelVariant', () => {
       expect(resolveClaudeCodeModelVariant('claude-code:claude-mythos-5-2-1m', DEFAULT_MODEL)).toBe('claude-mythos-5-2[1m]');
     });
 
-    it('sends the full id of a moving alias as that id, not as the alias', () => {
+    // The opus alias pins to the same value today, so this test cannot tell the id from the
+    // alias. "never moves a fixed version or a saved full id to the alias pin" below can.
+    it('sends the full id claude-opus-5-5 unchanged', () => {
       expect(resolveClaudeCodeModelVariant('claude-code:claude-opus-5-5', DEFAULT_MODEL)).toBe('claude-opus-5-5');
     });
 

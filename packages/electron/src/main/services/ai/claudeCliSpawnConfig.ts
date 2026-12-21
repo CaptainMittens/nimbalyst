@@ -23,6 +23,9 @@ import {
   isFullClaudeModelId,
 } from '@nimbalyst/runtime/ai/modelConstants';
 import { claudeCustomModelName } from '@nimbalyst/runtime/ai/claudeCustomModels';
+// Loading this module registers the lookup that gives an alias such as `opus` the model that
+// Claude Code reports for it. Without this line, the pin here depends on what else has loaded it first.
+import '@nimbalyst/runtime/ai/server/providers/claudeCode/claudeDetectedRows';
 
 /**
  * Resolve a Nimbalyst model id to the alias the genuine `claude` CLI accepts for

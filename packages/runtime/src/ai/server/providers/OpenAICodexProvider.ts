@@ -36,8 +36,8 @@ import { resolvePackagedCodexBinaryPath } from './codex/codexBinaryPath';
 import { resolveCodexBinaryPath } from '../protocols/codexAppServer/codexAppServerBinary';
 import { listCodexCatalogModels, type CodexCatalogModel } from '../protocols/codexAppServer/modelCatalog';
 import { EFFORT_LEVELS } from '../effortLevels';
-import { runDetection } from '../modelCatalog/detectedModelCatalog';
-import type { DetectedModelRecord, DetectionSource } from '../modelCatalog/types';
+import { getCatalogState, runDetection } from '../modelCatalog/detectedModelCatalog';
+import { ModelDetectionError, type DetectedModelRecord, type DetectionSource } from '../modelCatalog/types';
 import { buildCodexSystemPrompt } from './codex/codexSystemPrompt';
 import { McpConfigService } from '../services/McpConfigService';
 import { getMcpConfigService } from '../services/mcpServerConfig';
@@ -641,6 +641,20 @@ export class OpenAICodexProvider extends BaseAgentProvider {
   }
 
   /**
+   * The models that are known without a call: the saved list of the shared catalog,
+   * else the built-in roster, both with the built-in sizes. It starts no check, loads
+   * no SDK and asks no API, so it waits for nothing. The read of a message uses it,
+   * because a message needs only the context window and the fast flag of one model.
+   */
+  static getKnownModels(): AIModel[] {
+    const { models } = getCatalogState('openai-codex');
+    if (!models) return OpenAICodexProvider.getFallbackModels();
+    return OpenAICodexProvider.modelsFromCatalog(
+      models.map((record) => OpenAICodexProvider.catalogModelFromRecord(record)),
+    );
+  }
+
+  /**
    * The bundled codex binary's own model catalog (#1891), as the shared catalog
    * serves it: the list from a fresh check, else the last list that a check
    * saved, else nothing, and the caller then uses the built-in list. The catalog
@@ -658,12 +672,26 @@ export class OpenAICodexProvider extends BaseAgentProvider {
       ?? (deps?.loadSdkModule
         ? undefined
         : (key?: string) => listCodexCatalogModels({
-          binaryPath: resolveCodexBinaryPath(resolvePackagedCodexBinaryPath),
+          binaryPath: OpenAICodexProvider.findBinaryForCheck(),
           apiKey: key,
         }));
     if (!lister) return [];
     const { state } = await runDetection(OpenAICodexProvider.catalogSource(lister, apiKey));
     return (state.models ?? []).map((record) => OpenAICodexProvider.catalogModelFromRecord(record));
+  }
+
+  /**
+   * The codex binary that a check reads. The owner reads the failure of a check in
+   * Settings, so a binary that Nimbalyst cannot find reads as a plain sentence
+   * there. The raw reason goes to the log.
+   */
+  private static findBinaryForCheck(): string {
+    try {
+      return resolveCodexBinaryPath(resolvePackagedCodexBinaryPath);
+    } catch (error) {
+      console.warn('[OpenAICodexProvider] cannot find the codex binary:', error);
+      throw new ModelDetectionError('check-failed', 'Nimbalyst cannot find the Codex tool');
+    }
   }
 
   /**
@@ -678,7 +706,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
   ): DetectionSource {
     return {
       provider: 'openai-codex',
-      getCacheKey: () => [resolveCodexBinaryPath(resolvePackagedCodexBinaryPath), apiKey ? 'api-key' : 'login'].join('|'),
+      getCacheKey: () => [OpenAICodexProvider.findBinaryForCheck(), apiKey ? 'api-key' : 'login'].join('|'),
       detect: async () => {
         try {
           // A hidden entry never reaches the picker, so it stays out of the saved list too.

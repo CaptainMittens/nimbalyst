@@ -178,7 +178,10 @@ export class GrokBuildProvider extends HeadlessCliAgentProvider {
   }
 
   /**
-   * Grok exposes its catalog via `grok models`, which works without auth.
+   * Grok exposes its catalog via `grok models`, which needs a login. A signed-out
+   * CLI still exits 0 and prints "You are not authenticated" where the list should
+   * be. `runHeadlessModelList` reads that text as a missing sign-in, so the check
+   * fails as `needs-sign-in` and the saved list stays in use.
    *
    * The list is deliberately not hand-curated here: a static list is exactly
    * the drift that hid newly released models. The catalog keeps the last list

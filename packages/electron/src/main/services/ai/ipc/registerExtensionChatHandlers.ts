@@ -11,7 +11,7 @@ import { extensionPromptRequiresConfiguredApiKey, extractModelForProvider, safeS
 import { getLocalHostDeviceId, stampSessionHost } from '.././sessionHostAttribution';
 import { type AIServiceContext } from './AIServiceContext';
 import { resolveModelForRun } from '../resolveModelForRun';
-import { readProviderModels } from '../enabledModelCatalog';
+import { readKnownProviderModels } from '../enabledModelCatalog';
 import { withModelFamilies } from '@nimbalyst/runtime/ai/modelFamilies';
 import { isModelEnabled } from '../modelEnablementFilter';
 import { AIProvider, ModelRegistry, ProviderFactory } from '@nimbalyst/runtime/ai/server';
@@ -364,14 +364,14 @@ async function resolveExtensionChatProvider(
       providerType = parsed.provider as AIProviderType;
       modelId = parsed.model;
     } else {
-      // Try to find this model across providers. Read each catalog the way the pickers
-      // read it, so each read uses the cache slot of the picker's read. The key of the run
-      // is not used here: it is not the picker's key. This read does not skip a provider
-      // that the user turned off, because a model id that works today must keep working.
+      // Try to find this model across providers. A request never waits for a model check, so
+      // each catalog is the list that the app knows now: the last picker read, else the saved
+      // or built-in list. This read does not skip a provider that the user turned off, because
+      // a model id that works today must keep working.
       const providerSettings = ctx.getNormalizedProviderSettings();
       const apiKeys = getProviderCredentials().availableKeys();
       for (const p of CHAT_PROVIDERS) {
-        const models = await readProviderModels({ provider: p, providerSettings, apiKeys });
+        const models = await readKnownProviderModels({ provider: p, providerSettings, apiKeys });
         if (models.some(m => m.id === options.model)) {
           providerType = p;
           modelId = options.model;

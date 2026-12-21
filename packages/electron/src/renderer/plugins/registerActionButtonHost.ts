@@ -131,15 +131,13 @@ interface AvailableModel {
   id: string;
   name?: string;
   resolvedModelId?: string;
-  /** The user uses it, but the tool no longer offers it, so a turn on it would fail. */
-  unavailable?: boolean;
 }
 
 async function availableModels(): Promise<AvailableModel[]> {
   const response = await window.electronAPI.aiGetModels();
   if (!response?.success) throw new Error('The model list could not be loaded.');
   const all = [...Object.values(response.grouped ?? {}).flat(), ...(response.models ?? [])] as AvailableModel[];
-  return all.filter((model) => model && typeof model.id === 'string' && !model.unavailable);
+  return all.filter((model) => model && typeof model.id === 'string');
 }
 
 export async function resolveSessionFromButton(request: StartSessionRequest): Promise<ResolveSessionResult> {

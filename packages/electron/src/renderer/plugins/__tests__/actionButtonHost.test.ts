@@ -116,28 +116,30 @@ describe('start session button host', () => {
   });
 
   // The model list also holds a model that the user uses but the tool no longer
-  // offers, marked `unavailable`. A turn on it would fail, so the button refuses it.
-  it('refuses a model that the tool no longer offers, as it refuses an unknown model', async () => {
+  // lists, marked `unavailable`. A turn on it can still work, and the button never
+  // refused such a model before, so a button with no model of its own keeps the
+  // default model when that row is `unavailable`.
+  it('keeps the default model for a button with no model of its own when that row is unavailable', async () => {
     window.electronAPI.aiGetModels = async () => ({
       success: true,
-      models: [{ id: 'claude-code:sonnet' }],
+      models: [],
       grouped: {
         'claude-code': [
-          { id: 'claude-code:sonnet', name: 'Sonnet' },
-          { id: 'claude-code:retired', name: 'Retired', unavailable: true },
+          { id: 'claude-code:sonnet', name: 'Sonnet', unavailable: true },
+          { id: 'claude-code:opus', name: 'Opus' },
         ],
       },
     });
 
-    expect(await resolveSessionFromButton({ ...request, model: 'claude-code:retired' })).toEqual({
-      ok: false,
-      error: expect.stringContaining('Model "claude-code:retired" is not available'),
+    expect(await resolveSessionFromButton(request)).toEqual({
+      ok: true,
+      launch: expect.objectContaining({ model: 'claude-code:sonnet', modelName: 'Sonnet', usesDefaultModel: true }),
     });
+    expect(await resolveSessionFromButton({ ...request, model: 'claude-code:sonnet' })).toMatchObject({ ok: true });
     expect(await resolveSessionFromButton({ ...request, model: 'claude-code:nope' })).toEqual({
       ok: false,
       error: expect.stringContaining('Model "claude-code:nope" is not available'),
     });
-    expect(await resolveSessionFromButton({ ...request, model: 'claude-code:sonnet' })).toMatchObject({ ok: true });
   });
 
   it('runs a button with no effort at its model\'s pinned default, not the last effort used anywhere', async () => {

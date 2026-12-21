@@ -6,7 +6,6 @@ interface Model {
   id: string;
   name: string;
   provider: string;
-  unavailable?: boolean;
 }
 
 interface ModelSelection {
@@ -53,8 +52,6 @@ export const BlitzDialog: React.FC<BlitzDialogProps> = ({
           for (const [provider, models] of Object.entries(response.grouped as Record<string, Model[]>)) {
             if (provider === 'claude-code' || provider === 'openai-codex') {
               for (const model of models) {
-                // The tool no longer offers it, so a run on it would fail.
-                if (model.unavailable) continue;
                 selections.push({
                   id: model.id,
                   name: model.name,

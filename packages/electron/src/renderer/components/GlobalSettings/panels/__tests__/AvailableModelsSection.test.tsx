@@ -332,15 +332,30 @@ describe('AvailableModelsSection: the new-model banner', () => {
   const newStatus = (ids: string[]) => status({ state: 'new-models', newModelIds: ids });
   const banner = () => screen.queryByTestId('new-models-banner-claude-code');
 
-  it('Hide it adds the new ids to hiddenModels in one call, and the banner goes away', async () => {
-    installApi([newStatus([mythos.id, opus52.id])]);
+  // One new model reads in the singular, several in the plural. The button and the
+  // sentence follow the count, and the click does the same in both cases.
+  it.each([
+    {
+      count: 'several new models',
+      added: [mythos, opus52],
+      sentence: '2 new models: Mythos, Opus 5.2. They are now in the session picker.',
+      button: 'Hide them',
+    },
+    {
+      count: 'one new model',
+      added: [mythos],
+      sentence: '1 new model: Mythos. It is now in the session picker.',
+      button: 'Hide it',
+    },
+  ])('$button adds the ids of $count to hiddenModels in one call, and the banner goes away', async ({ added, sentence, button }) => {
+    installApi([newStatus(added.map((model) => model.id))]);
     const calls: Array<[string[], boolean]> = [];
     function Harness() {
       const [hidden, setHidden] = useState<string[]>([]);
       return (
         <AvailableModelsSection
           {...sectionProps({
-            models: [mythos, opus52, sonnet],
+            models: [...added, sonnet],
             hiddenModels: hidden,
             onSetVisibilityForModels: (ids, visible) => {
               calls.push([ids, visible]);
@@ -355,24 +370,14 @@ describe('AvailableModelsSection: the new-model banner', () => {
         <Harness />
       </Provider>,
     );
-    await waitFor(() => expect(banner()?.textContent).toContain('2 new models: Mythos, Opus 5.2. They are now in the session picker.'));
+    await waitFor(() => expect(banner()?.textContent).toContain(sentence));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Hide them' }));
+    fireEvent.click(screen.getByRole('button', { name: button }));
 
-    expect(calls).toEqual([[[mythos.id, opus52.id], false]]);
+    expect(calls).toEqual([[added.map((model) => model.id), false]]);
     await waitFor(() => expect(banner()).toBeNull());
     expect((screen.getByRole('checkbox', { name: /Mythos/ }) as HTMLInputElement).checked).toBe(false);
     expect((screen.getByRole('checkbox', { name: /Sonnet 5.5/ }) as HTMLInputElement).checked).toBe(true);
-  });
-
-  it('names a single new model with the singular wording and a Hide it button', async () => {
-    installApi([newStatus([mythos.id])]);
-    const { props } = renderSection({ models: [mythos, sonnet] });
-
-    await waitFor(() => expect(banner()?.textContent).toContain('1 new model: Mythos. It is now in the session picker.'));
-    fireEvent.click(screen.getByRole('button', { name: 'Hide it' }));
-    expect(props.onSetVisibilityForModels).toHaveBeenCalledTimes(1);
-    expect(props.onSetVisibilityForModels).toHaveBeenCalledWith([mythos.id], false);
   });
 
   it('leaves out a new model the user already hid, since it is not in the picker', async () => {

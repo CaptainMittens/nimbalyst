@@ -8,7 +8,7 @@ import {
 } from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
 import type { AIProviderType } from '@nimbalyst/runtime/ai/server/types';
 import { getAgentProviderRegistry } from '../../../extensions/AgentProviderRegistry';
-import { listEnabledModels, readProviderModels } from '../enabledModelCatalog';
+import { listEnabledModels, readKnownProviderModels, readProviderModels } from '../enabledModelCatalog';
 
 // Grok Build, Cursor Agent and Antigravity ask the machine whether their tool is installed,
 // unless the settings say so. No provider in these tests leaves its setting open.
@@ -33,7 +33,8 @@ const vendor = vi.fn(async (provider: string, ..._rest: unknown[]) => [
 ]);
 
 beforeEach(() => {
-  vendor.mockClear();
+  // A reset, not a clear: a test can make the vendor never answer, and the next test must not inherit that.
+  vendor.mockReset();
   ModelRegistry.clearCache();
   vi.spyOn(ModelRegistry as unknown as { fetchFreshModels: VendorFetch }, 'fetchFreshModels')
     .mockImplementation(vendor);
@@ -138,6 +139,90 @@ describe('readProviderModels', () => {
     });
 
     expect(vendor.mock.calls.map(([name]) => name)).toEqual(['claude']);
+  });
+});
+
+/**
+ * A message must not wait for a model check. This read serves what the app knows now: the list
+ * of the last picker read, else the saved or built-in list. It never starts a vendor read.
+ */
+describe('readKnownProviderModels', () => {
+  /**
+   * The result of the read, or 'waited' when it has not come back after two seconds. The vendor
+   * never answers in these tests, so a read that waits for it never comes back. The limit is
+   * long because the first read of a provider loads its module, and that is slow on a busy machine.
+   */
+  const comesBackAtOnce = (read: Promise<unknown>) =>
+    Promise.race([read, new Promise(resolve => setTimeout(() => resolve('waited'), 2000))]);
+
+  afterEach(() => {
+    resetDetectedModelCatalogForTests();
+  });
+
+  it('serves the list of the last picker read and asks the vendor no more', async () => {
+    const providerSettings = { openai: { enabled: true } };
+    await listEnabledModels({ providerSettings, apiKeys: globalKeys });
+
+    const models = await readKnownProviderModels({ provider: 'openai', providerSettings, apiKeys: globalKeys });
+
+    expect(models.map(model => model.id)).toEqual(['openai:model']);
+    expect(asked('openai')).toHaveLength(1);
+  });
+
+  it.each(CASES)(
+    'comes back at once for $name when nothing is cached and the vendor never answers',
+    async ({ provider, providerSettings, workspacePath }) => {
+      vendor.mockImplementation(() => new Promise(() => undefined));
+
+      const read = readKnownProviderModels({ provider, providerSettings, apiKeys: globalKeys, workspacePath });
+
+      expect(await comesBackAtOnce(read)).not.toBe('waited');
+      expect(asked(provider)).toEqual([]);
+    },
+  );
+
+  it('gives a provider with built-in sizes those sizes when nothing is cached', async () => {
+    vendor.mockImplementation(() => new Promise(() => undefined));
+
+    const models = await readKnownProviderModels({
+      provider: 'claude',
+      providerSettings: { claude: { enabled: true } },
+      apiKeys: globalKeys,
+    });
+
+    expect(models.length).toBeGreaterThan(0);
+    expect(models.every(model => model.provider === 'claude' && model.contextWindow! > 0)).toBe(true);
+  });
+
+  it('gives Codex the fast flag and the size from its saved list when nothing is cached', async () => {
+    vendor.mockImplementation(() => new Promise(() => undefined));
+    recordReportedList(
+      'openai-codex',
+      [{ rowId: 'openai-codex:gpt-6.2-sol', model: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol', supportsCodexFast: true }],
+      { cacheKey: 'key', persist: false },
+    );
+
+    const models = await readKnownProviderModels({
+      provider: 'openai-codex',
+      providerSettings: { 'openai-codex': { enabled: true } },
+      apiKeys: globalKeys,
+    });
+
+    expect(models.map(model => [model.id, model.supportsCodexFast, model.contextWindow]))
+      .toEqual([['openai-codex:gpt-6.2-sol', true, 500000]]);
+    expect(asked('openai-codex')).toEqual([]);
+  });
+
+  it('keeps the normal read for the Claude family, which never waits for a check', async () => {
+    const models = await readKnownProviderModels({
+      provider: 'claude-code',
+      providerSettings: {},
+      apiKeys: globalKeys,
+      workspacePath: '/project',
+    });
+
+    expect(models.map(model => model.id)).toEqual(['claude-code:model']);
+    expect(asked('claude-code')).toEqual([['claude-code', '/project', undefined, undefined]]);
   });
 });
 

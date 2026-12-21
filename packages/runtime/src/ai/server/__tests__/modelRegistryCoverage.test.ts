@@ -14,10 +14,12 @@ import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest';
 
 import { getAvailableEffortLevels, getRegisteredEffortLevels, resetModelEffortLevelsForTests } from '../effortLevels';
 import { ModelRegistry } from '../ModelRegistry';
+import { CLAUDE_MODELS, OPENAI_MODELS } from '../../modelConstants';
 import {
   configureDetectedModelCatalog,
   getCatalogState,
   recordReportedList,
+  registerDetectionSource,
   requestExplicitCheck,
   resetDetectedModelCatalogForTests,
 } from '../modelCatalog/detectedModelCatalog';
@@ -675,5 +677,155 @@ describe('LM Studio catalog', () => {
     expect(fetchMock.mock.calls[0][0]).toBe('http://host.example:5678/v1/models');
     expect(rows).toEqual([row('llama-3-8b', 'Llama 3 8b')]);
     expect(saveList).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cacheKey: 'http://host.example:5678' }));
+  });
+});
+
+describe('ModelRegistry.getKnownModels', () => {
+  // A message must not wait for a model check. In each test the vendor and every check source
+  // never answer, and the read must come back anyway, without asking either of them.
+  const never = () => new Promise<never>(() => undefined);
+  const detect = vi.fn(never);
+  const fetchMock = vi.fn(never);
+  const record = (rowId: string, extra: Partial<DetectedModelRecord> = {}): DetectedModelRecord =>
+    ({ rowId, model: rowId.slice(rowId.indexOf(':') + 1), displayName: rowId, ...extra });
+  const saveList = (provider: string, models: DetectedModelRecord[]) =>
+    recordReportedList(provider, models, { cacheKey: 'key', persist: false });
+  let fetchFresh: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    detect.mockClear();
+    fetchMock.mockClear();
+    vi.stubGlobal('fetch', fetchMock);
+    resetDetectedModelCatalogForTests();
+    configureDetectedModelCatalog({
+      persistence: { loadAll: () => ({ lists: [], firstSeen: [] }), saveList: () => undefined, saveFirstSeen: () => undefined },
+      getRetainedModelIds: () => [],
+      isAutoCheckEnabled: () => true,
+      onNewModels: () => undefined,
+      onListChanged: () => undefined,
+      onStatusChanged: () => undefined,
+    });
+    for (const provider of ['claude', 'openai', 'openai-codex', 'lmstudio', 'grok-build']) {
+      registerDetectionSource(provider, () => ({ provider, getCacheKey: () => 'key', detect }));
+    }
+    fetchFresh = vi.spyOn(registryInternals, 'fetchFreshModels').mockImplementation(never);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetDetectedModelCatalogForTests();
+  });
+
+  const startedNothing = () => {
+    expect(fetchFresh).not.toHaveBeenCalled();
+    expect(detect).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  };
+
+  it('serves the list of the last read', async () => {
+    const cached: AIModel[] = [{ id: 'grok-build:fast', name: 'Fast', provider: 'grok-build' }];
+    fetchFresh.mockResolvedValueOnce(cached);
+    await ModelRegistry.getModelsForProvider('grok-build', undefined);
+
+    expect(await ModelRegistry.getKnownModels('grok-build')).toEqual(cached);
+    expect(fetchFresh).toHaveBeenCalledOnce();
+    expect(detect).not.toHaveBeenCalled();
+  });
+
+  it('gives Claude Chat the built-in list with its sizes when no list is saved', async () => {
+    const rows = await ModelRegistry.getKnownModels('claude');
+
+    expect(rows[0]).toMatchObject({
+      id: `claude:${CLAUDE_MODELS[0].id}`,
+      provider: 'claude',
+      contextWindow: CLAUDE_MODELS[0].contextWindow,
+    });
+    expect(rows).toHaveLength(CLAUDE_MODELS.length);
+    startedNothing();
+  });
+
+  it('gives Claude Chat the saved list, with the sizes of the built-in table and the newest sizes for an unknown model', async () => {
+    const known = CLAUDE_MODELS[1];
+    saveList('claude', [record(`claude:${known.id}`), record('claude:claude-unlisted-9')]);
+
+    const rows = await ModelRegistry.getKnownModels('claude');
+
+    expect(rows.map((row) => [row.id, row.contextWindow])).toEqual([
+      [`claude:${known.id}`, known.contextWindow],
+      ['claude:claude-unlisted-9', CLAUDE_MODELS[0].contextWindow],
+    ]);
+    startedNothing();
+  });
+
+  it('gives OpenAI the built-in list when no list is saved, and the saved list when one is', async () => {
+    const builtIn = await ModelRegistry.getKnownModels('openai');
+    expect(builtIn[0]).toMatchObject({ id: `openai:${OPENAI_MODELS[0].id}`, contextWindow: OPENAI_MODELS[0].contextWindow });
+
+    saveList('openai', [record(`openai:${OPENAI_MODELS[1].id}`), record('openai:gpt-unlisted')]);
+    const saved = await ModelRegistry.getKnownModels('openai');
+
+    expect(saved.map((row) => [row.id, row.contextWindow])).toEqual([
+      [`openai:${OPENAI_MODELS[1].id}`, OPENAI_MODELS[1].contextWindow],
+      ['openai:gpt-unlisted', undefined],
+    ]);
+    startedNothing();
+  });
+
+  it('gives Codex the saved list with its fast flag and the built-in sizes', async () => {
+    saveList('openai-codex', [
+      record('openai-codex:gpt-6.2-sol', { supportsCodexFast: true }),
+      record('openai-codex:gpt-6.2-astra'),
+    ]);
+
+    const rows = await ModelRegistry.getKnownModels('openai-codex');
+
+    expect(rows.map((row) => [row.id, row.supportsCodexFast, row.contextWindow])).toEqual([
+      ['openai-codex:gpt-6.2-sol', true, 500000],
+      ['openai-codex:gpt-6.2-astra', undefined, 272000],
+    ]);
+    startedNothing();
+  });
+
+  it('gives Codex the built-in roster when no list is saved', async () => {
+    const rows = await ModelRegistry.getKnownModels('openai-codex');
+
+    expect(rows.find((row) => row.id === 'openai-codex:gpt-6.2-sol')).toMatchObject({ contextWindow: 500000 });
+    expect(rows.some((row) => row.supportsCodexFast)).toBe(false);
+    startedNothing();
+  });
+
+  it('gives LM Studio the saved list, and no rows when none is saved', async () => {
+    expect(await ModelRegistry.getKnownModels('lmstudio')).toEqual([]);
+
+    saveList('lmstudio', [record('lmstudio:llama-3-8b', { displayName: 'Llama 3 8b' })]);
+    expect(await ModelRegistry.getKnownModels('lmstudio')).toEqual([
+      { id: 'lmstudio:llama-3-8b', name: 'Llama 3 8b', provider: 'lmstudio', maxTokens: 4096, contextWindow: 4096 },
+    ]);
+    startedNothing();
+  });
+
+  it('gives the deprecated Codex ACP provider its own static list', async () => {
+    const rows = await ModelRegistry.getKnownModels('openai-codex-acp');
+
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((row) => row.provider === 'openai-codex-acp')).toBe(true);
+    startedNothing();
+  });
+
+  it('gives no rows for a provider whose rows carry no sizes, and for an extension agent', async () => {
+    saveList('grok-build', [record('grok-build:fast')]);
+
+    expect(await ModelRegistry.getKnownModels('grok-build')).toEqual([]);
+    expect(await ModelRegistry.getKnownModels('acme-agent' as AIProviderType)).toEqual([]);
+    startedNothing();
+  });
+
+  it('gives no rows, and does not throw, when the provider cannot read its list', async () => {
+    const { ClaudeProvider } = await import('../providers/ClaudeProvider');
+    vi.spyOn(ClaudeProvider, 'getKnownModels').mockImplementation(() => { throw new Error('unreadable'); });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    expect(await ModelRegistry.getKnownModels('claude')).toEqual([]);
+    expect(logged).toHaveBeenCalledOnce();
   });
 });

@@ -59,7 +59,8 @@ function source(detect: Detect, key = 'k1', provider = 'claude-code'): Detection
   };
 }
 
-// The module under test uses no timers, so one macrotask lets every pending promise step finish.
+// A run sets a 60-second timer (the deadline), but the sources here answer at once and the timer
+// never fires, so one macrotask lets every pending promise step finish.
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 interface Initial {
@@ -273,6 +274,28 @@ describe('saved list', () => {
 
     await runDetection(source([rec(OPUS)], 'k2'), T0 + 2 + SAVED_LIST_STALE_MS);
     expect(deps.persistence.saveList).toHaveBeenCalledTimes(3);
+  });
+
+  it('saves again at the next run when a save threw, because the store holds no copy of the list', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    deps.persistence.saveList.mockImplementationOnce(() => {
+      throw new Error('The disk is full');
+    });
+    const same = source([rec(OPUS)]);
+
+    // The save throws. The list is in use all the same.
+    const first = await runDetection(same, T0);
+    expect(idsOf(first.state.models)).toEqual([OPUS]);
+    expect(deps.persistence.saveList).toHaveBeenCalledTimes(1);
+
+    // Nothing changed, but the store has no copy, so the list is saved again.
+    await runDetection(same, T0 + 1);
+    expect(deps.persistence.saveList).toHaveBeenCalledTimes(2);
+
+    // That save worked, so the run after it saves nothing.
+    await runDetection(same, T0 + 2);
+    expect(deps.persistence.saveList).toHaveBeenCalledTimes(2);
+    expect(consoleError).toHaveBeenCalledTimes(1);
   });
 
   it('counts an effort-level change as a change', async () => {

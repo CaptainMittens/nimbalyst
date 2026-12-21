@@ -3,7 +3,8 @@ import { getAgentProviderModels } from '../../extensions/agentProviderModels';
 import { isModelEnabled, resolveProviderEnabled, type ProviderEnablement } from './modelEnablementFilter';
 import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
 import { withModelFamilies } from '@nimbalyst/runtime/ai/modelFamilies';
-import type { AIModel, AIProviderType } from '@nimbalyst/runtime/ai/server/types';
+import { LMSTUDIO_DEFAULT_BASE_URL } from '@nimbalyst/runtime/ai/server/providers/lmStudioDefaults';
+import { isClaudeCodeFamily, type AIModel, type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
 
 /**
  * "What models does this install offer": the enabled subset the desktop
@@ -70,8 +71,9 @@ export function buildEnabledProviders(
  * LM Studio base URL (a default when the user set none). The registry keeps one cache
  * slot per provider and serves it only to a read with an equal key and base URL. A read
  * that builds its config another way replaces the slot of the pickers, and the next
- * picker read asks the vendor again. So every read of the registry for a picker, or
- * for a lookup that must share the slot of a picker, builds its config here.
+ * picker read asks the vendor again. So every read of the registry for a picker, for
+ * Settings (`ai:getAllModels`), for a model check, or for a lookup that must share the
+ * slot of a picker, builds its config here.
  */
 export function registryModelsConfig(
   providerSettings: ProviderSettings,
@@ -79,18 +81,18 @@ export function registryModelsConfig(
 ): Record<string, string> {
   return {
     ...apiKeys,
-    lmstudio_url: providerSettings['lmstudio']?.baseUrl || 'http://127.0.0.1:8234',
+    lmstudio_url: providerSettings['lmstudio']?.baseUrl || LMSTUDIO_DEFAULT_BASE_URL,
   } as Record<string, string>;
 }
 
 /**
- * The models of one provider, read the way `listEnabledModels` reads them. Use it where
- * code needs one catalog, for example the context window of a session model. Do not read
- * the registry with the key of a run: that key is not the key of the pickers. A project
- * key replaces the global key, and LM Studio, OpenAI-compatible endpoints and Antigravity
- * get the text "not-required". A read with that key replaces the picker's cache slot.
- * This function does not look at the enabled flag: it reads a provider that the user
- * turned off, as the lookup of a model id needs.
+ * The models of one provider, read the way `listEnabledModels` reads them. This read can
+ * wait for a model check of the vendor, so code on the path of a message must not use it:
+ * that code uses `readKnownProviderModels`. Do not read the registry with the key of a run:
+ * that key is not the key of the pickers. A project key replaces the global key, and
+ * LM Studio, OpenAI-compatible endpoints and Antigravity get the text "not-required". A
+ * read with that key replaces the picker's cache slot. This function does not look at the
+ * enabled flag: it reads a provider that the user turned off.
  */
 export function readProviderModels(options: {
   provider: AIProviderType;
@@ -104,6 +106,27 @@ export function readProviderModels(options: {
     workspacePath,
     new Set([provider]),
   );
+}
+
+/**
+ * The models of one provider that the app knows right now, for code on the path of a
+ * message. Such code needs only the context window of a model and its Codex fast flag,
+ * and a message must never wait for a model check. This read starts no check and asks
+ * no vendor: it gives the list of the last picker read, else the saved list, else the
+ * built-in list (`ModelRegistry.getKnownModels`). A provider with none of these gives
+ * an empty list, and the caller uses its defaults.
+ *
+ * The Claude family keeps `readProviderModels`. Its own read never waits for a check:
+ * it takes the saved list and only asks for a background check.
+ */
+export function readKnownProviderModels(options: {
+  provider: AIProviderType;
+  providerSettings: ProviderSettings;
+  apiKeys: Record<string, unknown>;
+  workspacePath?: string;
+}): Promise<AIModel[]> {
+  if (isClaudeCodeFamily(options.provider)) return readProviderModels(options);
+  return ModelRegistry.getKnownModels(options.provider);
 }
 
 /**

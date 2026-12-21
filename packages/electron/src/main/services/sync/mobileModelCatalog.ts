@@ -12,6 +12,9 @@ import {
 } from '@nimbalyst/runtime/ai/modelLabels';
 import { CLAUDE_MODELS, OPENAI_MODELS, CLAUDE_CODE_VARIANTS_WITH_1M } from '@nimbalyst/runtime/ai/modelConstants';
 import { getCatalogState } from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
+// Loading this module registers the lookup that gives labels the name that Claude Code reported.
+// Without this line, the labels here depend on what else has loaded it first.
+import '@nimbalyst/runtime/ai/server/providers/claudeCode/claudeDetectedRows';
 import { AI_PROVIDER_TYPES, CLAUDE_CODE_VARIANTS, isAgentProvider } from '@nimbalyst/runtime/ai/server/types';
 import { normalizeCodexProviderConfig, stripTransientProviderFields } from '@nimbalyst/runtime/ai/server/utils/modelConfigUtils';
 import type { SyncedAvailableModel, SyncedProviderInfo } from '@nimbalyst/runtime/sync/types';

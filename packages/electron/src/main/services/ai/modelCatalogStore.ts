@@ -27,13 +27,16 @@ const detectedModelRecordSchema = z.object({
   supportsCodexFast: z.boolean().optional(),
 });
 
-/** A record with another `version` fails the check, so it counts as "no saved list". */
+/**
+ * A record with another `version`, or with no models, fails the check, so it
+ * counts as "no saved list". The catalog never saves an empty list.
+ */
 export const savedModelListSchema = z.object({
   version: z.literal(1),
   provider: z.string(),
   cacheKey: z.string(),
   refreshedAt: z.number(),
-  models: z.array(detectedModelRecordSchema),
+  models: z.array(detectedModelRecordSchema).min(1),
 });
 
 export const firstSeenRecordSchema = z.object({

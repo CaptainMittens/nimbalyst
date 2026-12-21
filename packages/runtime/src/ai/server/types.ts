@@ -451,9 +451,11 @@ export interface AIModel {
   status?: 'alpha' | 'beta' | 'deprecated' | 'active';
   capabilities?: AIModelCapabilities;
   /**
-   * Listed only because the user already selected it: discovery did not find
-   * the model under an authenticated provider, so a new turn would fail. Kept
-   * so a revoked credential never silently erases a selection (#916).
+   * Listed only because the user already uses the model: discovery did not
+   * find it. For OpenCode this means that the provider of the model is not
+   * connected, so a new turn fails. For the other providers it means that the
+   * tool no longer lists the model, and a turn on it can still work. Kept so a
+   * revoked credential or a changed list never silently erases a selection (#916).
    */
   unavailable?: boolean;
   /**

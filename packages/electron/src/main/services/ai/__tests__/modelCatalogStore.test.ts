@@ -128,6 +128,20 @@ describe('createModelCatalogPersistence', () => {
     expect(warn).toHaveBeenCalledTimes(2);
   });
 
+  // The catalog never saves an empty list. A hand-edited file with one must count as no saved
+  // list, so the provider shows its built-in rows instead of an empty picker.
+  it('skips a saved list that holds no models, with one warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const persistence = createModelCatalogPersistence(
+      memory({
+        lists: { 'claude-code': savedList('claude-code', { models: [] }), openai: savedList('openai') },
+        firstSeen: {},
+      })
+    );
+    expect(persistence.loadAll().lists).toEqual([savedList('openai')]);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it('treats a missing file as empty', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     expect(createModelCatalogPersistence(memory({})).loadAll()).toEqual({ lists: [], firstSeen: [] });

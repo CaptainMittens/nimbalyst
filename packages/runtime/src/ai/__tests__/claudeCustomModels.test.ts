@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   behavesAsVariantForModelId,
   resolveClaudeModelPicker,
@@ -69,6 +69,26 @@ describe('withClaudeCustomModels', () => {
       const models = await withClaudeCustomModels('claude-code', detectedRows, '/ws', detectedModels);
       expect(idsOf(models)).toEqual(['claude-code:claude-mythos-5-2']);
       expect(models[0].name).toBe('Claude Agent · Mythos 5.2');
+    });
+
+    it('keeps a custom row that the user uses, next to the detected row of the same model', async () => {
+      usePicker([{ model: 'claude-mythos-5-2', label: 'My Mythos' }]);
+      const models = await withClaudeCustomModels('claude-code', detectedRows, '/ws', detectedModels, () => ['claude-code:custom/claude-mythos-5-2']);
+      expect(idsOf(models)).toEqual(['claude-code:custom/claude-mythos-5-2', 'claude-code:claude-mythos-5-2']);
+      expect(models[0].name).toBe('Claude Agent · My Mythos');
+    });
+
+    it('still drops a custom row that the user does not use, when another id is in use', async () => {
+      usePicker([{ model: 'claude-mythos-5-2' }]);
+      const models = await withClaudeCustomModels('claude-code', detectedRows, '/ws', detectedModels, () => ['claude-code:custom/Fast', 'claude-code:sonnet']);
+      expect(idsOf(models)).toEqual(['claude-code:claude-mythos-5-2']);
+    });
+
+    it('asks which ids the user uses only when a custom row clashes with a detected model', async () => {
+      const used = vi.fn(() => ['claude-code:custom/Fast']);
+      usePicker([{ model: 'Fast' }]);
+      await withClaudeCustomModels('claude-code', detectedRows, '/ws', detectedModels, used);
+      expect(used).not.toHaveBeenCalled();
     });
 
     it('compares the model names without regard to case', async () => {

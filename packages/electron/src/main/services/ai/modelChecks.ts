@@ -9,13 +9,12 @@ import {
   RUN_TIMEOUT_MS,
 } from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
 import type { ModelSourceStatus } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
-import { LMSTUDIO_DEFAULT_BASE_URL } from '@nimbalyst/runtime/ai/server/providers/lmStudioDefaults';
 import { AI_PROVIDER_TYPES, type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
 import { isProviderCredentialKey } from '../../../shared/providerCredentials';
 import type { SettingKey } from '../../../shared/settings/keys';
 import { getAgentProviderRegistry } from '../../extensions/AgentProviderRegistry';
 import { withTimeout } from '../../utils/gitUncommittedFiles';
-import { buildEnabledProviders } from './enabledModelCatalog';
+import { buildEnabledProviders, registryModelsConfig } from './enabledModelCatalog';
 
 /**
  * When the model checks of the providers run: once at app start, on a click, and
@@ -282,12 +281,10 @@ export function createModelChecksDeps(settings: ModelChecksSettings): ModelCheck
       const id = provider as AIProviderType;
       ModelRegistry.clearCache(id);
       // The registry picks this provider's key from the keys. There is no project,
-      // because a check is about this install.
+      // because a check is about this install. The config is the one of the pickers,
+      // so the read refreshes the slot that they use.
       await ModelRegistry.getAllModels(
-        {
-          ...settings.getApiKeys(),
-          lmstudio_url: settings.getProviderSettings()['lmstudio']?.baseUrl || LMSTUDIO_DEFAULT_BASE_URL,
-        },
+        registryModelsConfig(settings.getProviderSettings(), settings.getApiKeys()),
         undefined,
         new Set([id])
       );

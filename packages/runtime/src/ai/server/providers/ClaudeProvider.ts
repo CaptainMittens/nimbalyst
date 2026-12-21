@@ -16,7 +16,7 @@ import {
   ModelIdentifier
 } from '../types';
 import { CLAUDE_MODELS, DEFAULT_MODELS } from '../../modelConstants';
-import { runDetection } from '../modelCatalog/detectedModelCatalog';
+import { getCatalogState, runDetection } from '../modelCatalog/detectedModelCatalog';
 import { ModelDetectionError, type DetectedModelRecord } from '../modelCatalog/types';
 import { buildUserMessageAddition } from './documentContextUtils';
 import { decodeJsonStringPrefix, findJsonStringEnd } from './jsonStringFragment';
@@ -58,6 +58,11 @@ function claudeModelFromRecord(record: DetectedModelRecord): AIModel {
     maxTokens: sizes.maxTokens,
     contextWindow: sizes.contextWindow
   };
+}
+
+/** The rows of a saved list, or the built-in list while no list is saved. */
+function claudeModelsFromList(models: DetectedModelRecord[] | null): AIModel[] {
+  return models ? models.map(claudeModelFromRecord) : builtInClaudeModels();
 }
 
 /**
@@ -1028,7 +1033,16 @@ export class ClaudeProvider extends BaseAIProvider {
       getCacheKey: () => `api|${client.baseURL}`,
       detect: () => listClaudeModels(client)
     });
-    return state.models ? state.models.map(claudeModelFromRecord) : builtInClaudeModels();
+    return claudeModelsFromList(state.models);
+  }
+
+  /**
+   * The models that are known without a call: the saved list of the shared catalog,
+   * else the built-in list. It starts no check and waits for nothing. The read of a
+   * message uses it, because a message must not wait for the API.
+   */
+  static getKnownModels(): AIModel[] {
+    return claudeModelsFromList(getCatalogState('claude').models);
   }
 
   /**

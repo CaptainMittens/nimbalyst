@@ -233,6 +233,8 @@ import { resetPushOutcomeWarnings } from '@nimbalyst/runtime/sync/pushOutcome';
 // The handler reads the model catalog through the real registry. Only the vendor fetch is
 // replaced, so a test sees the questions that reach the vendor.
 beforeEach(() => {
+  // A reset, not a clear: a test can make the vendor never answer, and the next test must not inherit that.
+  mocks.vendor.mockReset();
   mocks.globalKeys = {};
   ModelRegistry.clearCache();
   vi.spyOn(ModelRegistry as any, "fetchFreshModels").mockImplementation(mocks.vendor);
@@ -341,12 +343,14 @@ describe("MessageStreamingHandler Codex speed", () => {
     ["gpt-6.3", "other", undefined],
     ["gpt-6.2", "priority", undefined],
     ["gpt-6.1", "default", undefined],
-  ])("checks %s against the current catalog before applying %s", async (model, tier, expected) => {
+  ])("checks %s against the catalog that the picker read before applying %s", async (model, tier, expected) => {
     mocks.providerFactory.getProvider.mockReturnValue(null);
     mocks.vendor.mockResolvedValueOnce([
       { id: "openai-codex:gpt-6.3", supportsCodexFast: true },
       { id: "openai-codex:gpt-6.2" },
     ]);
+    // The picker read the catalog earlier. The turn takes the models of that read.
+    await ModelRegistry.getModelsForProvider("openai-codex", "/workspace");
     const provider = new RecordingProvider();
     await runTurn({
       session: openCodeSession({
@@ -367,20 +371,16 @@ describe("MessageStreamingHandler model catalog read", () => {
     mocks.providerFactory.getProvider.mockReturnValue(null);
   });
 
-  // The pickers read the catalog with the global keys. A read with any other key replaces
-  // the picker's cache slot, and the next picker read asks the vendor again. The key of a
-  // run is such a key: a project key replaces the global key, so it must not reach the vendor.
-  it("reads the catalog of the session provider with the global key, not the key of the project", async () => {
-    mocks.globalKeys = { openai: "sk-global" };
-    const getApiKeyForProvider = vi.fn(() => "sk-project");
+  // A message never waits for a model check. The catalog is empty here and the vendor never
+  // answers, so a turn that waited for the vendor would never start.
+  it("runs the turn at once when the catalog is empty and the vendor never answers", async () => {
+    mocks.vendor.mockImplementation(() => new Promise(() => undefined));
+    const provider = new RecordingProvider();
 
-    await runTurn({
-      session: openCodeSession({ id: "catalog-key", provider: "openai-codex", model: "openai-codex:gpt-6.3" }),
-      provider: new RecordingProvider(),
-      service: { getApiKeyForProvider },
-    });
+    await runTurn({ session: openCodeSession({ id: "cold-catalog" }), provider });
 
-    expect(mocks.vendor).toHaveBeenCalledExactlyOnceWith("openai-codex", "/workspace", "sk-global", undefined);
+    expect(provider.requestContexts).toHaveLength(1);
+    expect(mocks.vendor).not.toHaveBeenCalled();
   });
 });
 
