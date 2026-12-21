@@ -39,9 +39,10 @@ export const MAX_AGENT_PROVIDERS_PER_EXTENSION = 4;
  *                contribution's `models` array. Use when the provider
  *                supports a small, stable set of models.
  * - `dynamic` -- the provider exposes a `listModels()` method on its
- *                protocol implementation. The host calls it lazily and
- *                caches the result for the session. Use when the set of
- *                models depends on user credentials or remote discovery.
+ *                protocol implementation. The host calls it in the
+ *                background after the provider becomes active, and keeps
+ *                the last good list. Use when the set of models depends
+ *                on user credentials or remote discovery.
  */
 export type AiAgentProviderModelDiscovery = 'static' | 'dynamic';
 
@@ -167,10 +168,11 @@ export interface AiAgentProviderContribution {
   modelDiscovery: AiAgentProviderModelDiscovery;
 
   /**
-   * Static model list. Used when `modelDiscovery` is `'static'`;
-   * ignored when `modelDiscovery` is `'dynamic'` (the host calls
-   * `listModels()` on the protocol instead). Validators may still
-   * require a non-empty array when `modelDiscovery === 'static'`.
+   * Static model list. Used when `modelDiscovery` is `'static'`.
+   * When `modelDiscovery` is `'dynamic'`, the host calls `listModels()`
+   * on the protocol instead, and shows this list only until the first
+   * check succeeds. Validators may still require a non-empty array when
+   * `modelDiscovery === 'static'`.
    */
   models: AiAgentProviderModel[];
 

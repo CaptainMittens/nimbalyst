@@ -1,0 +1,402 @@
+// @vitest-environment node
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AiAgentProviderContribution, ExtensionManifest } from '@nimbalyst/extension-sdk';
+import {
+  checkProvider,
+  configureDetectedModelCatalog,
+  getCatalogState,
+  hasDetectionSource,
+  recordReportedList,
+  resetDetectedModelCatalogForTests,
+} from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
+import {
+  getAgentProviderRegistry,
+  type AgentProviderEntry,
+  type AgentProviderStatus,
+} from '../AgentProviderRegistry';
+import { getAgentProviderModels, registerAgentProviderModelSource } from '../agentProviderModels';
+import {
+  __getBridgeForTests,
+  installExtensionAgentBridge,
+  uninstallExtensionAgentBridge,
+} from '../extensionAgentBridge';
+
+/**
+ * The host (the process that runs the extension) is the one fake here. The
+ * registry, the catalog, the model source and the bridge are the real code, so a
+ * test sees what reaches the extension and what the picker gets back.
+ */
+const host = vi.hoisted(() => ({
+  request: vi.fn(),
+  startModule: vi.fn(),
+  getState: vi.fn(),
+}));
+vi.mock('../PrivilegedExtensionHost', () => ({ getPrivilegedExtensionHost: () => host }));
+vi.mock('../../utils/logger', () => ({
+  logger: { main: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } },
+}));
+
+const EXTENSION = 'com.acme.agents';
+const PROVIDER = 'acme-agent';
+
+let autoCheck = true;
+const saveList = vi.fn();
+const onListChanged = vi.fn();
+
+beforeEach(() => {
+  autoCheck = true;
+  host.request.mockReset();
+  host.startModule.mockReset();
+  host.getState.mockReset();
+  saveList.mockReset();
+  onListChanged.mockReset();
+  resetDetectedModelCatalogForTests();
+  configureDetectedModelCatalog({
+    persistence: { loadAll: () => ({ lists: [], firstSeen: [] }), saveList, saveFirstSeen: vi.fn() },
+    getRetainedModelIds: () => [],
+    isAutoCheckEnabled: () => autoCheck,
+    onNewModels: vi.fn(),
+    onListChanged,
+    onStatusChanged: vi.fn(),
+  });
+  getAgentProviderRegistry().__resetForTests();
+  installExtensionAgentBridge({ resolveActiveWorkspacePath: () => '/workspace' });
+});
+
+afterEach(() => {
+  uninstallExtensionAgentBridge();
+  getAgentProviderRegistry().__resetForTests();
+  resetDetectedModelCatalogForTests();
+});
+
+/** Put an agent in the real registry, as the extension scan does, and return the stored entry. */
+function registerAgent(
+  status: AgentProviderStatus = 'active',
+  contribution: Partial<AiAgentProviderContribution> = {},
+  version = '1.2.0'
+): AgentProviderEntry {
+  getAgentProviderRegistry().register({
+    extensionId: EXTENSION,
+    contributionId: PROVIDER,
+    manifest: {
+      id: EXTENSION,
+      name: 'Acme',
+      version,
+      contributions: { backendModules: [{ id: 'acme-server' }] },
+    } as unknown as ExtensionManifest,
+    contribution: {
+      id: PROVIDER,
+      displayName: 'Acme Agent',
+      platform: 'acme',
+      backendModuleId: 'acme-server',
+      modelDiscovery: 'dynamic',
+      models: [],
+      ...contribution,
+    },
+    backendModuleId: 'acme-server',
+    extensionPath: '/extensions/acme',
+    status,
+  });
+  return getAgentProviderRegistry().get(EXTENSION, PROVIDER)!;
+}
+
+/** The extension answers `listModels` with these models, and every other call with nothing. */
+function extensionLists(...models: unknown[]): void {
+  host.request.mockImplementation(async ({ method }: { method: string }) =>
+    method === 'listModels' ? models : undefined
+  );
+}
+
+/** Wait until a check that started in the background has ended. */
+const checkEnds = () =>
+  vi.waitFor(() => {
+    const { checking, checkedAt } = getCatalogState(PROVIDER).status;
+    expect(checking).toBe(false);
+    expect(checkedAt).not.toBeNull();
+  });
+
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+const alpha = { id: 'alpha', name: 'Alpha' };
+const beta = { id: 'beta', name: 'Beta' };
+
+describe('getAgentProviderModels', () => {
+  it('gives the manifest models of a static agent, even when the catalog holds a list for it', () => {
+    const entry = registerAgent('active', {
+      modelDiscovery: 'static',
+      models: [{ id: 'acme-agent:fast', name: 'Fast' }],
+    });
+    recordReportedList(PROVIDER, [{ rowId: 'acme-agent:live', model: 'live', displayName: 'Live' }], {
+      cacheKey: 'key',
+      persist: false,
+    });
+
+    expect(getAgentProviderModels(entry)).toEqual([{ id: 'acme-agent:fast', name: 'Fast' }]);
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['unknown', 'someday'],
+  ])('counts a %s modelDiscovery as static', (_label, modelDiscovery) => {
+    const entry = registerAgent('active', {
+      modelDiscovery: modelDiscovery as never,
+      models: [{ id: 'acme-agent:fast', name: 'Fast' }],
+    });
+    recordReportedList(PROVIDER, [{ rowId: 'acme-agent:live', model: 'live', displayName: 'Live' }], {
+      cacheKey: 'key',
+      persist: false,
+    });
+
+    expect(getAgentProviderModels(entry)).toEqual([{ id: 'acme-agent:fast', name: 'Fast' }]);
+  });
+
+  it('gives a static agent with no models an empty list, not a default row', () => {
+    const entry = registerAgent('active', { modelDiscovery: 'static', models: undefined as never });
+
+    expect(getAgentProviderModels(entry)).toEqual([]);
+  });
+
+  it('gives the manifest models of a dynamic agent before its first check', () => {
+    const entry = registerAgent('registered', { models: [{ id: 'acme-agent:fast', name: 'Fast' }] });
+
+    expect(getAgentProviderModels(entry)).toEqual([{ id: 'acme-agent:fast', name: 'Fast' }]);
+  });
+
+  it('gives one default row when a dynamic agent has no manifest models, so the first session can start', () => {
+    const entry = registerAgent('registered', { models: [] });
+
+    // The row id names the provider, as every picker id does: a session reads its provider from it.
+    expect(getAgentProviderModels(entry)).toEqual([{ id: 'acme-agent:default', name: 'Acme Agent (default)' }]);
+  });
+
+  it('names the default row after the provider id when the manifest has no display name', () => {
+    const entry = registerAgent('registered', { displayName: '' });
+
+    expect(getAgentProviderModels(entry)).toEqual([{ id: 'acme-agent:default', name: 'acme-agent (default)' }]);
+  });
+
+  it('gives the detected list of a dynamic agent after a check, not its manifest models', () => {
+    const entry = registerAgent('active', { models: [{ id: 'acme-agent:fast', name: 'Fast' }] });
+    recordReportedList(
+      PROVIDER,
+      [
+        { rowId: 'acme-agent:alpha', model: 'alpha', displayName: 'Alpha' },
+        { rowId: 'acme-agent:beta', model: 'beta', displayName: 'Beta' },
+      ],
+      { cacheKey: 'key', persist: false }
+    );
+
+    expect(getAgentProviderModels(entry)).toEqual([
+      { id: 'acme-agent:alpha', name: 'Alpha' },
+      { id: 'acme-agent:beta', name: 'Beta' },
+    ]);
+  });
+});
+
+describe('the model source of a dynamic agent', () => {
+  it('starts a check at once without waiting for the extension, and lists what it reports', async () => {
+    const entry = registerAgent();
+    let answer!: (models: unknown) => void;
+    const reply = new Promise((resolve) => (answer = resolve));
+    host.request.mockImplementation(() => reply);
+
+    registerAgentProviderModelSource(entry, __getBridgeForTests());
+    try {
+      // The call came back while the extension had not answered.
+      expect(hasDetectionSource(PROVIDER)).toBe(true);
+      expect(getCatalogState(PROVIDER).status.checking).toBe(true);
+      expect(getAgentProviderModels(entry)).toEqual([{ id: 'acme-agent:default', name: 'Acme Agent (default)' }]);
+      await vi.waitFor(() => expect(host.request).toHaveBeenCalledTimes(1));
+    } finally {
+      // A reply that never comes would hold the catalog's queue of background checks for the next tests.
+      answer([alpha]);
+    }
+    await checkEnds();
+
+    expect(getAgentProviderModels(entry)).toEqual([{ id: 'acme-agent:alpha', name: 'Alpha' }]);
+  });
+
+  it('asks the extension through the host, for its own module, with a time limit and no permission', async () => {
+    const entry = registerAgent();
+    extensionLists(alpha);
+
+    registerAgentProviderModelSource(entry, __getBridgeForTests());
+    await checkEnds();
+
+    expect(host.request).toHaveBeenCalledTimes(1);
+    expect(host.request).toHaveBeenCalledWith({
+      extensionId: EXTENSION,
+      moduleId: 'acme-server',
+      workspacePath: '/workspace',
+      method: 'listModels',
+      params: {},
+      requiredPermission: null,
+      timeoutMs: 10_000,
+    });
+    expect(host.startModule).not.toHaveBeenCalled();
+  });
+
+  it('records each model under the provider id, and saves the list under the extension id and version', async () => {
+    const entry = registerAgent('active', {}, '1.2.0');
+    extensionLists(alpha, beta);
+
+    registerAgentProviderModelSource(entry, __getBridgeForTests());
+    await checkEnds();
+
+    expect(getCatalogState(PROVIDER).models).toEqual([
+      { rowId: 'acme-agent:alpha', model: 'alpha', displayName: 'Alpha' },
+      { rowId: 'acme-agent:beta', model: 'beta', displayName: 'Beta' },
+    ]);
+    expect(saveList).toHaveBeenCalledTimes(1);
+    expect(saveList).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: PROVIDER, cacheKey: 'com.acme.agents@1.2.0' })
+    );
+  });
+
+  it('reads the extension version at each check, so an update gets a new cache key', async () => {
+    const entry = registerAgent('active', {}, '1.2.0');
+    extensionLists(alpha);
+    registerAgentProviderModelSource(entry, __getBridgeForTests());
+    await checkEnds();
+
+    registerAgent('active', {}, '2.0.0');
+    await checkProvider(PROVIDER);
+
+    expect(saveList).toHaveBeenLastCalledWith(
+      expect.objectContaining({ provider: PROVIDER, cacheKey: 'com.acme.agents@2.0.0' })
+    );
+  });
+
+  it('keeps one provider prefix when the extension already lists prefixed ids', async () => {
+    const entry = registerAgent();
+    extensionLists({ id: 'acme-agent:alpha', name: 'Alpha' });
+
+    registerAgentProviderModelSource(entry, __getBridgeForTests());
+    await checkEnds();
+
+    expect(getCatalogState(PROVIDER).models).toEqual([
+      { rowId: 'acme-agent:alpha', model: 'acme-agent:alpha', displayName: 'Alpha' },
+    ]);
+  });
+
+  it('returns the models in one fixed order, so a second check that lists them differently reports no change', async () => {
+    const entry = registerAgent();
+    extensionLists(beta, alpha);
+    registerAgentProviderModelSource(entry, __getBridgeForTests());
+    await checkEnds();
+    expect(getAgentProviderModels(entry).map((model) => model.id)).toEqual(['acme-agent:alpha', 'acme-agent:beta']);
+
+    extensionLists(alpha, beta);
+    const second = await checkProvider(PROVIDER);
+
+    expect(second.changed).toBe(false);
+    // Only the first check found a new list.
+    expect(onListChanged).toHaveBeenCalledTimes(1);
+    expect(onListChanged).toHaveBeenCalledWith(PROVIDER);
+  });
+
+  it('never calls the extension for an agent that is not active, and never starts its module', async () => {
+    const entry = registerAgent('pending-consent');
+
+    registerAgentProviderModelSource(entry, __getBridgeForTests());
+    await checkEnds();
+
+    expect(host.request).not.toHaveBeenCalled();
+    expect(host.startModule).not.toHaveBeenCalled();
+    expect(getCatalogState(PROVIDER).status).toMatchObject({
+      state: 'check-failed',
+      message: 'The extension agent is not running',
+    });
+    // The picker keeps what it had.
+    expect(getAgentProviderModels(entry)).toEqual([{ id: 'acme-agent:default', name: 'Acme Agent (default)' }]);
+  });
+
+  it.each([
+    ['an extension with no listModels method', 'Unknown method: listModels', 'The extension does not list its models'],
+    ['a module that is not running', 'module not running: com.acme.agents/acme-server', 'module not running: com.acme.agents/acme-server'],
+  ])('fails the check with a plain message for %s', async (_label, thrown, message) => {
+    const entry = registerAgent();
+    host.request.mockRejectedValue(new Error(thrown));
+
+    registerAgentProviderModelSource(entry, __getBridgeForTests());
+    await checkEnds();
+
+    expect(getCatalogState(PROVIDER).status).toMatchObject({ state: 'check-failed', message });
+  });
+
+  it('fails the check when the extension returns models the app cannot read, and keeps the list in use', async () => {
+    const entry = registerAgent();
+    extensionLists(alpha);
+    registerAgentProviderModelSource(entry, __getBridgeForTests());
+    await checkEnds();
+
+    extensionLists({ id: 7 }, { name: 'No id' });
+    const second = await checkProvider(PROVIDER);
+
+    expect(second.changed).toBe(false);
+    expect(second.state.status).toMatchObject({
+      state: 'check-failed',
+      message: 'The extension returned models in a format the app cannot read',
+    });
+    expect(getAgentProviderModels(entry)).toEqual([{ id: 'acme-agent:alpha', name: 'Alpha' }]);
+  });
+
+  it('checks again at each activation, and not while auto-check is off, although a click still checks', async () => {
+    const entry = registerAgent();
+    extensionLists(alpha);
+
+    registerAgentProviderModelSource(entry, __getBridgeForTests());
+    await checkEnds();
+    registerAgentProviderModelSource(entry, __getBridgeForTests());
+    await vi.waitFor(() => expect(host.request).toHaveBeenCalledTimes(2));
+    await checkEnds();
+
+    autoCheck = false;
+    host.request.mockClear();
+    registerAgentProviderModelSource(entry, __getBridgeForTests());
+    await settle();
+    expect(host.request).not.toHaveBeenCalled();
+
+    await checkProvider(PROVIDER);
+    expect(host.request).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('when an extension agent becomes active', () => {
+  const initialize = () =>
+    __getBridgeForTests().initialize({
+      extensionId: EXTENSION,
+      contributionId: PROVIDER,
+      sessionId: 'session-1',
+      config: {} as never,
+    });
+
+  beforeEach(() => {
+    host.startModule.mockResolvedValue({ state: { status: 'running' } });
+  });
+
+  it('starts a model check for a dynamic agent', async () => {
+    registerAgent('registered');
+    extensionLists(alpha);
+
+    await initialize();
+    await checkEnds();
+
+    expect(getAgentProviderRegistry().get(EXTENSION, PROVIDER)?.status).toBe('active');
+    expect(getCatalogState(PROVIDER).models).toEqual([
+      { rowId: 'acme-agent:alpha', model: 'alpha', displayName: 'Alpha' },
+    ]);
+  });
+
+  it('starts no check and registers no source for a static agent', async () => {
+    registerAgent('registered', { modelDiscovery: 'static', models: [{ id: 'acme-agent:fast', name: 'Fast' }] });
+    extensionLists(alpha);
+
+    await initialize();
+    await settle();
+
+    expect(getAgentProviderRegistry().get(EXTENSION, PROVIDER)?.status).toBe('active');
+    expect(hasDetectionSource(PROVIDER)).toBe(false);
+    expect(host.request.mock.calls.map(([call]) => call.method)).toEqual(['initialize']);
+  });
+});

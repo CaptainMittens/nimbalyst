@@ -1,0 +1,105 @@
+import { z } from 'zod';
+import type { AiAgentProviderModel } from '@nimbalyst/extension-sdk';
+import {
+  getCatalogState,
+  registerDetectionSource,
+  requestBackgroundCheck,
+} from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
+import { inRowIdOrder } from '@nimbalyst/runtime/ai/server/modelCatalog/recordOrder';
+import type { DetectedModelRecord } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
+import type { ExtensionAgentBridge } from '@nimbalyst/runtime/ai/server/providers/ExtensionAgentProvider';
+import { getAgentProviderRegistry, type AgentProviderEntry } from './AgentProviderRegistry';
+
+/**
+ * The models of an extension agent, for every place that reads them: the model
+ * pickers, the model lookups and the phone catalog. Read them here and never from
+ * `contribution.models`, so that all of them agree.
+ *
+ * - A `static` agent, an agent with no `modelDiscovery`, and an agent with a
+ *   value that the app does not know: the manifest `models`.
+ * - A `dynamic` agent lists its own models. The list that a check detected, else
+ *   the manifest `models` when it has some, else one default row. The default row
+ *   lets the user start the first session. A check cannot run before then,
+ *   because a check never starts the extension.
+ */
+
+/**
+ * The id that the picker shows for a model of this provider: `<provider id>:<model id>`.
+ * A session reads its provider from that prefix, and the catalog tags its rows by it.
+ * An id that has the prefix already keeps it.
+ */
+function pickerId(providerId: string, modelId: string): string {
+  const prefix = `${providerId}:`;
+  return modelId.startsWith(prefix) ? modelId : prefix + modelId;
+}
+
+export function getAgentProviderModels(entry: AgentProviderEntry): AiAgentProviderModel[] {
+  const manifestModels = entry.contribution.models ?? [];
+  if (entry.contribution.modelDiscovery !== 'dynamic') return manifestModels;
+
+  const detected = getCatalogState(entry.contributionId).models;
+  if (detected) return detected.map(({ rowId, displayName }) => ({ id: rowId, name: displayName }));
+  if (manifestModels.length > 0) return manifestModels;
+
+  const label = entry.contribution.displayName || entry.contributionId;
+  return [{ id: pickerId(entry.contributionId, 'default'), name: `${label} (default)` }];
+}
+
+/** What an extension answers to `listModels`. It comes from code that is not the app's, so the app checks its shape. */
+const listedModels = z.array(z.object({ id: z.string().min(1), name: z.string().min(1) }));
+
+async function detectModels(
+  entry: AgentProviderEntry,
+  bridge: Pick<ExtensionAgentBridge, 'listModels'>
+): Promise<DetectedModelRecord[]> {
+  if (!bridge.listModels) throw new Error('The app cannot ask this extension agent for its models');
+  const reply = await bridge.listModels({
+    extensionId: entry.extensionId,
+    contributionId: entry.contributionId,
+  });
+  const listed = listedModels.safeParse(reply);
+  if (!listed.success) throw new Error('The extension returned models in a format the app cannot read');
+  // The catalog compares two lists in order. The extension may list the same models in another
+  // order at the next check, and that must not read as a change.
+  return inRowIdOrder(
+    listed.data.map(({ id, name }) => ({
+      rowId: pickerId(entry.contributionId, id),
+      model: id,
+      displayName: name,
+    }))
+  );
+}
+
+/**
+ * Make a `dynamic` agent a source of the model catalog, and start its first check.
+ * The bridge calls this when the agent becomes active, so the module runs and the
+ * user has approved it. The provider id is the contribution id, which is the id
+ * that the registry and the pickers use for this agent.
+ *
+ * The check runs in the background and nothing waits for it. It goes through the
+ * catalog's queue of background checks (age 0: a check at every activation). That
+ * queue keeps the checks one after another and skips them while auto-check is off.
+ * A click on "Check now" still checks.
+ *
+ * `bridge` is the bridge that asks the extension. It comes in as an argument so that
+ * this file does not load the runtime provider, which the readers of the models do
+ * not need. A bridge that cannot list models makes the check fail with a message.
+ */
+export function registerAgentProviderModelSource(
+  entry: AgentProviderEntry,
+  bridge: Pick<ExtensionAgentBridge, 'listModels'>
+): void {
+  const { extensionId, contributionId: providerId } = entry;
+  registerDetectionSource(providerId, () => {
+    // Read the registry again at each check: a rescan may have put a new version in its place.
+    const current = getAgentProviderRegistry().get(extensionId, providerId) ?? entry;
+    return {
+      provider: providerId,
+      // A saved list belongs to one version of one extension. The version is the `version`
+      // field of the manifest that the registry holds.
+      getCacheKey: () => `${extensionId}@${current.manifest.version}`,
+      detect: () => detectModels(current, bridge),
+    };
+  });
+  requestBackgroundCheck(providerId, 0);
+}

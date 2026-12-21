@@ -1,7 +1,13 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AiAgentProviderContribution, ExtensionManifest } from '@nimbalyst/extension-sdk';
 import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
+import {
+  recordReportedList,
+  resetDetectedModelCatalogForTests,
+} from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
 import type { AIProviderType } from '@nimbalyst/runtime/ai/server/types';
+import { getAgentProviderRegistry } from '../../../extensions/AgentProviderRegistry';
 import { listEnabledModels, readProviderModels } from '../enabledModelCatalog';
 
 // Grok Build, Cursor Agent and Antigravity ask the machine whether their tool is installed,
@@ -132,5 +138,69 @@ describe('readProviderModels', () => {
     });
 
     expect(vendor.mock.calls.map(([name]) => name)).toEqual(['claude']);
+  });
+});
+
+/**
+ * An extension agent that lists its own models (`dynamic`) gets its picker rows from the list
+ * that the catalog detected. The registry and the catalog are the real ones.
+ */
+describe('listEnabledModels with an extension agent', () => {
+  const register = (contribution: Record<string, unknown>) =>
+    getAgentProviderRegistry().register({
+      extensionId: 'com.acme.agents',
+      contributionId: 'acme-agent',
+      manifest: { id: 'com.acme.agents', version: '1.0.0' } as unknown as ExtensionManifest,
+      contribution: {
+        id: 'acme-agent',
+        displayName: 'Acme Agent',
+        modelDiscovery: 'dynamic',
+        models: [],
+        ...contribution,
+      } as unknown as AiAgentProviderContribution,
+      backendModuleId: 'acme-server',
+      extensionPath: '/extensions/acme',
+      status: 'active',
+    });
+
+  const agentRows = async () => {
+    const { models } = await listEnabledModels({ providerSettings: {}, apiKeys: {} });
+    // The registry types only the built-in provider ids. An extension id is valid at runtime.
+    return models.filter(model => (model.provider as string) === 'acme-agent').map(({ id, name }) => ({ id, name }));
+  };
+
+  afterEach(() => {
+    getAgentProviderRegistry().__resetForTests();
+    resetDetectedModelCatalogForTests();
+  });
+
+  it('lists the detected models of a dynamic agent, not its manifest models', async () => {
+    register({ models: [{ id: 'acme-agent:manifest', name: 'From the manifest' }] });
+    recordReportedList(
+      'acme-agent',
+      [{ rowId: 'acme-agent:live', model: 'live', displayName: 'Live' }],
+      { cacheKey: 'com.acme.agents@1.0.0', persist: false }
+    );
+
+    expect(await agentRows()).toEqual([{ id: 'acme-agent:live', name: 'Live' }]);
+  });
+
+  it('lists the manifest models of a dynamic agent before its first check, and one default row when it has none', async () => {
+    register({ models: [{ id: 'acme-agent:manifest', name: 'From the manifest' }] });
+    expect(await agentRows()).toEqual([{ id: 'acme-agent:manifest', name: 'From the manifest' }]);
+
+    register({ models: [] });
+    expect(await agentRows()).toEqual([{ id: 'acme-agent:default', name: 'Acme Agent (default)' }]);
+  });
+
+  it('lists the manifest models of a static agent, although the catalog holds a list under its id', async () => {
+    register({ modelDiscovery: 'static', models: [{ id: 'acme-agent:manifest', name: 'From the manifest' }] });
+    recordReportedList(
+      'acme-agent',
+      [{ rowId: 'acme-agent:live', model: 'live', displayName: 'Live' }],
+      { cacheKey: 'com.acme.agents@1.0.0', persist: false }
+    );
+
+    expect(await agentRows()).toEqual([{ id: 'acme-agent:manifest', name: 'From the manifest' }]);
   });
 });

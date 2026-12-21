@@ -1,5 +1,6 @@
 import { getProviderCredentials } from '../../credentials/providerCredentials';
 import { getAgentProviderRegistry } from '../../../extensions/AgentProviderRegistry';
+import { getAgentProviderModels } from '../../../extensions/agentProviderModels';
 import { safeHandle } from '../../../utils/ipcRegistry';
 import { getWindowIdForWindow, resolveActiveWorkspacePathForWindowId } from '../../../window/windowState';
 import { getAgentWorkflowService } from '../../AgentWorkflowService';
@@ -112,7 +113,7 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
     // Append extension-contributed agent provider models (see ai:getModels).
     for (const agentEntry of getAgentProviderRegistry().list()) {
       if (agentEntry.status === 'denied') continue;
-      for (const m of agentEntry.contribution.models ?? []) {
+      for (const m of getAgentProviderModels(agentEntry)) {
         allModels.push({
           id: m.id,
           name: m.name,

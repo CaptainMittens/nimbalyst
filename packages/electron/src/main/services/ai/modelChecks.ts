@@ -13,6 +13,7 @@ import { LMSTUDIO_DEFAULT_BASE_URL } from '@nimbalyst/runtime/ai/server/provider
 import { AI_PROVIDER_TYPES, type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
 import { isProviderCredentialKey } from '../../../shared/providerCredentials';
 import type { SettingKey } from '../../../shared/settings/keys';
+import { getAgentProviderRegistry } from '../../extensions/AgentProviderRegistry';
 import { withTimeout } from '../../utils/gitUncommittedFiles';
 import { buildEnabledProviders } from './enabledModelCatalog';
 
@@ -251,12 +252,28 @@ export interface ModelChecksSettings {
   isAutoCheckEnabled(): boolean;
 }
 
+/**
+ * The extension agents that run now and have registered a source, in id order. The
+ * built-in providers come from the settings, and an extension agent has no setting
+ * of that kind, so without this the start-up pass and a click on "Check now" would
+ * never reach it. An agent that does not run has nothing to list, and a check never
+ * starts it.
+ */
+function activeExtensionProvidersWithSource(): string[] {
+  const ids = getAgentProviderRegistry()
+    .list()
+    .filter((entry) => entry.status === 'active' && hasDetectionSource(entry.contributionId))
+    .map((entry) => entry.contributionId);
+  return [...new Set(ids)].sort();
+}
+
 /** The dependencies of the checks for the running app, built from its settings. */
 export function createModelChecksDeps(settings: ModelChecksSettings): ModelChecksDeps {
   return {
     enabledProviders: () => {
       const providers = buildEnabledProviders(settings.getProviderSettings(), settings.getApiKeys());
-      return (Object.keys(providers) as AIProviderType[]).filter((provider) => providers[provider].enabled);
+      const builtIn = (Object.keys(providers) as AIProviderType[]).filter((provider) => providers[provider].enabled);
+      return [...builtIn, ...activeExtensionProvidersWithSource()];
     },
     isAutoCheckEnabled: () => settings.isAutoCheckEnabled(),
     refreshRegistryProvider: async (provider) => {

@@ -66,6 +66,14 @@
  * falling back to the active window's workspace path resolved at install
  * time. Sessions targeting a contribution before any workspace is open are
  * rejected with `BridgeError('extension-agent-no-workspace')`.
+ *
+ * Model lists
+ * -----------
+ * `listModels` is the one call that never starts the module. It serves the model
+ * check of a `dynamic` provider (`agentProviderModels.ts`), and a check must not
+ * raise the consent prompt for a provider that the user has not used. So it asks
+ * only an `active` entry. When an entry becomes `active`, the bridge registers the
+ * provider as a model source and starts its first check in the background.
  */
 
 import type {
@@ -73,6 +81,7 @@ import type {
   ExtensionAgentProvider as _ExtensionAgentProviderType, // type-only, for documentation
 } from '@nimbalyst/runtime/ai/server/providers/ExtensionAgentProvider';
 import { setExtensionAgentBridge } from '@nimbalyst/runtime/ai/server/providers/ExtensionAgentProvider';
+import type { AiAgentProviderModel } from '@nimbalyst/extension-sdk';
 import type {
   ProviderConfig,
   ProviderCapabilities,
@@ -92,6 +101,13 @@ import {
   type ModuleHandle,
 } from './PrivilegedExtensionHost';
 import { toBackendHistory } from './extensionAgentHistory';
+import { registerAgentProviderModelSource } from './agentProviderModels';
+
+/**
+ * How long `listModels` waits for the extension. A hung extension must not hold a
+ * model check. The catalog has its own, longer limit for a whole run.
+ */
+const LIST_MODELS_TIMEOUT_MS = 10_000;
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -274,6 +290,11 @@ async function ensureModuleStarted(
   switch (handle.state.status) {
     case 'running':
       registry.updateStatus(entry.extensionId, entry.contributionId, 'active');
+      // A `dynamic` agent lists its own models. The module runs now and the user approved
+      // it, so its model check can start. It runs in the background and nothing waits for it.
+      if (entry.contribution.modelDiscovery === 'dynamic') {
+        registerAgentProviderModelSource(entry, bridge);
+      }
       return;
     case 'denied':
       registry.updateStatus(entry.extensionId, entry.contributionId, 'denied');
@@ -584,6 +605,31 @@ const bridge: ExtensionAgentBridge = {
       // Extension manifests do not declare a measured usage protocol yet.
       contextReporting: 'none',
     };
+  },
+
+  async listModels(args): Promise<AiAgentProviderModel[]> {
+    const entry = requireEntry(args.extensionId, args.contributionId);
+    // A model check must never start the module or raise the consent prompt, so this
+    // does not call `ensureModuleStarted`. Only a provider that already runs can list.
+    if (entry.status !== 'active') throw new Error('The extension agent is not running');
+    const { backendModuleId } = findBackendModule(entry);
+    const workspacePath = resolveWorkspacePath();
+    try {
+      return await getPrivilegedExtensionHost().request<AiAgentProviderModel[]>({
+        extensionId: entry.extensionId,
+        moduleId: backendModuleId,
+        workspacePath,
+        method: 'listModels',
+        params: {},
+        requiredPermission: null,
+        timeoutMs: LIST_MODELS_TIMEOUT_MS,
+      });
+    } catch (err) {
+      // A module that does not export `listModels` answers "Unknown method".
+      const message = err instanceof Error ? err.message : String(err);
+      if (/Unknown method/i.test(message)) throw new Error('The extension does not list its models');
+      throw err;
+    }
   },
 };
 

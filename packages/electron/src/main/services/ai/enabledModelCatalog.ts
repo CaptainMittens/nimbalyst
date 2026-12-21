@@ -1,4 +1,5 @@
 import { getAgentProviderRegistry } from '../../extensions/AgentProviderRegistry';
+import { getAgentProviderModels } from '../../extensions/agentProviderModels';
 import { isModelEnabled, resolveProviderEnabled, type ProviderEnablement } from './modelEnablementFilter';
 import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
 import { withModelFamilies } from '@nimbalyst/runtime/ai/modelFamilies';
@@ -147,7 +148,7 @@ export async function listEnabledModels(options: {
     if (agentEntry.contribution.icon) {
       providerIcons[agentEntry.contributionId] = agentEntry.contribution.icon;
     }
-    const contributed = (agentEntry.contribution.models ?? []).map(m => ({
+    const contributed = getAgentProviderModels(agentEntry).map(m => ({
       id: m.id, name: m.name, provider: agentEntry.contributionId as AIProviderType,
     }));
     models.push(...withModelFamilies(contributed, () => true));

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AiAgentProviderContribution, ExtensionManifest } from '@nimbalyst/extension-sdk';
 import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
 import {
   configureDetectedModelCatalog,
@@ -13,6 +14,7 @@ import {
 import type { DetectedModelRecord, DetectionSource } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
 import { SAVED_CREDENTIAL } from '../../../../shared/providerCredentials';
 import type { SettingKey } from '../../../../shared/settings/keys';
+import { getAgentProviderRegistry, type AgentProviderStatus } from '../../../extensions/AgentProviderRegistry';
 import {
   checkNow,
   createModelChecksDeps,
@@ -614,6 +616,83 @@ describe('createModelChecksDeps', () => {
       new Set(['openai-codex'])
     );
     expect(clear.mock.invocationCallOrder[0]).toBeLessThan(read.mock.invocationCallOrder[0]);
+  });
+});
+
+describe('createModelChecksDeps with extension agents', () => {
+  // OpenAI Codex is the one built-in provider that is on. The three that default to "on when
+  // installed" are set off, so the test does not look at the machine.
+  const settings = {
+    getProviderSettings: () => ({
+      'claude-code': { enabled: false },
+      'claude-code-cli': { enabled: false },
+      'openai-codex': { enabled: true },
+      'grok-build': { enabled: false },
+      'cursor-agent': { enabled: false },
+      'antigravity-gemini-agent': { enabled: false },
+    }),
+    getApiKeys: () => ({}),
+    isAutoCheckEnabled: () => true,
+  };
+
+  /** An extension agent in the real registry, with a source when it has registered one. */
+  function extensionAgent(id: string, status: AgentProviderStatus, hasSource: boolean, extensionId = 'com.acme.agents') {
+    getAgentProviderRegistry().register({
+      extensionId,
+      contributionId: id,
+      manifest: {} as unknown as ExtensionManifest,
+      contribution: { id } as unknown as AiAgentProviderContribution,
+      backendModuleId: 'acme-server',
+      extensionPath: '/extensions/acme',
+      status,
+    });
+    return hasSource ? withSource(id) : undefined;
+  }
+
+  afterEach(() => getAgentProviderRegistry().__resetForTests());
+
+  it('lists an active extension agent that has a source, after the built-in providers and in id order', () => {
+    extensionAgent('zeta-agent', 'active', true);
+    extensionAgent('acme-agent', 'active', true);
+    extensionAgent('quiet-agent', 'active', false);
+    extensionAgent('idle-agent', 'registered', true);
+    extensionAgent('asked-agent', 'pending-consent', true);
+    extensionAgent('denied-agent', 'denied', true);
+
+    expect(createModelChecksDeps(settings).enabledProviders()).toEqual(['openai-codex', 'acme-agent', 'zeta-agent']);
+  });
+
+  it('lists an id once when two extensions contribute it', () => {
+    extensionAgent('acme-agent', 'active', true, 'com.acme.one');
+    extensionAgent('acme-agent', 'active', true, 'com.acme.two');
+
+    expect(createModelChecksDeps(settings).enabledProviders()).toEqual(['openai-codex', 'acme-agent']);
+  });
+
+  it('checks such an agent once when a click names no provider, and leaves an agent with no source alone', async () => {
+    autoCheck = false;
+    const acme = extensionAgent('acme-agent', 'active', true)!;
+    extensionAgent('quiet-agent', 'active', false);
+    vi.spyOn(ModelRegistry, 'clearCache').mockImplementation(() => undefined);
+    const read = vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([]);
+
+    const statuses = await checkNow(createModelChecksDeps(settings));
+
+    expect(acme.detect).toHaveBeenCalledTimes(1);
+    // Only the built-in provider read the registry again. No extension agent did.
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith(expect.anything(), undefined, new Set(['openai-codex']));
+    expect(statuses).toContainEqual(expect.objectContaining({ provider: 'acme-agent', origin: 'fresh' }));
+  });
+
+  it('checks such an agent once in the start-up pass', async () => {
+    const acme = extensionAgent('acme-agent', 'active', true)!;
+    vi.spyOn(ModelRegistry, 'clearCache').mockImplementation(() => undefined);
+    vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([]);
+
+    await runStartupChecks(createModelChecksDeps(settings));
+
+    expect(acme.detect).toHaveBeenCalledTimes(1);
   });
 });
 
