@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Claude Code chats now continue automatically when a resumed background agent finishes its work
 - Exporting an animation while it is still opening no longer saves an empty animation over your earlier export
 - An organization setup you discard with the header close no longer comes back the next time you open it when your account list finished loading just after the discard
 - A session with an agent harness no longer has every tool call denied while the machine is busy; the harness check now waits up to 10 seconds instead of 2 before it gives up
