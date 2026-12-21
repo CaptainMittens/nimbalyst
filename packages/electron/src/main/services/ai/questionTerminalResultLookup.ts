@@ -11,6 +11,7 @@
 import { getCodexToolLookupAliases } from '@nimbalyst/runtime/ai/server/toolLookupIds';
 import { database } from '../../database/PGLiteDatabaseWorker';
 import { hasTerminalizedAskUserQuestion } from './askUserQuestionFallbackResolution';
+import { collectCalls } from '../pageCitations/citableRawRows';
 
 export async function hasPersistedTerminalResult(sessionId: string, toolUseId: string): Promise<boolean> {
   // Both writers build the row with JSON.stringify, so the key/value pair is
@@ -48,4 +49,41 @@ export async function isInteractivePromptClosed(sessionId: string, promptId: str
     if (await hasPersistedTerminalResult(sessionId, id)) return true;
   }
   return false;
+}
+
+/**
+ * Tells whether a session has a saved AskUserQuestion call with this id
+ *
+ * A Claude Code session saves the call in its raw `claude-code` assistant row, as
+ * a `tool_use` block named `mcp__nimbalyst__AskUserQuestion`. Older rows of the
+ * `nimbalyst_tool_use` and `ask_user_question_request` types count too.
+ *
+ * Args:
+ *     sessionId::string
+ *         The session that owns the question.
+ *     questionId::string
+ *         The tool-use id of the question call.
+ *
+ * Returns:
+ *     Promise<boolean>
+ *         True when a saved row holds an AskUserQuestion call with this id.
+ */
+export async function hasPersistedAskUserQuestion(sessionId: string, questionId: string): Promise<boolean> {
+  // LIKE only narrows the rows. The parse below is the exact check.
+  const { rows } = await database.query<{ content: string }>(
+    `SELECT content FROM ai_agent_messages
+     WHERE session_id = $1
+       AND content LIKE '%AskUserQuestion%'
+       AND content LIKE $2`,
+    [sessionId, `%${JSON.stringify(questionId)}%`],
+  );
+  return rows.some((row) => {
+    try {
+      const calls = new Map<string, { toolName: string; args: Record<string, unknown> }>();
+      collectCalls(JSON.parse(row.content), calls);
+      return calls.get(questionId)?.toolName === 'AskUserQuestion';
+    } catch {
+      return false;
+    }
+  });
 }

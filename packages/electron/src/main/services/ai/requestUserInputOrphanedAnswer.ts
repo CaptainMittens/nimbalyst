@@ -24,7 +24,7 @@ import {
 } from './askUserQuestionFallbackResolution';
 import { isLeadTurnPending } from './drainFollowUp';
 import { hasPersistedTerminalResult } from './questionTerminalResultLookup';
-import { endReleasedWait, whenWaitReleaseSettles } from './waitRelease';
+import { endReleasedWait, isWaitReleased, whenWaitReleaseSettles } from './waitRelease';
 import { hasLiveInteractivePrompt } from '../../mcp/tools/interactivePromptLiveness';
 import { getQueuedPromptsStore } from '../RepositoryManager';
 import type { QueuedPrompt } from '../PGLiteQueuedPromptsStore';
@@ -236,16 +236,18 @@ export async function startLateAnswerTurn(args: {
       drive: drive && workspacePath ? () => drive(sessionId, workspacePath, reason) : undefined,
     });
 
-  // The old turn of a released session can still unwind. A release of a turn that
-  // had already ended gets no unwind signal, so wait only when the provider reports a turn.
-  if (isLeadTurnPending(sessionId)) await whenWaitReleaseSettles(sessionId);
+  // The old turn of a released session can still unwind. Wait for its end, so its
+  // post-loop finishes before the new turn clears the mark. The wait stops after 10 s.
+  if (isWaitReleased(sessionId)) await whenWaitReleaseSettles(sessionId);
 
   // A turn is running or blocked on another prompt (the answer was for an
   // older card). Resuming would abort that turn, since sendMessage replaces
   // the running request; the answer is queued for when it ends (NIM-7649).
+  // A released session keeps `waiting_for_input`, which holds a `session-idle`
+  // drive forever. Its old turn has no process, so its answer goes as `send-now`.
   if (shouldQueueAnswerUntilTurnEnds(sessionId)) {
     console.warn(`[SessionHandlers] Prompt ${promptId} has no live waiter but the turn is still running; queuing the answer: ${sessionId}`);
-    await queueAnswer('session-idle').catch((err) => console.error(`[SessionHandlers] Failed to queue the answer for ${promptId}: ${err}`));
+    await queueAnswer(isWaitReleased(sessionId) ? 'send-now' : 'session-idle').catch((err) => console.error(`[SessionHandlers] Failed to queue the answer for ${promptId}: ${err}`));
     return;
   }
 

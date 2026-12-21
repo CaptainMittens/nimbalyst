@@ -1398,7 +1398,8 @@ export function initVoiceModeListeners(): () => void {
   cleanups.push(
     window.electronAPI.onAIStreamResponse((data: any) => {
       if (!isVoiceActive()) return;
-      if (!data.isComplete) return;
+      // A wait release parks the turn. The task is not finished; the resumed turn ends it.
+      if (!data.isComplete || data.waitReleased) return;
 
       const cb = getVoiceAgentTaskCompleteCallback();
       if (cb) cb(data);

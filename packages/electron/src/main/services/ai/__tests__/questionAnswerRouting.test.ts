@@ -91,7 +91,7 @@ import { registerAskUserQuestionAnswerHandler } from '../ipc/registerAskUserQues
 import { configureLateAnswerWindow, configureRequestUserInputResume, LATE_ANSWER_PREAMBLE, settleOrphanedRequestUserInput, takeLateAnswersForRunningTurn } from '../requestUserInputOrphanedAnswer';
 import { deliverMobilePromptResponse } from '../MobilePromptDelivery';
 import { registerInteractivePromptHandlers } from '../ipc/registerInteractivePromptHandlers';
-import { configureWaitRelease, endReleasedWait, isWaitReleased, noteReleasedTurnUnwound, registerReleasableWait, resetWaitRelease } from '../waitRelease';
+import { configureWaitRelease, endReleasedWait, isWaitReleased, noteReleasedTurnUnwound, registerReleasableWait, resetWaitRelease, WAIT_RELEASE_SETTLE_TIMEOUT_MS } from '../waitRelease';
 import { clearLiveInteractivePrompt, noteLiveInteractivePrompt } from '../../../mcp/tools/interactivePromptLiveness';
 import { openPrompt } from '../openPromptRegistry';
 import { setSessionPendingPrompt } from '../pendingPromptPersistence';
@@ -136,7 +136,7 @@ const answerQuestion = (sendMessageHandler: (...args: unknown[]) => unknown, que
 };
 
 /** Releases the wait of the current session through the real module, with fakes for the app side */
-function releaseSession() {
+function releaseSession({ unwinding = false }: { unwinding?: boolean } = {}) {
   const setIdle = vi.fn(async () => {});
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   configureWaitRelease({
@@ -148,6 +148,8 @@ function releaseSession() {
   registerReleasableWait(sid, 'toolu_q', () => clearLiveInteractivePrompt(sid));
   vi.advanceTimersByTime(5 * 60_000);
   vi.useRealTimers();
+  // The old turn ends right after the release, unless the test holds it open.
+  if (!unwinding) noteReleasedTurnUnwound(sid);
   return { setIdle };
 }
 
@@ -410,7 +412,6 @@ describe('a late answer on a released session', () => {
   const settle = () => new Promise((resolve) => setImmediate(resolve));
 
   it('starts one new turn with the question and the answer, and refuses a second click', async () => { // spec tests 5 and 6
-    // No unwind signal comes here: the provider reports no turn, so the answer must not wait for one.
     releaseSession();
     const sendMessageHandler = vi.fn();
     expect(await answerQuestion(sendMessageHandler, 'toolu_q')).toEqual({ success: true });
@@ -425,7 +426,7 @@ describe('a late answer on a released session', () => {
   });
 
   it('holds an answer that arrives while the release unwinds, then starts exactly one turn', async () => { // spec test 7
-    releaseSession();
+    releaseSession({ unwinding: true });
     h.providerInstance = { isLeadBusy: () => true };
     const sendMessageHandler = vi.fn();
     const answered = answerQuestion(sendMessageHandler, 'toolu_q');
@@ -438,6 +439,37 @@ describe('a late answer on a released session', () => {
     await settle();
     expect(sendMessageHandler).toHaveBeenCalledTimes(1);
     expect(h.queued.size).toBe(0);
+  });
+
+  it('waits for the old turn to unwind even when the provider reports no turn', async () => {
+    releaseSession({ unwinding: true });
+    const sendMessageHandler = vi.fn();
+    const answered = answerQuestion(sendMessageHandler, 'toolu_q');
+    for (let tick = 0; tick < 5; tick += 1) await settle();
+    expect(sendMessageHandler).not.toHaveBeenCalled();
+    noteReleasedTurnUnwound(sid);
+    expect(await answered).toEqual({ success: true });
+    await settle();
+    expect(sendMessageHandler).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues the answer to start at once when the old turn takes too long to unwind', async () => {
+    releaseSession({ unwinding: true });
+    h.providerInstance = { isLeadBusy: () => true };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const sendMessageHandler = vi.fn();
+      const answered = answerQuestion(sendMessageHandler, 'toolu_q');
+      await settle();
+      await vi.advanceTimersByTimeAsync(WAIT_RELEASE_SETTLE_TIMEOUT_MS);
+      expect(await answered).toEqual({ success: true });
+      expect(sendMessageHandler).not.toHaveBeenCalled();
+      expect(h.queued.size).toBe(1);
+      // The session still shows `waiting_for_input`, so only a send-now drive runs the answer.
+      expect(drive).toHaveBeenCalledWith(sid, '/ws', 'send-now');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

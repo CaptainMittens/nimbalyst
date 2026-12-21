@@ -245,6 +245,21 @@ describe('voice listen timeout wiring', () => {
 });
 
 describe('voice event queue wiring', () => {
+  it('does not report a turn that a wait release parked as a finished task', async () => {
+    const streamHandlers: Array<(data: unknown) => void> = [];
+    (window as unknown as { electronAPI: { onAIStreamResponse: unknown } }).electronAPI.onAIStreamResponse =
+      vi.fn((handler: (data: unknown) => void) => { streamHandlers.push(handler); return () => {}; });
+    const { voice, dispose } = await boot();
+    const taskComplete = vi.fn();
+    voice.registerVoiceAgentTaskCompleteCallback(taskComplete);
+    try {
+      streamHandlers.forEach((handler) => handler({ sessionId: ASKING_SESSION, isComplete: true, waitReleased: true }));
+      expect(taskComplete).not.toHaveBeenCalled();
+      streamHandlers.forEach((handler) => handler({ sessionId: ASKING_SESSION, isComplete: true }));
+      expect(taskComplete).toHaveBeenCalledExactlyOnceWith({ sessionId: ASKING_SESSION, isComplete: true });
+    } finally { voice.registerVoiceAgentTaskCompleteCallback(null); dispose(); }
+  });
+
   it('retries a completion when ordinary assistant playback drains', async () => {
     const { voice, dispose } = await boot();
     let playing = true;

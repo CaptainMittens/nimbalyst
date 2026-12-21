@@ -14,7 +14,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const { getProvider, reservePromptAnswer, dbQuery, getSession, lateAnswer, endWait, listenerCount } = vi.hoisted(() => ({
   getProvider: vi.fn(),
   reservePromptAnswer: vi.fn(() => true),
-  dbQuery: vi.fn(async (): Promise<{ rows: Array<{ id: string }> }> => ({ rows: [] })),
+  dbQuery: vi.fn(async (_sql: string, _params?: unknown[]): Promise<{ rows: Array<{ content: string }> }> => ({ rows: [] })),
   getSession: vi.fn(),
   lateAnswer: vi.fn(async () => 'resumed'),
   endWait: vi.fn(async (_id: string) => true),
@@ -142,21 +142,50 @@ describe('respondToInteractivePrompt and a harness ask', () => {
   });
 });
 
+/** The raw `claude-code` assistant row that production saves for an AskUserQuestion call. */
+const QUESTION_ROW = {
+  content: JSON.stringify({
+    type: 'assistant',
+    message: {
+      id: 'msg_1',
+      type: 'message',
+      role: 'assistant',
+      model: 'claude-opus-5-5',
+      content: [{
+        type: 'tool_use',
+        id: PROMPT_ID,
+        name: 'mcp__nimbalyst__AskUserQuestion',
+        input: { questions: [{ question: 'Q', header: 'Next step', multiSelect: false, options: [] }] },
+      }],
+    },
+  }),
+};
+
+/** Returns the saved rows that hold every LIKE pattern of a SELECT, as the database does. */
+function selectLike(sql: string, params: unknown[] = [], saved: Array<{ content: string }>) {
+  if (!sql.trim().startsWith('SELECT')) return [];
+  const patterns = [...sql.matchAll(/LIKE '([^']*)'/g)].map((match) => match[1]!)
+    .concat(params.filter((param): param is string => typeof param === 'string' && param.includes('%')));
+  return saved.filter((row) => patterns.every((pattern) => pattern.split('%').every((part) => row.content.includes(part))));
+}
+
 describe('respondToInteractivePrompt and a question with no live waiter', () => {
   const answer = (response: Record<string, unknown> = { answers: { Q: 'A' } }) => AIService.prototype.respondToInteractivePrompt.call({}, {
     sessionId: SESSION_ID, promptId: PROMPT_ID, promptType: 'ask_user_question_request',
     response, respondedBy: 'desktop',
   });
   const cancelled = { answers: {}, cancelled: true };
+  let savedRows: Array<{ content: string }> = [];
   beforeEach(() => {
     vi.clearAllMocks();
     listenerCount.mockReturnValue(0);
     reservePromptAnswer.mockReturnValue(true);
     getSession.mockResolvedValue({ id: SESSION_ID, provider: 'claude-code', workspacePath: '/ws' });
     getProvider.mockReturnValue({});
-    dbQuery.mockResolvedValue({ rows: [{ id: 'saved-request' }] });
+    savedRows = [QUESTION_ROW];
+    dbQuery.mockImplementation(async (sql: string, params?: unknown[]) => ({ rows: selectLike(sql, params, savedRows) }));
   });
-  afterEach(() => { dbQuery.mockResolvedValue({ rows: [] }); });
+  afterEach(() => { dbQuery.mockReset(); dbQuery.mockResolvedValue({ rows: [] }); });
 
   it('starts the session again with the answer of a parent session', async () => { // spec test 9
     expect(await answer()).toEqual({ success: true });
@@ -166,8 +195,8 @@ describe('respondToInteractivePrompt and a question with no live waiter', () => 
     }]]);
   });
 
-  it('keeps Question not found for an id with no saved question row', async () => { // Ruling B
-    dbQuery.mockResolvedValue({ rows: [] });
+  it('keeps Question not found for an id with no saved question row', async () => {
+    savedRows = [];
     expect(await answer()).toEqual({ success: false, error: 'Question not found' });
     expect(lateAnswer).not.toHaveBeenCalled();
   });
@@ -187,6 +216,12 @@ describe('respondToInteractivePrompt and a question with no live waiter', () => 
     expect(await answer(cancelled)).toEqual({ success: true });
     expect(endWait).toHaveBeenCalledExactlyOnceWith(SESSION_ID);
     expect(lateAnswer).not.toHaveBeenCalled();
+  });
+
+  it('does not end the wait for a cancel of an id with no saved question row', async () => {
+    savedRows = [];
+    expect(await answer(cancelled)).toEqual({ success: false, error: 'Question not found' });
+    expect(endWait).not.toHaveBeenCalled();
   });
 
   it('does not end the wait for an answer that is not cancelled, on a session of another provider', async () => {

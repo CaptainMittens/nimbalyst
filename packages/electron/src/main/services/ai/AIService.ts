@@ -111,6 +111,7 @@ import { publishQueuedPromptClaim } from './queuedPromptClaimEvents';
 import { broadcastStoppedPrompts } from './stopSessionQueuedWork';
 import { canDispatchIntoDrain, isLeadTurnPending } from './drainFollowUp';
 import { endReleasedWait, isWaitReleased } from './waitRelease';
+import { hasPersistedAskUserQuestion } from './questionTerminalResultLookup';
 import { configureLateAnswerWindow, resumeWithLateAskUserQuestionAnswer } from './requestUserInputOrphanedAnswer';
 import { wireWaitRelease } from './waitReleaseWiring';
 import { hasLiveInteractivePrompt } from '../../mcp/tools/interactivePromptLiveness';
@@ -906,16 +907,7 @@ export class AIService {
         ? provider.resolveAskUserQuestion(promptId, response.answers || response, sessionId, respondedBy)
         : false;
 
-      const { rows: askRequestRows } = await database.query<{ id: string }>(
-        `SELECT id
-         FROM ai_agent_messages
-         WHERE session_id = $1
-           AND content LIKE '%"type":"ask_user_question_request"%'
-           AND content LIKE $2
-         LIMIT 1`,
-        [sessionId, `%"questionId":"${promptId}"%`]
-      );
-      const hasPersistedQuestionRequest = askRequestRows.length > 0;
+      const hasPersistedQuestion = await hasPersistedAskUserQuestion(sessionId, promptId);
 
       const askUserQuestionChannel = `ask-user-question-response:${sessionId}:${promptId}`;
       const hasAskUserQuestionWaiter = ipcMain.listenerCount(askUserQuestionChannel) > 0;
@@ -943,10 +935,10 @@ export class AIService {
 
       // A question that no live waiter holds (its Claude Code process was released
       // while it waited) gets the answer as one new turn. Only `claude-code` does this,
-      // and only for a question with a saved request row. An unknown id stays "not found".
+      // and only for a question with a saved call row. An unknown id stays "not found".
       if (
         !resolved && !hasAskUserQuestionWaiter && !hasSessionFallbackWaiter
-        && hasPersistedQuestionRequest && !response.cancelled && session.provider === 'claude-code'
+        && hasPersistedQuestion && !response.cancelled && session.provider === 'claude-code'
       ) {
         const outcome = await resumeWithLateAskUserQuestionAnswer({
           sessionId,
@@ -960,12 +952,15 @@ export class AIService {
       }
 
       // A cancel that no live waiter took ends the wait of a released session.
-      // It does nothing for a session with no release mark.
-      if (!resolved && !hasAskUserQuestionWaiter && !hasSessionFallbackWaiter && response.cancelled) {
+      // It does nothing for a session with no release mark or for an unknown id.
+      if (
+        !resolved && !hasAskUserQuestionWaiter && !hasSessionFallbackWaiter
+        && hasPersistedQuestion && response.cancelled
+      ) {
         await endReleasedWait(sessionId);
       }
 
-      return resolved || hasAskUserQuestionWaiter || hasSessionFallbackWaiter || hasPersistedQuestionRequest
+      return resolved || hasAskUserQuestionWaiter || hasSessionFallbackWaiter || hasPersistedQuestion
         ? { success: true }
         : { success: false, error: 'Question not found' };
     }

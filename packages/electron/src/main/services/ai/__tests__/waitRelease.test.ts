@@ -13,11 +13,12 @@ const app = vi.hoisted(() => ({
   updateActivity: vi.fn(async () => {}),
   interruptSession: vi.fn(async () => {}),
   info: vi.fn(),
+  warn: vi.fn(),
 }));
 vi.mock('../../SettingsService', () => ({ getSettingsService: () => ({ get: (key: string) => (key === 'ai.waitReleaseMinutes' ? app.minutes : undefined) }) }));
 vi.mock('@nimbalyst/runtime/ai/server', () => ({ ProviderFactory: { getProvider: app.getProvider } }));
 vi.mock('@nimbalyst/runtime/ai/server/SessionStateManager', () => ({ getSessionStateManager: () => ({ updateActivity: app.updateActivity, interruptSession: app.interruptSession }) }));
-vi.mock('../../../utils/logger', () => ({ logger: { main: { info: app.info, warn: vi.fn(), error: vi.fn() } } }));
+vi.mock('../../../utils/logger', () => ({ logger: { main: { info: app.info, warn: app.warn, error: vi.fn() } } }));
 
 const MIN = 60_000;
 const QUIET = { toolCallsInFlight: 1, runningTaskToolUseIds: [] as Array<string | undefined>, pendingUserInteraction: false, teammateWork: false };
@@ -275,6 +276,17 @@ describe('wireWaitRelease', () => {
     expect(app.interruptSession).not.toHaveBeenCalled(); // spec test 10: no session:interrupted at the release
     expect(await endReleasedWait('w1')).toBe(true);
     expect(app.interruptSession).toHaveBeenCalledWith('w1');
+  });
+
+  it('logs a failed write of the streaming flag', async () => {
+    app.getProvider.mockReturnValue({ getWaitReleaseFacts: () => QUIET, releaseWaitingTurn: vi.fn() });
+    app.updateActivity.mockRejectedValueOnce(new Error('db closed'));
+    app.minutes = 5;
+    wireWaitRelease();
+    question('w3');
+    vi.advanceTimersByTime(5 * MIN);
+    await vi.waitFor(() => expect(app.warn).toHaveBeenCalledWith('[WaitRelease] Could not clear the streaming flag of w3: Error: db closed'));
+    expect(isWaitReleased('w3')).toBe(true);
   });
 
   it('leaves a session of another provider alone', () => { // rule 1

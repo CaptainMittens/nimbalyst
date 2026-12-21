@@ -269,6 +269,8 @@ export async function handleAskUserQuestion(
       // A released wait takes the waiter down and does nothing else: the
       // process is gone, so no result goes back, and the question stays open
       // with its waiting marks until a late answer resumes the session.
+      // The promise of this MCP call never settles, on purpose: the `claude`
+      // process that made the call is closed, and the transport drops the request.
       if (reason === "wait-released") {
         console.log(
           `[MCP Server] AskUserQuestion settled via ${source}: questionId=${questionId}`

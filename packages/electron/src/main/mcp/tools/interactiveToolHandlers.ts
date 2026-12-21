@@ -1539,7 +1539,9 @@ export async function handleRequestUserInput(
       clearPendingInteractiveWaiter(sessionKey);
       // A released wait takes the waiter down and does nothing else: no result
       // goes back, and the form keeps its waiting marks until a late answer
-      // resumes the session.
+      // resumes the session. The promise of this MCP call never settles, on
+      // purpose: the `claude` process that made the call is closed, and the
+      // transport drops the request.
       if (reason === 'wait-released') {
         if (sessionId) clearLiveInteractivePrompt(sessionId);
         console.log(

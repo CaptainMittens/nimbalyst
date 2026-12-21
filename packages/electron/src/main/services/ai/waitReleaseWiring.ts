@@ -52,7 +52,9 @@ export function wireWaitRelease(): void {
       provider.releaseWaitingTurn();
     },
     setNotStreaming: (sessionId) => {
-      void getSessionStateManager().updateActivity({ sessionId, isStreaming: false });
+      void getSessionStateManager().updateActivity({ sessionId, isStreaming: false }).catch((error) => {
+        logger.main.warn(`[WaitRelease] Could not clear the streaming flag of ${sessionId}: ${String(error)}`);
+      });
     },
     setIdle: (sessionId) => getSessionStateManager().interruptSession(sessionId),
     log: (line) => logger.main.info(line),
