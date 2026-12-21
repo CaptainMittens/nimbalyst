@@ -224,7 +224,12 @@ describe('runStartupChecks', () => {
     await settle();
     expect(refreshed(deps)).toEqual(['openai']);
 
-    await vi.advanceTimersByTimeAsync(RUN_TIMEOUT_MS);
+    // One millisecond before the limit the loop still waits. At the limit it goes on. So a
+    // deadline that is shorter or longer than the limit of the catalog fails this test.
+    await vi.advanceTimersByTimeAsync(RUN_TIMEOUT_MS - 1);
+    expect(refreshed(deps)).toEqual(['openai']);
+
+    await vi.advanceTimersByTimeAsync(1);
     expect(refreshed(deps)).toEqual(['openai', 'lmstudio']);
     await done;
 
@@ -559,6 +564,44 @@ describe('installModelCheckTriggers', () => {
     await startUp;
     await settle();
     expect(readAtCheck).toEqual(['/old/claude', '/new/claude']);
+    expect(getCatalogState('claude-code').status.checking).toBe(false);
+  });
+
+  // A check can run for a minute, and the user can turn auto-check off in that time. The
+  // second check is an automatic one too, so it asks the setting again before it starts.
+  it('does not check once more when auto-check is turned off while the first check runs', async () => {
+    let cliPath = '/old/claude';
+    const readAtCheck: string[] = [];
+    const held: Array<() => void> = [];
+    registerDetectionSource('claude-code', () => {
+      const path = cliPath;
+      return {
+        provider: 'claude-code',
+        getCacheKey: () => 'key',
+        detect: async () => {
+          readAtCheck.push(path);
+          await new Promise<void>((resolve) => held.push(resolve));
+          return [{ rowId: 'claude-code:m1', model: 'm1', displayName: 'M1' }];
+        },
+      };
+    });
+    const { deps } = makeDeps(['claude-code']);
+    const bus = harness({ 'ai.customClaudeCodePath': cliPath });
+    installModelCheckTriggers(deps, bus.watch, bus.inputs);
+
+    const startUp = runStartupChecks(deps);
+    await settle();
+    expect(readAtCheck).toEqual(['/old/claude']);
+
+    cliPath = '/new/claude';
+    bus.write('ai.customClaudeCodePath', cliPath);
+    await settle();
+    autoCheck = false;
+
+    held[0]();
+    await startUp;
+    await settle();
+    expect(readAtCheck).toEqual(['/old/claude']);
     expect(getCatalogState('claude-code').status.checking).toBe(false);
   });
 

@@ -234,10 +234,11 @@ async function checkAfterChange(deps: ModelChecksDeps, providers: readonly strin
       if (!enabled.includes(provider)) continue;
       // Two callers for one provider share one run. A run that is on now may have
       // read the old value, so the call below only joins it. Check once more after
-      // it ends: that run reads the new value. A spare check is accepted.
+      // it ends: that run reads the new value. A spare check is accepted. The first check
+      // may run for a minute, so ask the auto-check setting again before the second one.
       const running = getCatalogState(provider).status.checking;
       await checkOne(deps, provider, { click: false });
-      if (running) await checkOne(deps, provider, { click: false });
+      if (running && deps.isAutoCheckEnabled()) await checkOne(deps, provider, { click: false });
     }
   } catch (error) {
     console.error(`[ModelChecks] The check after a change failed: ${messageOf(error)}`);

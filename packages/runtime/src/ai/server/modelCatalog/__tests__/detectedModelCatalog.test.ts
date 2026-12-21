@@ -663,6 +663,23 @@ describe('status and announce hooks', () => {
     expect(getCatalogState('claude-code', T0).status.checking).toBe(false);
   });
 
+  // `runDetection` reads the provider of its source, so a source that is not there would
+  // throw past the guard of the factory, and `checking` would stay on until the next check.
+  it('records a failure, and ends checking, when a source factory returns no source', async () => {
+    const announced: boolean[] = [];
+    deps.onStatusChanged.mockImplementation((provider) => {
+      announced.push(getCatalogState(provider).status.checking);
+    });
+    // The type forbids it. A factory of an extension can still do it.
+    registerDetectionSource('claude-code', () => undefined as never);
+
+    const { state, changed } = await checkProvider('claude-code', T0);
+    expect(changed).toBe(false);
+    expect(state.status).toMatchObject({ state: 'check-failed', message: expect.stringContaining('no source') });
+    expect(getCatalogState('claude-code', T0).status.checking).toBe(false);
+    expect(announced.at(-1)).toBe(false);
+  });
+
   it('reports checking, checkedAt for the last attempt and refreshedAt for the last success', async () => {
     const gate = Promise.withResolvers<DetectedModelRecord[]>();
     const run = runDetection(source(() => gate.promise), T0);
@@ -865,8 +882,15 @@ describe('background checks', () => {
   it('keeps the queue going when one request throws', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const next = source([rec('openai:gpt-6')], 'k1', 'openai');
-    // A factory that returns nothing makes the check itself throw.
-    registerDetectionSource('claude-code', () => undefined as never);
+    // A source whose provider cannot be read makes the check itself throw, past the guard of the
+    // factory. A factory that returns nothing no longer does: the check records a failure for it.
+    registerDetectionSource('claude-code', () => ({
+      get provider(): string {
+        throw new Error('the source cannot be read');
+      },
+      getCacheKey: () => 'k1',
+      detect: async () => [],
+    }));
     registerDetectionSource('openai', () => next);
 
     requestBackgroundCheck('claude-code', 0, T0);

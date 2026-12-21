@@ -322,6 +322,8 @@ async function checkWithFactory(
   let source: DetectionSource;
   try {
     source = await Promise.race([factory(), deadline.expired]);
+    // A factory that returns nothing has failed. `runDetection` would throw past this guard.
+    if (!source) throw new ModelDetectionError('check-failed', 'The provider returned no source to check its models');
   } catch (thrown) {
     // No run follows, and `checkProvider` set `checking`. Clear it before the failure is
     // announced, so the announcement says that the check is over.
