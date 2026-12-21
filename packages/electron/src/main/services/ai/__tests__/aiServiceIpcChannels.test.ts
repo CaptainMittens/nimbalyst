@@ -667,6 +667,36 @@ describe('model catalog handlers', () => {
     expect(clearCache.mock.calls[0][0]).toBeUndefined();
     expect(refreshRegistryProvider.mock.calls.map(([provider]) => provider)).toEqual(['opencode', 'lmstudio']);
   });
+
+  // The page open and a save keep the clear: an OpenAI-compatible endpoint that the user
+  // changed would otherwise answer from its old cache.
+  it.each([
+    ['no argument', undefined],
+    ['fresh: true', { fresh: true }],
+  ])('ai:getAllModels clears every registry cache first with %s', async (_label, options) => {
+    const clearCache = vi.spyOn(ModelRegistry, 'clearCache').mockImplementation(() => undefined);
+    const getAllModels = vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([]);
+
+    const response = await handlers.get('ai:getAllModels')!({ sender: {} }, options);
+
+    expect(response.success).toBe(true);
+    expect(clearCache).toHaveBeenCalledTimes(1);
+    expect(clearCache.mock.calls[0][0]).toBeUndefined();
+    expect(getAllModels).toHaveBeenCalledTimes(1);
+  });
+
+  // A page that reads again after an announcement, or after a "Check for models" click, only
+  // needs what the caches hold. A clear there would make every provider ask its tool again.
+  it('ai:getAllModels with fresh: false clears nothing and reads through the registry', async () => {
+    const clearCache = vi.spyOn(ModelRegistry, 'clearCache').mockImplementation(() => undefined);
+    const getAllModels = vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([]);
+
+    const response = await handlers.get('ai:getAllModels')!({ sender: {} }, { fresh: false });
+
+    expect(response.success).toBe(true);
+    expect(clearCache).not.toHaveBeenCalled();
+    expect(getAllModels).toHaveBeenCalledTimes(1);
+  });
 });
 
 // "Test connection" tries the key as it is. It reads the raw list, so a key that the

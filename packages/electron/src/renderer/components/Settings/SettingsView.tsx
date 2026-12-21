@@ -85,7 +85,7 @@ import { ProjectAIProvidersPanel } from './panels/ProjectAIProvidersPanel';
 import { ProjectWorktreesPanel } from './panels/ProjectWorktreesPanel';
 import { ProjectHarnessPanel } from './panels/ProjectHarnessPanel';
 import { fetchProviderModels } from './providerModelFetch';
-import { withoutEnabledModel } from './enabledModelList';
+import { withoutEnabledModel, withoutModelRow } from './enabledModelList';
 import { useProviderPageModelReload } from './useProviderPageModelReload';
 import type { ModelEffortDefaultsProps } from '../GlobalSettings/panels/AvailableModelsSection';
 import type { EffortLevel } from '@nimbalyst/runtime/ai/server/effortLevels';
@@ -495,15 +495,13 @@ export function SettingsView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [geminiPageOpen]);
   // While any provider page is open, a catalog change that main announces for a
-  // provider on that page re-reads the lists. One reload runs at a time.
-  useProviderPageModelReload(String(selectedCategory), () =>
-    fetchProviderModels<Model>(String(selectedCategory), {
-      background: true,
-      setLoading,
-      setAvailableModels,
-      getAllModels: () => window.electronAPI.aiGetAllModels(),
-    }),
-  );
+  // provider on that page re-reads the lists. One reload runs at a time. The panels
+  // call the same reload after a "Check for models" click, because a cold read of a
+  // provider's list announces nothing.
+  const reloadPageModels = useProviderPageModelReload<Model>(String(selectedCategory), {
+    setLoading,
+    setAvailableModels,
+  });
 
   // Check if workspace has MCP servers (for indicator on Project tab when in global scope)
   useEffect(() => {
@@ -894,6 +892,9 @@ export function SettingsView({
       // list. It only removes. `onModelToggle` would add the id to an empty list
       // and switch every other model off. A model that is also the default model
       // clears the default, because that is the other reason the row stays.
+      //
+      // Removing the last id leaves an empty list. An empty list shows every model,
+      // so the provider never ends with no model.
       onRemoveModel: (modelId: string) => {
         setProviders(prev => {
           const models = prev[providerId]?.models;
@@ -905,10 +906,14 @@ export function SettingsView({
           };
         });
         clearDefaultAgentModel(modelId);
-        // Unlike a visibility change, this changes which rows main returns for the
-        // provider, so the page reads them again and the row goes away.
-        debouncedSave();
+        // The page drops the row at once and asks main for nothing. A read would
+        // clear every provider's cache and ask each tool again for one removal.
+        setAvailableModels(prev => withoutModelRow(prev, providerId, modelId));
+        debouncedSave({ refreshModels: false });
       },
+      // After a "Check for models" click ended, the section asks the page to read
+      // its model lists again, and waits for it.
+      onChecked: reloadPageModels,
     });
 
     // Per-model default effort, stored on the provider's own settings entry

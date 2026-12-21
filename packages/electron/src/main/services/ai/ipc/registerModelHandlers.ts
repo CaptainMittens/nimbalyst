@@ -70,9 +70,15 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
   installModelCatalogBroadcast();
 
   // Get ALL available models for configuration UI.
-  safeHandle('ai:getAllModels', async (event) => {
-    // Clear cache to get fresh models
-    ModelRegistry.clearCache();
+  //
+  // Opening the page and saving a setting read fresh: they clear every registry
+  // cache first, because an OpenAI-compatible endpoint that the user changed would
+  // otherwise answer from its old cache. A page that reads again after a catalog
+  // change, or after a "Check for models" click, passes `fresh: false`. It needs
+  // only what the caches hold, and a clear there would make every provider ask its
+  // tool again for one change.
+  safeHandle('ai:getAllModels', async (event, options?: { fresh?: boolean }) => {
+    if (options?.fresh !== false) ModelRegistry.clearCache();
 
     // Settings lists OpenCode's discovered models as checkboxes, so this read
     // is scoped to the sending window's project too -- see ai:getModels.

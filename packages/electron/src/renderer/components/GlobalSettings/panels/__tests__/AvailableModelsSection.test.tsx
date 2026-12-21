@@ -68,6 +68,7 @@ function sectionProps(overrides: Partial<SectionProps> = {}): SectionProps {
     onSetAllVisible: vi.fn(),
     onSetVisibilityForModels: vi.fn(),
     onRemoveModel: vi.fn(),
+    onChecked: vi.fn(async () => {}),
     ...overrides,
   };
 }
@@ -218,6 +219,107 @@ describe('AvailableModelsSection: the source strip', () => {
     await waitFor(() => expect(strip().textContent).toContain(line));
     if (cause) expect(strip().textContent).toContain(cause);
     expect(strip().textContent).not.toContain('Up to date');
+  });
+});
+
+// A provider with no detection source reads its list cold on a click, and main announces
+// nothing for a cold read. So the page reads its rows again itself, through `onChecked`.
+describe('AvailableModelsSection: after Check for models', () => {
+  afterEach(cleanUpAfterTest);
+
+  const mythos = claudeModel('mythos', 'Mythos', { isNew: true });
+  const sonnet = claudeModel('sonnet', 'Sonnet 5.5');
+
+  it('shows a model that the check added, with the new-model banner, although main announced nothing', async () => {
+    const api = installApi([status()]);
+    api.aiClearModelCache.mockImplementation(async () => {
+      api.setStatuses([status({ state: 'new-models', modelCount: 2, newModelIds: [mythos.id] })]);
+      return { success: true };
+    });
+    // The page answers `onChecked` by reading its rows again. Here the rows now include Mythos.
+    function Harness() {
+      const [models, setModels] = useState<Model[]>([sonnet]);
+      return (
+        <AvailableModelsSection
+          {...sectionProps({
+            models,
+            onChecked: async () => {
+              setModels([mythos, sonnet]);
+            },
+          })}
+        />
+      );
+    }
+    render(
+      <Provider store={createStore()}>
+        <Harness />
+      </Provider>,
+    );
+    await waitFor(() => expect(strip().textContent).toContain('Up to date · 6 models from Claude Code'));
+    expect(screen.queryByRole('checkbox', { name: /Mythos/ })).toBeNull();
+
+    fireEvent.click(checkButton());
+
+    await waitFor(() =>
+      expect(screen.getByTestId('new-models-banner-claude-code').textContent).toContain('1 new model: Mythos.'),
+    );
+    expect((screen.getByRole('checkbox', { name: /Mythos/ }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('keeps the checking line up until the rows are read again, then reads the statuses once more and ends the line', async () => {
+    const api = installApi([status()]);
+    let finishRows!: () => void;
+    const onChecked = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishRows = resolve;
+        }),
+    );
+    renderSection({ onChecked });
+    await waitFor(() => expect(strip().textContent).toContain('Up to date · 6 models from Claude Code'));
+    const readsBeforeClick = api.statusReads();
+
+    fireEvent.click(checkButton());
+
+    // The check call has answered. The rows are still being read.
+    await waitFor(() => expect(onChecked).toHaveBeenCalledTimes(1));
+    expect(strip().textContent).toContain('Asking Claude Code for its models');
+    expect(checkButton().disabled).toBe(true);
+    expect(api.statusReads()).toBe(readsBeforeClick);
+
+    await act(async () => {
+      finishRows();
+    });
+
+    await waitFor(() => expect(strip().textContent).not.toContain('Asking Claude Code'));
+    expect(api.statusReads()).toBe(readsBeforeClick + 1);
+    expect(checkButton().disabled).toBe(false);
+  });
+
+  it.each([
+    ['main does not answer the check', 'check'],
+    ['the rows cannot be read again', 'rows'],
+  ])('ends the checking line and reads the statuses again when %s', async (_case, failing) => {
+    const api = installApi([status()]);
+    if (failing === 'check') api.aiClearModelCache.mockRejectedValueOnce(new Error('main did not answer'));
+    const onChecked = vi.fn(async () => {
+      if (failing === 'rows') throw new Error('the rows cannot be read');
+    });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      renderSection({ onChecked });
+      await waitFor(() => expect(strip().textContent).toContain('Up to date · 6 models from Claude Code'));
+      const readsBeforeClick = api.statusReads();
+
+      fireEvent.click(checkButton());
+
+      await waitFor(() => expect(api.statusReads()).toBe(readsBeforeClick + 1));
+      await waitFor(() => expect(checkButton().disabled).toBe(false));
+      expect(strip().textContent).not.toContain('Asking Claude Code');
+      expect(logged).toHaveBeenCalledTimes(1);
+    } finally {
+      logged.mockRestore();
+    }
   });
 });
 

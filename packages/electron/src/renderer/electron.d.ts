@@ -569,7 +569,8 @@ interface ElectronAPI {
   aiSaveSettings: (settings: any) => Promise<void>;
   aiTestConnection: (provider: string, workspacePath?: string) => Promise<any>;
   aiGetModels: () => Promise<{ success: boolean; models: any[]; grouped: Record<string, any[]> }>;
-  aiGetAllModels: () => Promise<any>;
+  /** `fresh: false` reads what main's caches hold and clears nothing. Without it, main clears every cache first. */
+  aiGetAllModels: (options?: { fresh?: boolean }) => Promise<any>;
   aiClearModelCache: (options?: { provider?: string }) => Promise<{
     success: boolean;
     statuses?: import('@nimbalyst/runtime/ai/server/modelCatalog/types').ModelSourceStatus[];

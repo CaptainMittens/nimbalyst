@@ -1,6 +1,6 @@
 type LoadingUpdater = (prev: Record<string, boolean>) => Record<string, boolean>;
 
-interface FetchProviderModelsOptions<M> {
+export interface FetchProviderModelsOptions<M> {
   /**
    * Background refreshes (after a debounced settings save) keep the current
    * list on screen. Setting the loading flag makes provider panels unmount the

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { modelCatalogChangeAtom } from '../../store/atoms/modelCatalogAtoms';
+import { fetchProviderModels, type FetchProviderModelsOptions } from './providerModelFetch';
 
 /**
  * The providers whose model lists a settings page shows. The Claude Agent page
@@ -16,18 +17,24 @@ export function providerIdsOnPage(category: string): string[] {
  * and any number of such requests share that one rerun. The returned promise
  * settles when the running reload and its rerun are done.
  *
- * Each reload reads `ai:getAllModels`, which clears the cache of every provider,
- * so a reload per event would re-check every provider once per event.
+ * Each reload reads every provider's list from main, so a reload per event in a
+ * burst would read the same lists again and again.
  */
 export function createCoalescedReload(load: () => Promise<void>): () => Promise<void> {
   let running: Promise<void> | null = null;
   let rerun = false;
 
   async function loop(): Promise<void> {
+    // `load` may throw before it returns a promise. This wrapper turns that into a
+    // rejection, which `await` delivers one tick later. Without it, `finally` would
+    // clear `running` before `running = loop()` stores this loop, and every later
+    // call would return the failed promise for good. The first `load()` still runs
+    // at once, in the call that starts the loop.
+    const attempt = async (): Promise<void> => load();
     try {
       do {
         rerun = false;
-        await load();
+        await attempt();
       } while (rerun);
     } finally {
       running = null;
@@ -48,20 +55,32 @@ export function createCoalescedReload(load: () => Promise<void>): () => Promise<
  * While a provider page is open, read the model lists again when main announces
  * a catalog change for a provider that the page shows. The announcement that is
  * already there when the page opens does not count. The page loads its own lists.
+ *
+ * The read takes what main's caches hold and clears nothing (`fresh: false`), so a
+ * change never makes every provider ask its tool again. It sets no loading flag,
+ * so the list on screen stays while it runs.
+ *
+ * The hook returns its reload. Other code on the page can call it too, such as
+ * after a "Check for models" click. That call shares the one-at-a-time line with
+ * the announcements. Its promise settles once the lists have reached the page,
+ * and it never rejects.
  */
-export function useProviderPageModelReload(category: string, reload: () => Promise<void>): void {
+export function useProviderPageModelReload<M>(
+  category: string,
+  sinks: Pick<FetchProviderModelsOptions<M>, 'setLoading' | 'setAvailableModels'>,
+): () => Promise<void> {
   const change = useAtomValue(modelCatalogChangeAtom);
   const seenChange = useRef(change);
-  const latestReload = useRef(reload);
-  latestReload.current = reload;
+  const latest = useRef({ category, sinks });
+  latest.current = { category, sinks };
   const [coalescedReload] = useState(() =>
-    createCoalescedReload(async () => {
-      try {
-        await latestReload.current();
-      } catch (error) {
-        console.error('Failed to reload the model lists:', error);
-      }
-    }),
+    createCoalescedReload(() =>
+      fetchProviderModels<M>(latest.current.category, {
+        ...latest.current.sinks,
+        background: true,
+        getAllModels: () => window.electronAPI.aiGetAllModels({ fresh: false }),
+      }),
+    ),
   );
 
   useEffect(() => {
@@ -70,4 +89,6 @@ export function useProviderPageModelReload(category: string, reload: () => Promi
     if (!change || !providerIdsOnPage(category).includes(change.provider)) return;
     void coalescedReload();
   }, [change, category, coalescedReload]);
+
+  return coalescedReload;
 }

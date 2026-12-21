@@ -46,6 +46,7 @@ export function AvailableModelsSection({
   onSetAllVisible,
   onSetVisibilityForModels,
   onRemoveModel,
+  onChecked,
   effort,
 }: {
   /** The provider whose models these are. */
@@ -59,6 +60,13 @@ export function AvailableModelsSection({
   onSetVisibilityForModels: (modelIds: string[], visible: boolean) => void;
   /** Take a model that the tool no longer lists out of the provider's enabled list. */
   onRemoveModel: (modelId: string) => void;
+  /**
+   * Read the page's model lists again, after the tool answered a "Check for models"
+   * click. A provider with no model source of its own reads its list cold on that
+   * click, and main announces nothing for a cold read, so the page asks for the rows
+   * itself. The section waits for it, so the statuses it reads next match the rows.
+   */
+  onChecked: () => Promise<void>;
   effort?: ModelEffortDefaultsProps;
 }) {
   // Gemini CLI families report their effort levels with the model catalog.
@@ -71,20 +79,23 @@ export function AvailableModelsSection({
 
   const { statuses, loaded, reload } = useModelSourceStatuses();
   const status = statuses[provider];
-  // A click on "Check for models" keeps the checking line up until the tool answers.
+  // A click on "Check for models" keeps the checking line up until the tool has
+  // answered, the page has read its rows again, and the statuses are read again.
+  // The line ends in each case, also when one of them fails.
   const [asking, setAsking] = useState(false);
   const checking = asking || Boolean(status?.checking);
   const checkForModels = useCallback(async () => {
     setAsking(true);
     try {
       await window.electronAPI.aiClearModelCache({ provider });
+      await onChecked();
     } catch (error) {
       console.error(`Failed to check ${provider} for models:`, error);
     } finally {
       await reload();
       setAsking(false);
     }
-  }, [provider, reload]);
+  }, [provider, onChecked, reload]);
 
   const dismissed = useAtomValue(dismissedNewModelsAtom)[provider];
   const setDismissed = useSetAtom(dismissedNewModelsAtom);

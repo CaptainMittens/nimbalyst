@@ -20,6 +20,8 @@ interface ClaudeCliBundle {
   onSetVisibilityForModels: (modelIds: string[], visible: boolean) => void;
   /** Takes a model that Claude Code no longer lists out of the enabled list. */
   onRemoveModel: (modelId: string) => void;
+  /** Reads the page's model lists again after a "Check for models" click ended. */
+  onChecked: () => Promise<void>;
   /** Per-model default effort; absent in project scope. */
   effort?: ModelEffortDefaultsProps;
 }
@@ -37,6 +39,8 @@ interface ClaudeCodePanelProps {
   onSetVisibilityForModels: (modelIds: string[], visible: boolean) => void;
   /** Takes a model that Claude Code no longer lists out of the enabled list. */
   onRemoveModel: (modelId: string) => void;
+  /** Reads the page's model lists again after a "Check for models" click ended. */
+  onChecked: () => Promise<void>;
   /** Per-model default effort for the SDK provider; absent in project scope. */
   effort?: ModelEffortDefaultsProps;
   onTestConnection: () => Promise<void>;
@@ -62,6 +66,7 @@ export function ClaudeCodePanel({
   onSetAllVisible,
   onSetVisibilityForModels,
   onRemoveModel,
+  onChecked,
   effort,
   onTestConnection,
   onConfigChange,
@@ -570,6 +575,7 @@ export function ClaudeCodePanel({
             onSetAllVisible={onSetAllVisible}
             onSetVisibilityForModels={onSetVisibilityForModels}
             onRemoveModel={onRemoveModel}
+            onChecked={onChecked}
             effort={effort}
           />
 
@@ -743,6 +749,7 @@ export function ClaudeCodePanel({
             onSetAllVisible={cli.onSetAllVisible}
             onSetVisibilityForModels={cli.onSetVisibilityForModels}
             onRemoveModel={cli.onRemoveModel}
+            onChecked={cli.onChecked}
             effort={cli.effort}
           />
         )}
