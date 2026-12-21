@@ -1,10 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { useAtomValue } from 'jotai';
+import { useAtomValue, useSetAtom } from 'jotai';
+import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import type { SessionMeta } from '@nimbalyst/runtime/ai/adapters/sessionStore';
 import { parseRunSheet } from '@nimbalyst/runtime/core/runSheet';
 import DropDown, { DropDownItem } from '@nimbalyst/runtime/editor/ui/DropDown';
 import { RUN_SHEET_CHANNELS, type MoveStepResult, type ProjectRunSheets } from '../../../shared/runSheet';
 import { sessionWorkflowAtom } from '../../store/atoms/sessions';
+import { setViewModeAtom } from '../../store/atoms/agentMode';
+import { workflowBuilderRequestAtom } from '../../store/atoms/commandCenterRequest';
+import { setWindowModeAtom } from '../../store/atoms/windowMode';
 import { InputMenuButtonContent, inputMenuButtonClass } from './InputMenuButtonContent';
 
 interface Props {
@@ -27,6 +31,16 @@ function WorkflowOptions({
 }) {
   const [choices, setChoices] = useState<{ id: string; title: string; owner: string }[]>([]);
   const [notice, setNotice] = useState('Loading workflows…');
+  const requestBuilder = useSetAtom(workflowBuilderRequestAtom);
+  const setWindowMode = useSetAtom(setWindowModeAtom);
+  const setViewMode = useSetAtom(setViewModeAtom);
+
+  function createWorkflow() {
+    requestBuilder(workspacePath);
+    setWindowMode('agent');
+    setViewMode('command-center');
+  }
+
   useEffect(() => {
     let disposed = false;
     async function load() {
@@ -65,7 +79,7 @@ function WorkflowOptions({
           ? 'The joined workflow is unavailable.'
           : options.length
           ? ''
-          : 'Create a Planning sheet in AI Command Center → Workflows.'
+          : 'No saved workflows in this project.'
       );
     }
     void load().catch(() => {
@@ -78,6 +92,13 @@ function WorkflowOptions({
 
   return (
     <>
+      <DropDownItem className={itemStyle} onClick={createWorkflow}>
+        <span className="flex items-center gap-1.5">
+          <span aria-hidden="true" className="flex"><MaterialSymbol icon="add" size={16} /></span>
+          Create workflow…
+        </span>
+      </DropDownItem>
+      <hr className="my-1 border-nim" />
       <DropDownItem className={itemStyle} onClick={() => choose(null)}>
         {selected ? 'Leave workflow' : 'No workflow'}
       </DropDownItem>

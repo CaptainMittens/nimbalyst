@@ -1,12 +1,44 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { Provider } from 'jotai';
+import { createStore, Provider } from 'jotai';
 import { expect, it, vi } from 'vitest';
 import { store } from '@nimbalyst/runtime/store';
 import { sessionStoreAtom, sessionWorkflowAtom } from '../../../store/atoms/sessions';
 import { initSessionListListeners } from '../../../store/listeners/sessionListListeners';
 import { AIInputControls } from '../AIInputControls';
+import { SessionWorkflowPicker } from '../SessionWorkflowPicker';
+import { viewModeAtom } from '../../../store/atoms/agentMode';
+import { windowModeAtom } from '../../../store/atoms/windowMode';
+import { activeWorkspacePathAtom } from '../../../store/atoms/openProjects';
+import { workflowBuilderRequestAtom } from '../../../store/atoms/commandCenterRequest';
+
+it('opens the project workflow builder from an empty picker without changing membership', async () => {
+  const pickerStore = createStore();
+  pickerStore.set(activeWorkspacePathAtom, '/two');
+  const invoke = vi.fn().mockResolvedValue({ success: true, sessions: [], runSheets: { sheets: [] } });
+  vi.stubGlobal('electronAPI', { invoke });
+  try {
+    render(
+      <Provider store={pickerStore}>
+        <SessionWorkflowPicker sessionId="chat" workspacePath="/two" />
+      </Provider>
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Session workflow/ }));
+    await screen.findByText('No saved workflows in this project.');
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('button', { name: 'Create workflow…' }));
+    expect(pickerStore.get(windowModeAtom)).toBe('agent');
+    expect(pickerStore.get(viewModeAtom)).toBe('command-center');
+    expect(pickerStore.get(workflowBuilderRequestAtom)).toBe('/two');
+    expect(screen.queryByRole('button', { name: 'Create workflow…' })).toBeNull();
+    expect(invoke.mock.calls.map(([channel]) => channel)).toEqual(['sessions:list']);
+  } finally {
+    vi.useRealTimers();
+    cleanup();
+    vi.unstubAllGlobals();
+  }
+});
 
 it('loads on demand, joins, switches and leaves for just this session, retaining membership on failure', async () => {
   let notify!: (id: string, updates: Record<string, unknown>) => void;

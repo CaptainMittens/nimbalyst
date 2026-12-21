@@ -20,6 +20,7 @@ import { RUN_SHEET_CHANNELS, type CreateWorkflowRequest, type MoveStepResult } f
 
 interface Props {
   active: boolean;
+  onStartBlank?: () => void;
   projects: Project[];
   project: string;
   records: Map<string, BoardSession>;
@@ -120,7 +121,7 @@ function seed(source: Source, people: BoardSession[]) {
 }
 
 export function WorkflowBuilder(props: Props) {
-  const [source, open] = useState<Source>('starter');
+  const [source, open] = useState<Source>(props.onStartBlank ? 'blank' : 'starter');
   const [revision, reset] = useState(0);
   const [opened, setOpened] = useState(false);
   React.useEffect(() => {
@@ -174,6 +175,7 @@ function WorkflowParticipants({ records, project, select }: Props) {
 function Editor({
   source,
   replace,
+  onStartBlank,
   projects,
   project,
   records,
@@ -217,6 +219,14 @@ function Editor({
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const [result, report] = useState<HandoffResult>();
+  // Apply the shortcut before paint, even when a previous editor is mounted.
+  // Reuse Start blank's confirmation for unsaved drafts.
+  React.useLayoutEffect(() => {
+    if (!onStartBlank || busy) return;
+    onStartBlank();
+    if (result?.success) replace('blank');
+    else open('blank');
+  }, [onStartBlank, busy, result, replace, open]);
   const invalidate = useSetAtom(handoffRevisionAtom);
   const options = designing
     ? []
