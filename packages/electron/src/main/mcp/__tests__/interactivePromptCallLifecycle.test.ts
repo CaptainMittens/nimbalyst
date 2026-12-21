@@ -12,7 +12,10 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { handleAskUserQuestion } from '../tools/askUserQuestionHandler';
+import { handleRequestUserInput } from '../tools/interactiveToolHandlers';
 import { countLiveInteractivePrompts } from '../tools/interactivePromptLiveness';
+import { countPendingInteractiveWaiters } from '../tools/interactivePromptFallback';
+import { configureWaitRelease, isWaitReleased, resetWaitRelease } from '../../services/ai/waitRelease';
 
 import { attachInteractivePromptCall } from '../tools/interactivePromptKeepalive';
 import { settleReasonFromResponse, shouldTerminalizePrompt } from '../tools/interactivePromptAbandonment';
@@ -28,7 +31,14 @@ vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
 vi.mock('@nimbalyst/runtime/ai/server/SessionStateManager', () => ({ getSessionStateManager: () => ({ updateActivity: async (...args: unknown[]) => { seams.activity(...args); }, isSessionActive: () => seams.active }) }));
 vi.mock('../../services/ai/pendingPromptPersistence', () => ({ setSessionPendingPrompt: async (...args: unknown[]) => { seams.pending(...args); } }));
 vi.mock('../tools/interactivePromptTranscript', () => ({ isClaudeCliSession: async () => seams.cli, persistInteractivePromptToolResult: seams.persistResult }));
-vi.mock('../tools/codexToolCallResolver', () => ({ resolveToolUseIdFromMcpRequest: async (req: { params: { _meta: { toolUseId: string } } }) => req.params._meta.toolUseId }));
+vi.mock('../tools/codexToolCallResolver', () => ({
+  resolveToolUseIdFromMcpRequest: async (req: { params: { _meta: { toolUseId: string } } }) => req.params._meta.toolUseId,
+  resolveRequestUserInputPromptTargets: (id: string) => ({ promptId: id, waiterPromptIds: [id] }),
+}));
+vi.mock('../../utils/logger', () => ({ logger: { main: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } } }));
+vi.mock('../../window/WindowManager', () => ({}));
+vi.mock('../mcpWorkspaceResolver', () => ({ findWindowIdForWorkspacePath: async () => null }));
+vi.mock('../../services/NotificationService', () => ({ notificationService: { showBlockedNotification: vi.fn() } }));
 
 describe('shouldTerminalizePrompt', () => {
   // A question in an old, dead session stays answerable: answering it persists
@@ -39,6 +49,11 @@ describe('shouldTerminalizePrompt', () => {
     expect(shouldTerminalizePrompt({ kind: 'ask_user_question', reason: 'client-abandoned' })).toBe(false);
     expect(shouldTerminalizePrompt({ kind: 'request_user_input', reason: 'client-abandoned' })).toBe(false);
     expect(shouldTerminalizePrompt({ kind: 'git_commit_proposal', reason: 'client-abandoned' })).toBe(false);
+  });
+
+  it('leaves a released question answerable', () => {
+    expect(shouldTerminalizePrompt({ kind: 'ask_user_question', reason: 'wait-released' })).toBe(false);
+    expect(shouldTerminalizePrompt({ kind: 'request_user_input', reason: 'wait-released' })).toBe(false);
   });
 
   it('fails closed on an abandoned permission request', () => {
@@ -369,6 +384,101 @@ describe('AskUserQuestion session fallback', () => {
     } finally {
       seams.cli = true;
       (ipcMain as unknown as EventEmitter).removeAllListeners();
+    }
+  });
+});
+
+describe('wait release of an SDK question', () => {
+  const questions = { questions: [{ header: 'Choice', question: 'Select', options: [{ label: 'A', description: 'Option A' }] }] };
+  const QUIET = { toolCallsInFlight: 1, runningTaskToolUseIds: [], pendingUserInteraction: false, teammateWork: false };
+  const closeProcess = vi.fn();
+  const arm = () => configureWaitRelease({
+    minutes: () => 5, facts: () => QUIET, closeProcess,
+    setNotStreaming: vi.fn(), setIdle: vi.fn(async () => {}), log: vi.fn(),
+  });
+  const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+
+  it.each([
+    ['AskUserQuestion', (sessionId: string, extra: object) => handleAskUserQuestion(questions, sessionId, { params: { _meta: { toolUseId: 'q1' } } }, extra as never), 'ask-user-question-response', 'ai:askUserQuestionAnswered'],
+    ['PromptForUserInput', (sessionId: string, extra: object) => handleRequestUserInput({ fields: [{ type: 'confirm', id: 'ok', label: 'Proceed?' }] }, sessionId, undefined, { params: { _meta: { toolUseId: 'q1' } } }, extra as never), 'request-user-input-response', 'ai:requestUserInputResolved'],
+  ] as const)('%s: a release takes the waiter down and keeps each "waits" marker', async (_tool, ask, channel, resolvedEvent) => {
+    vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const ipc = ipcMain as unknown as EventEmitter;
+    const sessionId = `released-${channel}`;
+    const controller = new AbortController();
+    const sent: string[] = [];
+    seams.cli = false;
+    seams.windows = [{ isDestroyed: () => false, webContents: { send: (name) => { sent.push(name); } } }];
+    arm();
+    let returned = false;
+    void ask(sessionId, { signal: controller.signal, sendNotification: vi.fn(async () => {}) }).then(() => { returned = true; });
+    try {
+      await tick();
+      expect(countLiveInteractivePrompts(sessionId)).toBe(1);
+      vi.advanceTimersByTime(5 * 60_000);
+      await tick();
+      expect(isWaitReleased(sessionId)).toBe(true);
+      expect(countLiveInteractivePrompts(sessionId)).toBe(0);
+      expect(ipc.listenerCount(`${channel}:${sessionId}:q1`)).toBe(0);
+      // Only the form tool counts a pending waiter (`notePendingInteractiveWaiter`). The count must be back to 0.
+      if (channel === 'request-user-input-response') expect(countPendingInteractiveWaiters(sessionId)).toBe(0);
+      // Review Focus 1: the process ends, and the tool server then reports the call as left.
+      controller.abort();
+      await tick();
+      expect(returned).toBe(false);
+      expect(seams.pending.mock.calls.filter(args => args[0] === sessionId && args[1] === false)).toEqual([]);
+      expect(sent).not.toContain(resolvedEvent);
+      expect(seams.persistResult).not.toHaveBeenCalled();
+      expect(seams.activity.mock.calls.filter(([change]) => change?.status === 'running')).toEqual([]);
+    } finally {
+      resetWaitRelease();
+      seams.cli = true;
+      seams.windows = [];
+      ipc.removeAllListeners();
+    }
+  });
+
+  it('continues the same turn when the answer comes before the end of the timer', async () => { // spec test 3
+    vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const ipc = ipcMain as unknown as EventEmitter;
+    const sessionId = 'answered-in-time';
+    seams.cli = false;
+    arm();
+    const result = handleAskUserQuestion(questions, sessionId, { params: { _meta: { toolUseId: 'q1' } } });
+    try {
+      await tick();
+      vi.advanceTimersByTime(60_000);
+      ipc.emit(`ask-user-question-response:${sessionId}:q1`, null, { answers: { Choice: 'A' }, respondedBy: 'desktop' });
+      expect((await result).isError).not.toBe(true);
+      vi.advanceTimersByTime(60 * 60_000);
+      expect(closeProcess).not.toHaveBeenCalled();
+      expect(isWaitReleased(sessionId)).toBe(false);
+    } finally {
+      resetWaitRelease();
+      seams.cli = true;
+      ipc.removeAllListeners();
+    }
+  });
+
+  it('starts no release timer for a claude-code-cli session', async () => { // rule 1
+    vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const controller = new AbortController();
+    const sessionId = 'cli-question';
+    seams.cli = true;
+    seams.active = true;
+    arm();
+    const result = handleAskUserQuestion(questions, sessionId, { params: { _meta: { toolUseId: 'q1' } } }, { signal: controller.signal, sendNotification: vi.fn(async () => {}) });
+    try {
+      await tick();
+      vi.advanceTimersByTime(60 * 60_000);
+      expect(closeProcess).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      await result;
+      resetWaitRelease();
     }
   });
 });

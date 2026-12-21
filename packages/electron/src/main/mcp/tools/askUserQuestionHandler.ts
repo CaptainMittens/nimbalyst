@@ -28,6 +28,7 @@ import {
 } from "./interactivePromptAbandonment";
 import { findFreshInteractiveResponse } from "./interactiveResponsePolling";
 import { fallbackAnswerNamesAnotherCard } from "./interactivePromptFallback";
+import { registerReleasableWait } from "../../services/ai/waitRelease";
 
 type McpToolResult = {
   content: Array<{ type: string; text: string }>;
@@ -235,6 +236,19 @@ export async function handleAskUserQuestion(
     let unregisterTurn: (() => void) | undefined;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     let detachCall: (() => void) | null = null;
+    let releaseWait: (() => void) | null = null;
+
+    /**
+     * Stops the answer poll and removes the answer listeners
+     */
+    const stopWaiting = () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      ipcMain.removeListener(questionResponseChannel, onQuestionIdResponse);
+      ipcMain.removeListener(fallbackSessionChannel, onSessionFallbackResponse);
+    };
 
     const settle = (
       result: {
@@ -247,9 +261,21 @@ export async function handleAskUserQuestion(
     ) => {
       if (settled) return;
       settled = true;
+      releaseWait?.();
       detachCall?.();
       unregisterTurn?.();
       if (sessionId) clearLiveInteractivePrompt(sessionId);
+
+      // A released wait takes the waiter down and does nothing else: the
+      // process is gone, so no result goes back, and the question stays open
+      // with its waiting marks until a late answer resumes the session.
+      if (reason === "wait-released") {
+        console.log(
+          `[MCP Server] AskUserQuestion settled via ${source}: questionId=${questionId}`
+        );
+        stopWaiting();
+        return;
+      }
 
       // The client walking away does not answer the question. Tear the waiter
       // down (below) but leave the widget answerable -- a later answer finds no
@@ -279,12 +305,7 @@ export async function handleAskUserQuestion(
         }).catch(() => {});
       }
 
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-      ipcMain.removeListener(questionResponseChannel, onQuestionIdResponse);
-      ipcMain.removeListener(fallbackSessionChannel, onSessionFallbackResponse);
+      stopWaiting();
 
       const cancelled = result?.cancelled === true;
       const answers =
@@ -416,6 +437,14 @@ export async function handleAskUserQuestion(
       }
       settle(result, "ipc-fallback", settleReasonFromResponse(result));
     };
+
+    // Release timer: after the set time the app closes the `claude` process and
+    // settles this wait as released. A CLI session owns its own process.
+    if (sessionId && !isCliSession) {
+      releaseWait = registerReleasableWait(sessionId, questionId, () => {
+        settle({ cancelled: true }, "wait-release", "wait-released");
+      });
+    }
 
     if (isCodex) {
       unregisterTurn = codexQuestionTurns.register(

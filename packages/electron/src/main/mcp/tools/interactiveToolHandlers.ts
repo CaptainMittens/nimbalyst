@@ -63,6 +63,7 @@ import {
   shouldTerminalizePrompt,
   type InteractivePromptSettleReason,
 } from "./interactivePromptAbandonment";
+import { registerReleasableWait } from "../../services/ai/waitRelease";
 
 /**
  * A tool that only asks the user something and returns their answer changes no
@@ -1512,6 +1513,19 @@ export async function handleRequestUserInput(
     let settled = false;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     let detachCall: (() => void) | null = null;
+    let releaseWait: (() => void) | null = null;
+
+    /**
+     * Stops the answer poll and removes the answer listeners
+     */
+    const stopWaiting = () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      ipcMain.removeListener(responseChannel, onResponse);
+      ipcMain.removeListener(fallbackResponseChannel, onFallbackResponse);
+    };
 
     const settle = async (
       result: { answers?: Record<string, unknown>; cancelled?: boolean; respondedBy?: "desktop" | "mobile" },
@@ -1520,8 +1534,20 @@ export async function handleRequestUserInput(
     ) => {
       if (settled) return;
       settled = true;
+      releaseWait?.();
       detachCall?.();
       clearPendingInteractiveWaiter(sessionKey);
+      // A released wait takes the waiter down and does nothing else: no result
+      // goes back, and the form keeps its waiting marks until a late answer
+      // resumes the session.
+      if (reason === 'wait-released') {
+        if (sessionId) clearLiveInteractivePrompt(sessionId);
+        console.log(
+          `[MCP Server] PromptForUserInput settled via ${source}: promptId=${promptId}`,
+        );
+        stopWaiting();
+        return;
+      }
       // See handleAskUserQuestion: an abandoned call takes the waiter down but
       // leaves the form standing, because the user has decided nothing.
       const terminalize = shouldTerminalizePrompt({
@@ -1559,12 +1585,7 @@ export async function handleRequestUserInput(
         }
       }
 
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-      ipcMain.removeListener(responseChannel, onResponse);
-      ipcMain.removeListener(fallbackResponseChannel, onFallbackResponse);
+      stopWaiting();
 
       const cancelled = result?.cancelled === true;
       const answers = result?.answers && typeof result.answers === "object"
@@ -1678,6 +1699,14 @@ export async function handleRequestUserInput(
 
     ipcMain.on(responseChannel, onResponse);
     ipcMain.on(fallbackResponseChannel, onFallbackResponse);
+
+    // Release timer: after the set time the app closes the `claude` process and
+    // settles this wait as released. A CLI session owns its own process.
+    if (sessionId && !isCliSession) {
+      releaseWait = registerReleasableWait(sessionId, promptId, () => {
+        void settle({ cancelled: true }, 'wait-release', 'wait-released');
+      });
+    }
 
     // #1341 / NIM-2607: heartbeat the call so the client's idle watchdog leaves
     // the form alone, and settle as cancelled if the client abandons it.
