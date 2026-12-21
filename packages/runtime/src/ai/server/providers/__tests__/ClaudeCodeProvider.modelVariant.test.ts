@@ -1,5 +1,10 @@
-import { describe, it, expect } from 'vitest';
-import { resolveClaudeCodeModelVariant } from '../../types';
+// @vitest-environment node
+import { afterEach, describe, it, expect } from 'vitest';
+import { claudeSdkPinForVariant, resolveClaudeCodeModelVariant } from '../../types';
+import { recordReportedList, resetDetectedModelCatalogForTests } from '../../modelCatalog/detectedModelCatalog';
+import type { DetectedModelRecord } from '../../modelCatalog/types';
+// Loading this module registers the lookup that the resolver reads for a detected pin.
+import '../claudeCode/claudeDetectedRows';
 
 const DEFAULT_MODEL = 'claude-code:opus-1m';
 
@@ -152,6 +157,33 @@ describe('resolveClaudeCodeModelVariant', () => {
     });
   });
 
+  describe('full claude- ids', () => {
+    it('sends a full claude- id to the SDK unchanged', () => {
+      expect(resolveClaudeCodeModelVariant('claude-code:claude-mythos-5-2', 'claude-code:opus')).toBe('claude-mythos-5-2');
+      expect(resolveClaudeCodeModelVariant('claude-code-cli:claude-mythos-5-2', 'claude-code:opus')).toBe('claude-mythos-5-2');
+    });
+
+    it('adds [1m] to a full id saved with -1m, the same way it does for a variant', () => {
+      expect(resolveClaudeCodeModelVariant('claude-code:claude-mythos-5-2-1m', DEFAULT_MODEL)).toBe('claude-mythos-5-2[1m]');
+    });
+
+    // The opus alias pins to the same value today, so this test cannot tell the id from the
+    // alias. "never moves a fixed version or a saved full id to the alias pin" below can.
+    it('sends the full id claude-opus-5-5 unchanged', () => {
+      expect(resolveClaudeCodeModelVariant('claude-code:claude-opus-5-5', DEFAULT_MODEL)).toBe('claude-opus-5-5');
+    });
+
+    it('gives a pinned full id the same SDK value as its variant', () => {
+      expect(resolveClaudeCodeModelVariant('claude-code:claude-opus-4-8', DEFAULT_MODEL)).toBe('claude-opus-4-8');
+      expect(resolveClaudeCodeModelVariant('claude-code:claude-opus-4-8-1m', DEFAULT_MODEL)).toBe('claude-opus-4-8[1m]');
+      expect(resolveClaudeCodeModelVariant('claude-code:claude-haiku-4-5-20251001', DEFAULT_MODEL)).toBe('claude-haiku-4-5-20251001');
+    });
+
+    it('still throws for an id without the claude- prefix', () => {
+      expect(() => resolveClaudeCodeModelVariant('claude-code:gpt-6', DEFAULT_MODEL)).toThrow('Unsupported Claude Agent model');
+    });
+  });
+
   describe('fallback behavior', () => {
     it('throws for an unrecognized provider', () => {
       expect(() => resolveClaudeCodeModelVariant('openai:gpt-4', DEFAULT_MODEL)).toThrow(
@@ -179,6 +211,65 @@ describe('resolveClaudeCodeModelVariant', () => {
 
     it('accepts raw pinned opus-4-8 variant without provider prefix', () => {
       expect(resolveClaudeCodeModelVariant('opus-4-8', DEFAULT_MODEL)).toBe('claude-opus-4-8');
+    });
+  });
+
+  describe('pins from the detected list', () => {
+    const detectedOpus = (provider: string, resolvedModel?: string): DetectedModelRecord => ({
+      rowId: `${provider}:opus`,
+      model: 'opus',
+      displayName: 'Opus',
+      ...(resolvedModel ? { resolvedModel } : {}),
+    });
+    const useList = (provider: 'claude-code' | 'claude-code-cli', records: DetectedModelRecord[]) =>
+      recordReportedList(provider, records, { cacheKey: 'key', persist: false });
+
+    afterEach(() => resetDetectedModelCatalogForTests());
+
+    it('pins an alias to the detected resolvedModel', () => {
+      useList('claude-code', [detectedOpus('claude-code', 'claude-opus-5-6')]);
+      expect(resolveClaudeCodeModelVariant('claude-code:opus', DEFAULT_MODEL)).toBe('claude-opus-5-6');
+      expect(resolveClaudeCodeModelVariant('claude-code:opus-1m', DEFAULT_MODEL)).toBe('claude-opus-5-6[1m]');
+      // A session with no model of its own runs on the default model, which is an alias here.
+      expect(resolveClaudeCodeModelVariant(undefined, DEFAULT_MODEL)).toBe('claude-opus-5-6[1m]');
+    });
+
+    it('pins an input that does not parse as a combined id in the same way', () => {
+      useList('claude-code', [detectedOpus('claude-code', 'claude-opus-5-6')]);
+      expect(resolveClaudeCodeModelVariant('opus', DEFAULT_MODEL)).toBe('claude-opus-5-6');
+      expect(resolveClaudeCodeModelVariant('opus-1m', DEFAULT_MODEL)).toBe('claude-opus-5-6[1m]');
+    });
+
+    it('keeps the table pin for a variant when the list gives it no resolvedModel', () => {
+      useList('claude-code', [detectedOpus('claude-code')]);
+      expect(resolveClaudeCodeModelVariant('claude-code:opus', DEFAULT_MODEL)).toBe('claude-opus-5-5');
+      expect(resolveClaudeCodeModelVariant('claude-code:sonnet', DEFAULT_MODEL)).toBe('claude-sonnet-5-5');
+    });
+
+    it('never moves a fixed version or a saved full id to the alias pin', () => {
+      useList('claude-code', [
+        detectedOpus('claude-code', 'claude-opus-5-6'),
+        { rowId: 'claude-code:opus-4-8', model: 'claude-opus-4-8', displayName: 'Opus 4.8' },
+      ]);
+      expect(resolveClaudeCodeModelVariant('claude-code:opus-4-8', DEFAULT_MODEL)).toBe('claude-opus-4-8');
+      // The id of a release stays on that release when the alias moves to the next one.
+      expect(resolveClaudeCodeModelVariant('claude-code:claude-opus-5-5', DEFAULT_MODEL)).toBe('claude-opus-5-5');
+      expect(resolveClaudeCodeModelVariant('claude-code:claude-mythos-5-2', DEFAULT_MODEL)).toBe('claude-mythos-5-2');
+    });
+
+    it('reads the list of the provider in the id', () => {
+      useList('claude-code-cli', [detectedOpus('claude-code-cli', 'claude-opus-5-7')]);
+      expect(resolveClaudeCodeModelVariant('claude-code-cli:opus', DEFAULT_MODEL)).toBe('claude-opus-5-7');
+      expect(resolveClaudeCodeModelVariant('claude-code:opus', DEFAULT_MODEL)).toBe('claude-opus-5-5');
+    });
+
+    // The SDK path and the CLI path both call this one function for the pin.
+    it('claudeSdkPinForVariant gives the detected pin, then the table pin, then the variant itself', () => {
+      useList('claude-code', [detectedOpus('claude-code', 'claude-opus-5-6')]);
+      expect(claudeSdkPinForVariant('claude-code', 'opus')).toBe('claude-opus-5-6');
+      expect(claudeSdkPinForVariant('claude-code', 'sonnet')).toBe('claude-sonnet-5-5');
+      expect(claudeSdkPinForVariant('claude-code', 'a-future-alias')).toBe('a-future-alias');
+      expect(claudeSdkPinForVariant('claude-code-cli', 'opus')).toBe('claude-opus-5-5');
     });
   });
 });

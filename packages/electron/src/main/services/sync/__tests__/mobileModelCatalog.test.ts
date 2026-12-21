@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   getAllModels: vi.fn(),
@@ -17,6 +17,8 @@ import { buildMobileModelCatalog, buildModelLabels } from '../mobileModelCatalog
 import { buildEnabledProviders } from '../../ai/enabledModelCatalog';
 import { buildAgentModelCatalog, formatModelListing } from '../../ai/agentModelCatalog';
 import { CLAUDE_CODE_VARIANT_VERSIONS } from '@nimbalyst/runtime/ai/modelConstants';
+import { recordReportedList, resetDetectedModelCatalogForTests } from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
+import type { DetectedModelRecord } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
 
 const providerSettings = {
   'claude-code': { enabled: true, hiddenModels: ['claude-code:opus-4-6'] },
@@ -111,6 +113,51 @@ it('builds modelLabels from static tables without a network or CLI call', () => 
   expect(h.spawn).not.toHaveBeenCalled();
   expect(fetchSpy).not.toHaveBeenCalled();
   fetchSpy.mockRestore();
+});
+
+describe('detected Claude models in modelLabels', () => {
+  const mythos = (provider: string): DetectedModelRecord => ({
+    rowId: `${provider}:claude-mythos-5-2`,
+    model: 'claude-mythos-5-2',
+    displayName: 'Mythos 5.2 Preview',
+  });
+  const detect = (provider: 'claude-code' | 'claude-code-cli', records: DetectedModelRecord[]) =>
+    recordReportedList(provider, records, { cacheKey: 'key', persist: false });
+
+  afterEach(() => resetDetectedModelCatalogForTests());
+
+  it('gives a detected id that the picker does not offer the name the tool reported', async () => {
+    detect('claude-code', [mythos('claude-code')]);
+    const catalog = await buildMobileModelCatalog({ providerSettings, apiKeys });
+    // The registry in this test offers no Mythos row, so the id can only get its badge from modelLabels.
+    expect(catalog.availableModels.map(m => m.id)).not.toContain('claude-code:claude-mythos-5-2');
+    expect(catalog.modelLabels['claude-code:claude-mythos-5-2']).toBe('Mythos 5.2 Preview');
+  });
+
+  it('reads the list from memory for each enabled Claude provider, and repeats no offered id', () => {
+    detect('claude-code', [
+      mythos('claude-code'),
+      { rowId: 'claude-code:claude-mythos-5-1', model: 'claude-mythos-5-1', displayName: 'Mythos 5.1' },
+    ]);
+    detect('claude-code-cli', [mythos('claude-code-cli')]);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    const withCli = buildEnabledProviders({ ...providerSettings, 'claude-code-cli': { enabled: true } }, apiKeys);
+    const labels = buildModelLabels(withCli, new Set(['claude-code:claude-mythos-5-1']));
+    expect(labels['claude-code:claude-mythos-5-2']).toBe('Mythos 5.2 Preview');
+    expect(labels['claude-code-cli:claude-mythos-5-2']).toBe('Mythos 5.2 Preview');
+    expect(labels).not.toHaveProperty('claude-code:claude-mythos-5-1');
+
+    // A provider that is off adds no label of its own.
+    const cliOff = buildModelLabels(buildEnabledProviders(providerSettings, apiKeys), new Set());
+    expect(cliOff).not.toHaveProperty('claude-code-cli:claude-mythos-5-2');
+
+    expect(h.getAllModels).not.toHaveBeenCalled();
+    expect(h.execFile).not.toHaveBeenCalled();
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
 });
 
 it('fetches and offers OpenAI-compatible endpoint models only when that provider is enabled (#1568)', async () => {

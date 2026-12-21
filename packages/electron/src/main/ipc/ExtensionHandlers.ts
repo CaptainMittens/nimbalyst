@@ -67,6 +67,7 @@ import { database } from '../database/PGLiteDatabaseWorker';
 import { runPanelDatabaseQuery } from '../extensions/panelDatabaseQueries';
 import { isAllowedToContributeBackendModules } from '../extensions/backendModuleAllowlist';
 import { getAgentProviderRegistry } from '../extensions/AgentProviderRegistry';
+import { getAgentProviderModels } from '../extensions/agentProviderModels';
 import type {
   AiAgentProviderContribution,
   BackendModuleContribution,
@@ -1296,7 +1297,7 @@ export function registerExtensionHandlers(): void {
           name: entry.contribution.displayName || entry.contributionId,
           icon: entry.contribution.icon,
           status: entry.status,
-          models: (entry.contribution.models ?? []).map((m) => ({ id: m.id, name: m.name })),
+          models: getAgentProviderModels(entry).map((m) => ({ id: m.id, name: m.name })),
         }));
       return { success: true, data };
     } catch (error) {

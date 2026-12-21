@@ -17,7 +17,85 @@ import {
   ModelIdentifier
 } from '../types';
 import { OPENAI_MODELS, DEFAULT_MODELS } from '../../modelConstants';
+import { getCatalogState, runDetection } from '../modelCatalog/detectedModelCatalog';
+import { ModelDetectionError, type DetectedModelRecord } from '../modelCatalog/types';
 import { buildUserMessageAddition } from './documentContextUtils';
+
+/**
+ * Each request of a model list call may take 10 seconds, and is never retried.
+ * The SDK default is 10 minutes with two retries.
+ */
+const MODEL_LIST_REQUEST = { timeout: 10_000, maxRetries: 0 } as const;
+
+/**
+ * Ids of models that are not for chat: embeddings, speech, images, moderation,
+ * realtime, search and the old completion models. Whole words only, so a model
+ * such as `o4-mini-deep-research` stays: "research" is not the word "search".
+ */
+const NON_CHAT_MODEL = /\b(embedding|whisper|tts|dall-e|image|moderation|audio|realtime|transcribe|search|sora|davinci|babbage|instruct)\b/i;
+
+/** The picker row for a model that the API lists. A model that the built-in table knows keeps its sizes. */
+function openAIModelFromRecord(record: DetectedModelRecord): AIModel {
+  const known = OPENAI_MODELS.find(model => model.id === record.model);
+  return {
+    id: record.rowId,
+    name: record.displayName,
+    provider: 'openai',
+    ...(known ? { maxTokens: known.maxTokens, contextWindow: known.contextWindow } : {})
+  };
+}
+
+/** The rows of a saved list, or the built-in list while no list is saved. */
+function openAIModelsFromList(models: DetectedModelRecord[] | null): AIModel[] {
+  return models ? models.map(openAIModelFromRecord) : OpenAIProvider.getDefaultModels();
+}
+
+/**
+ * A key that the API rejects, and a call that cannot reach it, are failures that
+ * a user can understand. Any other error stays as it is and counts as a failed
+ * check with its own message.
+ */
+function openAIListError(error: unknown): unknown {
+  if (error instanceof OpenAI.AuthenticationError || error instanceof OpenAI.PermissionDeniedError) {
+    return new ModelDetectionError('needs-sign-in', 'The API key was rejected');
+  }
+  // A timeout is a kind of connection error.
+  if (error instanceof OpenAI.APIConnectionError) {
+    return new ModelDetectionError('cannot-reach', 'Cannot reach the API');
+  }
+  return error;
+}
+
+/**
+ * The chat models that the API lists, newest first. The API lists models in no
+ * fixed order, so the sort keeps the same models in the same order at every check.
+ */
+async function listOpenAIChatModels(client: OpenAI): Promise<DetectedModelRecord[]> {
+  const chatModels: OpenAI.Model[] = [];
+  try {
+    for await (const model of client.models.list(MODEL_LIST_REQUEST)) {
+      if (!NON_CHAT_MODEL.test(model.id)) chatModels.push(model);
+    }
+  } catch (error) {
+    throw openAIListError(error);
+  }
+  chatModels.sort((a, b) => b.created - a.created || a.id.localeCompare(b.id));
+  return chatModels.map(model => ({
+    rowId: ModelIdentifier.create('openai', model.id).combined,
+    model: model.id,
+    displayName: OPENAI_MODELS.find(known => known.id === model.id)?.displayName ?? model.id
+  }));
+}
+
+/**
+ * The chat models that one API key can list. The "Test connection" button uses it.
+ * It builds its client as `getModels` does, but it does not use the catalog or the
+ * registry cache, so a key that the user has not saved cannot change the status that
+ * Settings shows. A failure comes out as the same error that `getModels` records.
+ */
+export function listOpenAIChatModelsForKey(apiKey: string): Promise<DetectedModelRecord[]> {
+  return listOpenAIChatModels(new OpenAI({ apiKey }));
+}
 
 export class OpenAIProvider extends BaseAIProvider {
   private openai: OpenAI | null = null;
@@ -623,40 +701,29 @@ export class OpenAIProvider extends BaseAIProvider {
   }
 
   /**
-   * Get available OpenAI models (filtered from API response)
+   * Get available OpenAI models. With no API key, the built-in list. With a key,
+   * the chat models that the API reports, kept in the shared catalog: a failed
+   * call serves the saved list, and with none saved, the built-in list.
    */
   static async getModels(apiKey?: string): Promise<AIModel[]> {
     if (!apiKey) return this.getDefaultModels();
 
-    try {
-      // console.log('[OpenAIProvider] Fetching available models from OpenAI API');
-      const modelFetchStart = Date.now();
-      const openai = new OpenAI({ apiKey });
-      const response = await openai.models.list();
-      // console.log(`[OpenAIProvider] Fetched ${response.data.length} models in ${Date.now() - modelFetchStart}ms`);
+    const client = new OpenAI({ apiKey });
+    const { state } = await runDetection({
+      provider: 'openai',
+      getCacheKey: () => `api|${client.baseURL}`,
+      detect: () => listOpenAIChatModels(client)
+    });
+    return openAIModelsFromList(state.models);
+  }
 
-      // Filter to only allowed models
-      const availableIds = new Set(response.data.map(m => m.id));
-      const filtered: AIModel[] = [];
-
-      for (const model of OPENAI_MODELS) {
-        if (availableIds.has(model.id)) {
-          filtered.push({
-            id: ModelIdentifier.create('openai', model.id).combined,
-            name: model.displayName,
-            provider: 'openai' as const,
-            maxTokens: model.maxTokens,
-            contextWindow: model.contextWindow
-          });
-        }
-      }
-
-      // console.log(`[OpenAIProvider] Filtered to ${filtered.length} allowed models`);
-      return filtered.length > 0 ? filtered : [];
-    } catch (error) {
-      console.error('[OpenAIProvider] Failed to fetch models:', error);
-      return [];
-    }
+  /**
+   * The models that are known without a call: the saved list of the shared catalog,
+   * else the built-in list. It starts no check and waits for nothing. The read of a
+   * message uses it, because a message must not wait for the API.
+   */
+  static getKnownModels(): AIModel[] {
+    return openAIModelsFromList(getCatalogState('openai').models);
   }
 
   /**

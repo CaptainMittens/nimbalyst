@@ -40,6 +40,7 @@ import type { MCPServerConfig } from '../../../types/MCPServerConfig';
 import { safeJSONSerialize } from '../../../utils/serialization';
 import { AgentProtocolTranscriptAdapter } from './agentProtocol/AgentProtocolTranscriptAdapter';
 import { TranscriptMigrationRepository } from '../../../storage/repositories/TranscriptMigrationRepository';
+import { ModelDetectionError } from '../modelCatalog/types';
 
 /** Loaders the Electron main process injects once at startup. */
 export interface HeadlessCliEnvironmentLoaders {
@@ -70,6 +71,82 @@ export function buildHeadlessChildEnvironment(loaders: HeadlessCliEnvironmentLoa
   if (shellEnv) Object.assign(env, shellEnv);
   if (enhancedPath) env.PATH = enhancedPath;
   return scrubProviderApiKeys(env);
+}
+
+/** What a CLI says when its login is missing or has run out. */
+const NOT_LOGGED_IN_PATTERN = /not logged in|not authenticated|unauthorized|forbidden/i;
+
+/** The CLI that a model list comes from, as the status text names it. */
+export interface HeadlessModelListCli {
+  /** The command name, for example `grok`. The text uses this name, not the path that was run. */
+  executableName: string;
+  /** The product name, for example `Grok Build`. */
+  displayName: string;
+  timeoutMs: number;
+}
+
+/**
+ * Turn the error of a failed model-list command into the failure that the
+ * catalog shows. The CLIs print plain text, so the cause comes from the error
+ * code, the kill flag and the first line of what the CLI printed to stderr.
+ * Nothing here has been checked against a real signed-out CLI: the sign-in text
+ * is the one that the provider already matches when a turn fails.
+ */
+export function explainHeadlessModelListFailure(
+  error: { code?: unknown; killed?: boolean; message: string },
+  stderr: string,
+  cli: HeadlessModelListCli
+): ModelDetectionError {
+  if (error.code === 'ENOENT') {
+    return new ModelDetectionError('check-failed', `The ${cli.executableName} command was not found`);
+  }
+  if (error.killed) {
+    const seconds = cli.timeoutMs / 1000;
+    return new ModelDetectionError('check-failed', `${cli.executableName} did not answer within ${seconds} seconds`);
+  }
+  if (NOT_LOGGED_IN_PATTERN.test(`${stderr}\n${error.message}`)) return signedOutFailure(cli);
+  const firstLine = (text: string) => text.split('\n').map(line => line.trim()).find(line => line.length > 0);
+  return new ModelDetectionError('check-failed', firstLine(stderr) ?? firstLine(error.message) ?? 'The command failed');
+}
+
+/** The failure of a model list that the CLI cannot give because its login is missing. */
+function signedOutFailure(cli: HeadlessModelListCli): ModelDetectionError {
+  return new ModelDetectionError('needs-sign-in', `Sign in to ${cli.displayName} to see its models`);
+}
+
+/**
+ * Run a CLI's model-list command and return the models that `parse` finds in what
+ * it printed. The environment is the one a turn uses, scrubbed of keys. A failure
+ * is thrown as the `ModelDetectionError` that `explainHeadlessModelListFailure` builds.
+ *
+ * A signed-out CLI can exit 0 and print its complaint where the list should be
+ * (`grok models` does). When `parse` finds no model and the text of stdout or stderr
+ * says that the login is missing, the failure is `needs-sign-in`. An output with no
+ * model and no such text gives an empty list, which the catalog counts as a failed check.
+ */
+export async function runHeadlessModelList<T>(
+  command: string,
+  args: string[],
+  cli: HeadlessModelListCli,
+  loaders: HeadlessCliEnvironmentLoaders,
+  parse: (output: string) => T[]
+): Promise<T[]> {
+  const { execFile } = await import('child_process');
+  const printed = await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+    execFile(command, args, {
+      timeout: cli.timeoutMs,
+      encoding: 'utf8',
+      env: buildHeadlessChildEnvironment(loaders),
+    }, (error, stdout, stderr) => {
+      if (error) reject(explainHeadlessModelListFailure(error, stderr, cli));
+      else resolve({ stdout, stderr });
+    });
+  });
+  const models = parse(printed.stdout);
+  if (models.length === 0 && NOT_LOGGED_IN_PATTERN.test(`${printed.stdout}\n${printed.stderr}`)) {
+    throw signedOutFailure(cli);
+  }
+  return models;
 }
 
 export interface HeadlessCliAgentDescriptor {
@@ -405,7 +482,7 @@ export abstract class HeadlessCliAgentProvider extends BaseAgentProvider {
           yield { type: 'error', error: this.descriptor.notInstalledMessage };
         } else if (['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException)?.code ?? '') || /\b(?:EACCES|EPERM)\b/i.test(errorMessage)) {
           yield { type: 'error', error: `${this.descriptor.displayName} CLI was found at "${executablePath ?? this.descriptor.executableName}" but is not executable. Check its execution permissions or reinstall the CLI, then try again.` };
-        } else if (/not logged in|not authenticated|unauthorized|forbidden/i.test(errorMessage)) {
+        } else if (NOT_LOGGED_IN_PATTERN.test(errorMessage)) {
           yield { type: 'error', error: this.descriptor.notLoggedInMessage, isAuthError: true };
         } else {
           yield { type: 'error', error: errorMessage };

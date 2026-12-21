@@ -1,17 +1,64 @@
 import { getProviderCredentials } from '../../credentials/providerCredentials';
 import { getAgentProviderRegistry } from '../../../extensions/AgentProviderRegistry';
+import { getAgentProviderModels } from '../../../extensions/agentProviderModels';
 import { safeHandle } from '../../../utils/ipcRegistry';
 import { getWindowIdForWindow, resolveActiveWorkspacePathForWindowId } from '../../../window/windowState';
 import { getAgentWorkflowService } from '../../AgentWorkflowService';
 import { safeSend } from '.././aiServiceUtils';
 import { claudeCliSessionSupportsPlugins } from '.././claudeCliLauncherSingleton';
 import { resolveProviderEnabled } from '.././modelEnablementFilter';
-import { listEnabledModels } from '../enabledModelCatalog';
+import { listEnabledModels, registryModelsConfig } from '../enabledModelCatalog';
+import { checkNow } from '../modelChecks';
 import { installModelCatalogBroadcast } from '../modelMenuDiscovery';
 import { type AIServiceContext } from './AIServiceContext';
-import { ModelRegistry, ProviderFactory } from '@nimbalyst/runtime/ai/server';
-import { type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
+import { ProviderFactory } from '@nimbalyst/runtime/ai/server';
+import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
+import {
+  decorateCatalogRows,
+  getModelSourceStatuses,
+  markModelPicked,
+} from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
+import { modelFamilies } from '@nimbalyst/runtime/ai/modelFamilies';
+import { type AIModel, type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
 import { BrowserWindow } from 'electron';
+
+/**
+ * Take out the unavailable row of a "Latest (X)" id that the pickers still offer.
+ * Settings lists the rows that the tool reports, so it has no "Latest" rows. A
+ * default model that is such a "Latest" id has no row there, and the catalog would
+ * mark it as gone. A family with no current model keeps its row.
+ */
+function withoutOfferedFamilyIds(offered: AIModel[], decorated: AIModel[]): AIModel[] {
+  const familyIds = new Set<string>();
+  for (const [id, best] of modelFamilies(offered, () => true)) {
+    if (best) familyIds.add(id);
+  }
+  return decorated.filter((model) => !(model.unavailable && familyIds.has(model.id)));
+}
+
+/**
+ * Group the rows by provider, and pass each provider's rows through the
+ * detected-model catalog first. The catalog adds the New tag, and it brings back
+ * a model that the user uses but the tool no longer lists, marked unavailable.
+ * A provider with no detected list keeps its rows as they are.
+ *
+ * Only the grouped rows get this. The flat `models` list of each handler stays
+ * the list of offered rows, because its readers treat every row as a real model.
+ *
+ * `listsFamilies` says whether the rows hold the "Latest (X)" rows of the
+ * pickers (`ai:getModels` does, `ai:getAllModels` does not).
+ */
+function groupWithCatalog(models: AIModel[], listsFamilies: boolean): Record<string, AIModel[]> {
+  const grouped: Record<string, AIModel[]> = {};
+  for (const model of models) {
+    (grouped[model.provider] ??= []).push(model);
+  }
+  for (const [provider, offered] of Object.entries(grouped)) {
+    const decorated = decorateCatalogRows(provider, offered);
+    grouped[provider] = listsFamilies ? decorated : withoutOfferedFamilyIds(offered, decorated);
+  }
+  return grouped;
+}
 
 /**
  * Model catalog and per-provider capability listings.
@@ -23,9 +70,15 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
   installModelCatalogBroadcast();
 
   // Get ALL available models for configuration UI.
-  safeHandle('ai:getAllModels', async (event) => {
-    // Clear cache to get fresh models
-    ModelRegistry.clearCache();
+  //
+  // Opening the page and saving a setting read fresh: they clear every registry
+  // cache first, because an OpenAI-compatible endpoint that the user changed would
+  // otherwise answer from its old cache. A page that reads again after a catalog
+  // change, or after a "Check for models" click, passes `fresh: false`. It needs
+  // only what the caches hold, and a clear there would make every provider ask its
+  // tool again for one change.
+  safeHandle('ai:getAllModels', async (event, options?: { fresh?: boolean }) => {
+    if (options?.fresh !== false) ModelRegistry.clearCache();
 
     // Settings lists OpenCode's discovered models as checkboxes, so this read
     // is scoped to the sending window's project too -- see ai:getModels.
@@ -57,16 +110,16 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
     if (providerSettings['lmstudio']?.enabled === true) enabledSet.add('lmstudio');
     if (providerSettings['openai-compatible']?.enabled === true) enabledSet.add('openai-compatible');
 
-    const modelsConfig = {
-      ...apiKeys,
-      lmstudio_url: providerSettings['lmstudio']?.baseUrl || 'http://127.0.0.1:8234'
-    };
-    const allModels = await ModelRegistry.getAllModels(modelsConfig, workspacePath, enabledSet);
+    const allModels = await ModelRegistry.getAllModels(
+      registryModelsConfig(providerSettings, apiKeys),
+      workspacePath,
+      enabledSet,
+    );
 
     // Append extension-contributed agent provider models (see ai:getModels).
     for (const agentEntry of getAgentProviderRegistry().list()) {
       if (agentEntry.status === 'denied') continue;
-      for (const m of agentEntry.contribution.models ?? []) {
+      for (const m of getAgentProviderModels(agentEntry)) {
         allModels.push({
           id: m.id,
           name: m.name,
@@ -76,13 +129,7 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
     }
 
     // Group ALL models by provider (for configuration UI)
-    const grouped: Record<string, any[]> = {};
-    for (const model of allModels) {
-      if (!grouped[model.provider]) {
-        grouped[model.provider] = [];
-      }
-      grouped[model.provider].push(model);
-    }
+    const grouped = groupWithCatalog(allModels, false);
 
     return {
       success: true,
@@ -91,10 +138,16 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
     };
   });
 
-  // Clear model cache
-  safeHandle('ai:clearModelCache', async () => {
-    ModelRegistry.clearCache();
-    return { success: true };
+  // A click on "Check now", or a successful "Test connection". Clear the cache,
+  // then check the named provider, or every enabled provider when none is named.
+  // The answer carries the status of every source. The registry types only the
+  // built-in provider ids; an extension id is valid here and has no cache entry
+  // to clear.
+  safeHandle('ai:clearModelCache', async (_event, options?: { provider?: string }) => {
+    const provider = typeof options?.provider === 'string' && options.provider ? options.provider : undefined;
+    ModelRegistry.clearCache(provider as AIProviderType | undefined);
+    const statuses = await checkNow(ctx.getModelChecksDeps(), provider);
+    return { success: true, statuses };
   });
 
   safeHandle('ai:refreshSessionProvider', async (_event, sessionId: string) => {
@@ -191,13 +244,21 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
         workspacePath,
       });
 
-    // Group ENABLED models by provider (not all models)
-    const grouped: Record<string, any[]> = {};
-    for (const model of enabledModels) {
-      if (!grouped[model.provider]) {
-        grouped[model.provider] = [];
-      }
-      grouped[model.provider].push(model);
+    // Group ENABLED models by provider (not all models). The catalog tags and
+    // restores rows after the enabled filter and the "Latest" family rows, so a
+    // family id that the user picked is not mistaken for a model that went away.
+    const grouped = groupWithCatalog(enabledModels, true);
+
+    // The enabled list of a provider that is on can name only models that the tool
+    // no longer lists. The enabled filter then leaves the provider no row, and the
+    // grouping above never sees it. Ask the catalog for the models that the user
+    // uses, so the picker keeps them marked unavailable. A provider with no
+    // detected list gets nothing back, so no empty group appears. The flat list
+    // below stays as it is.
+    for (const [provider, enablement] of Object.entries(enabledProviders)) {
+      if (!enablement.enabled || grouped[provider]) continue;
+      const kept = decorateCatalogRows(provider, []);
+      if (kept.length > 0) grouped[provider] = kept;
     }
 
     // Debug logging - uncomment if needed. ai:getModels is called on every
@@ -223,6 +284,20 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
       providerLabels,
       providerIcons
     };
+  });
+
+  // What each model source last reported, for Settings and the picker.
+  safeHandle('ai:getModelSourceStatuses', async () => {
+    return { success: true, statuses: getModelSourceStatuses() };
+  });
+
+  // The user picked a model. Clear its New tag, then tell the open menus. The
+  // provider id comes from the renderer; extension provider ids are valid at
+  // runtime, but the registry types the built-in ones.
+  safeHandle('ai:markModelPicked', async (_event, provider: string, rowId: string) => {
+    markModelPicked(provider, rowId);
+    ModelRegistry.announceCatalogChanged(provider as AIProviderType);
+    return { success: true };
   });
 
   // MCP integration for applyDiff results

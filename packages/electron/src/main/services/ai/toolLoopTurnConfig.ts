@@ -8,6 +8,7 @@ import {
   buildDevAgentSystemPrompt,
 } from '@nimbalyst/runtime/ai/server';
 import { getAgentProviderRegistry } from '../../extensions/AgentProviderRegistry';
+import { getAgentProviderModels } from '../../extensions/agentProviderModels';
 import { getMetaAgentOpenAITools } from '../../mcp/metaAgentServer';
 import { getDevAgentOpenAITools, resolveDevToolScope } from '../../mcp/devAgentTools';
 import { MetaAgentService } from '../MetaAgentService';
@@ -27,7 +28,7 @@ export function resolveToolLoopModelDisplayName(
   if (!model) return undefined;
   try {
     const entry = getAgentProviderRegistry().findByContributionId(provider);
-    const match = entry?.contribution.models?.find(
+    const match = entry && getAgentProviderModels(entry).find(
       (m) => m.id === model || m.id.endsWith(`:${model}`),
     );
     return match?.name;

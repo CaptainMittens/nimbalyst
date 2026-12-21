@@ -1261,6 +1261,29 @@ export const setAgentModeSettingsAtom = atom(
 );
 
 /**
+ * Clear the stored default model when it is `modelId`. The app then acts as if
+ * the user never picked one: new sessions use the built-in default, or the
+ * first-session agent switch picks a ready agent. The setter above cannot do
+ * this, because it marks every default it writes as stored. Any other model
+ * changes nothing.
+ */
+export const clearDefaultAgentModelAtom = atom(null, (get, set, modelId: string) => {
+  const current = get(agentModeSettingsAtom);
+  if (current.defaultModelStored === false || current.defaultModel !== modelId) return;
+
+  const cleared = { ...current, defaultModel: defaultAgentModeSettings.defaultModel, defaultModelStored: false };
+  set(agentModeSettingsAtom, cleared);
+  // A default write that is already waiting holds the old model. Replacing it
+  // keeps that model from being written back: a default that is not stored is skipped.
+  scheduleAgentModePersist(cleared);
+  if (typeof window !== 'undefined' && window.electronAPI) {
+    void window.electronAPI.invoke('settings:set-default-ai-model', '').catch((error: unknown) => {
+      console.error('[appSettings] Failed to clear the default model:', error);
+    });
+  }
+});
+
+/**
  * Record the user choosing an effort for a model in a selector: it becomes the
  * effort last used with that model. Written straight through (not debounced)
  * because main merges one entry at a time, so windows never clobber each
@@ -1297,7 +1320,8 @@ export async function initAgentModeSettings(): Promise<AgentModeSettings> {
     const defaultThinkingMode = await window.electronAPI.invoke('settings:get-default-thinking-mode');
     const lastEffortByModel = await window.electronAPI.invoke('settings:get-last-effort-by-model');
     const result = {
-      defaultModel: defaultModel ?? defaultAgentModeSettings.defaultModel,
+      // `||`, not `??`: an empty stored value means "no default", never a model.
+      defaultModel: defaultModel || defaultAgentModeSettings.defaultModel,
       defaultModelStored: typeof defaultModel === 'string' && defaultModel.length > 0,
       defaultEffortLevel: parseEffortLevel(defaultEffortLevel),
       lastEffortByModel: (lastEffortByModel && typeof lastEffortByModel === 'object' ? lastEffortByModel : {}) as Record<string, EffortLevel>,

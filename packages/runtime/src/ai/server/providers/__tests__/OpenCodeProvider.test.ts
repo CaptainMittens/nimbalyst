@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenCodeProvider } from '../OpenCodeProvider';
 import { configureMcpServers } from '../../services/mcpServerConfig';
 import { EventEmitter } from 'events';
@@ -11,6 +11,11 @@ import {
   resetOpenCodeModelCatalogForTests,
   type OpenCodeModelCatalogCache,
 } from '../openCode/OpenCodeModelCatalog';
+import {
+  configureDetectedModelCatalog,
+  getCatalogState,
+  resetDetectedModelCatalogForTests,
+} from '../../modelCatalog/detectedModelCatalog';
 import {
   configureOpenCodeAgentCatalogForTests,
   getOpenCodeAgentCatalog,
@@ -782,5 +787,210 @@ describe('OpenCodeProvider', () => {
     }
 
     expect(protocol.resumeSession).toHaveBeenCalledWith('oc-session-1', expect.anything());
+  });
+});
+
+// OpenCode saves its own list for each project. Each read of the server and each
+// read of a saved list also tells the shared catalog, so that Settings has a status
+// and the New tag works for OpenCode too.
+describe('OpenCode catalog in the shared catalog', () => {
+  const WORKSPACE = '/workspace-a';
+  const onNewModels = vi.fn();
+  const onStatusChanged = vi.fn();
+  const saveList = vi.fn();
+  const rowIds = (provider = 'opencode') => (getCatalogState(provider).models ?? []).map((record) => record.rowId);
+
+  /** The model lists that the server answers with, in order. A function answers one call at a time. */
+  let answer: () => Promise<{ data: unknown }>;
+  let retained: string[];
+
+  function listOf(...modelIds: string[]) {
+    return {
+      all: [{
+        id: 'anthropic',
+        name: 'Anthropic',
+        env: ['ANTHROPIC_API_KEY'],
+        models: Object.fromEntries(modelIds.map((id) => [id, providerListModel(id, `Model ${id}`)])),
+      }],
+      default: {},
+      connected: ['anthropic'],
+    };
+  }
+
+  function configureServer(options: { running?: boolean; cache?: OpenCodeModelCatalogCache | null; cliVersion?: string } = {}) {
+    configureOpenCodeModelCatalog({
+      getCacheKey: () => 'binary-a:auth-a',
+      loadCache: () => options.cache ?? null,
+      saveCache: vi.fn(),
+      getRetainedModelIds: () => retained,
+      getServerManager: () => ({
+        isRunning: options.running ?? true,
+        baseUrl: 'http://127.0.0.1:19999',
+        cliVersion: options.cliVersion,
+        ensureRunning: vi.fn(),
+        release: vi.fn(),
+      }),
+      createClient: async () => ({ provider: { list: () => answer() as never } }),
+    });
+  }
+
+  const savedCache = (age: number, cacheKey = 'binary-a:auth-a'): OpenCodeModelCatalogCache => ({
+    version: 2,
+    cacheKey,
+    workspacePath: WORKSPACE,
+    models: [{ id: 'opencode:anthropic/a', name: 'Model a', provider: 'opencode' }],
+    refreshedAt: Date.now() - age,
+  });
+  const HOUR = 60 * 60 * 1000;
+
+  beforeEach(() => {
+    resetOpenCodeModelCatalogForTests();
+    resetDetectedModelCatalogForTests();
+    onNewModels.mockClear();
+    onStatusChanged.mockClear();
+    saveList.mockClear();
+    configureDetectedModelCatalog({
+      persistence: { loadAll: () => ({ lists: [], firstSeen: [] }), saveList, saveFirstSeen: vi.fn() },
+      getRetainedModelIds: () => [],
+      isAutoCheckEnabled: () => true,
+      onNewModels,
+      onListChanged: vi.fn(),
+      onStatusChanged,
+    });
+    retained = [];
+    answer = async () => ({ data: listOf('a', 'b') });
+  });
+
+  afterEach(() => {
+    resetOpenCodeModelCatalogForTests();
+    resetDetectedModelCatalogForTests();
+  });
+
+  it('a fresh refresh records new ids for the New tag', async () => {
+    configureServer();
+    await getOpenCodeModelCatalog(WORKSPACE);
+    // The first successful check records every id as a baseline, without a tag.
+    expect(onNewModels).not.toHaveBeenCalled();
+    expect(getCatalogState('opencode').status).toMatchObject({ state: 'up-to-date', origin: 'fresh', modelCount: 2, newModelIds: [] });
+
+    answer = async () => ({ data: listOf('a', 'b', 'c') });
+    await getOpenCodeModelCatalog(WORKSPACE);
+
+    expect(onNewModels).toHaveBeenCalledExactlyOnceWith('opencode', ['opencode:anthropic/c']);
+    expect(getCatalogState('opencode').status).toMatchObject({ state: 'new-models', newModelIds: ['opencode:anthropic/c'] });
+  });
+
+  it('records the list when a click refreshes it, with no saved list of its own in the shared store', async () => {
+    configureServer({ running: false });
+
+    await refreshOpenCodeModelCatalog(WORKSPACE);
+
+    expect(rowIds()).toEqual(['opencode:anthropic/a', 'opencode:anthropic/b']);
+    expect(getCatalogState('opencode').status).toMatchObject({ state: 'up-to-date', origin: 'fresh', modelCount: 2 });
+    expect(saveList).not.toHaveBeenCalled();
+  });
+
+  it('records the list in a fixed order', async () => {
+    configureServer();
+    answer = async () => ({ data: listOf('c', 'a', 'b') });
+
+    const { models } = await getOpenCodeModelCatalog(WORKSPACE);
+
+    // The rows keep the order of the server. Only the records are put in order.
+    expect(models.map((model) => model.id)).toEqual(['opencode:anthropic/c', 'opencode:anthropic/a', 'opencode:anthropic/b']);
+    expect(rowIds()).toEqual(['opencode:anthropic/a', 'opencode:anthropic/b', 'opencode:anthropic/c']);
+  });
+
+  it('leaves a model that OpenCode marks unavailable out of the records, so it is never new', async () => {
+    configureServer();
+    await getOpenCodeModelCatalog(WORKSPACE);
+    retained = ['google/gemini-2.5-pro'];
+
+    const { models } = await getOpenCodeModelCatalog(WORKSPACE);
+
+    expect(models).toContainEqual(expect.objectContaining({ id: 'opencode:google/gemini-2.5-pro', unavailable: true }));
+    expect(rowIds()).toEqual(['opencode:anthropic/a', 'opencode:anthropic/b']);
+    expect(onNewModels).not.toHaveBeenCalled();
+  });
+
+  it('sets the status when the server cannot answer, and the read still returns the saved list with the error', async () => {
+    configureServer({ cache: savedCache(HOUR) });
+    answer = async () => { throw new Error('connect ECONNREFUSED 127.0.0.1:19999'); };
+
+    const snapshot = await getOpenCodeModelCatalog(WORKSPACE);
+
+    expect(snapshot).toMatchObject({ cacheStatus: 'ready', error: 'connect ECONNREFUSED 127.0.0.1:19999' });
+    expect(snapshot.models.map((model) => model.id)).toEqual(['opencode:anthropic/a']);
+    expect(getCatalogState('opencode').status).toMatchObject({ state: 'check-failed', message: 'connect ECONNREFUSED 127.0.0.1:19999' });
+  });
+
+  it('sets the status when a click refresh fails, and still rejects', async () => {
+    configureServer({ running: false });
+    answer = async () => { throw new Error('connect ECONNREFUSED 127.0.0.1:19999'); };
+
+    await expect(refreshOpenCodeModelCatalog(WORKSPACE)).rejects.toThrow('connect ECONNREFUSED');
+
+    expect(getCatalogState('opencode').status).toMatchObject({ state: 'check-failed', message: 'connect ECONNREFUSED 127.0.0.1:19999' });
+  });
+
+  it('names the installed version when the server answers with a catalog that the app cannot read', async () => {
+    configureServer({ cliVersion: '2.4.0' });
+    answer = async () => ({ data: '<!doctype html><html></html>' });
+
+    await getOpenCodeModelCatalog(WORKSPACE);
+
+    expect(getCatalogState('opencode').status).toMatchObject({ state: 'check-failed', message: expect.stringMatching(/OpenCode CLI 2\.4\.0/) });
+  });
+
+  it('keeps the list in use when a refresh fails', async () => {
+    configureServer();
+    await getOpenCodeModelCatalog(WORKSPACE);
+    answer = async () => { throw new Error('boom'); };
+
+    await getOpenCodeModelCatalog(WORKSPACE);
+
+    expect(rowIds()).toEqual(['opencode:anthropic/a', 'opencode:anthropic/b']);
+    expect(getCatalogState('opencode').status).toMatchObject({ state: 'check-failed', origin: 'saved', modelCount: 2 });
+  });
+
+  it('reads an empty list, when no provider is signed in, as "listed no models" and still returns the read', async () => {
+    configureServer();
+    answer = async () => ({ data: { all: [{ id: 'anthropic', name: 'Anthropic', env: [], models: {} }], default: {}, connected: [] } });
+
+    const snapshot = await getOpenCodeModelCatalog(WORKSPACE);
+
+    expect(snapshot).toMatchObject({ cacheStatus: 'ready', models: [] });
+    expect(getCatalogState('opencode').status).toMatchObject({ state: 'check-failed', message: 'The tool listed no models' });
+  });
+
+  it.each([
+    ['older than 24 hours', savedCache(25 * HOUR), 'The saved list is older than 24 hours. It refreshes when OpenCode runs.'],
+    ['saved under another setup', savedCache(HOUR, 'binary-a:auth-OLD'), "OpenCode's setup changed since the list was saved. It refreshes when OpenCode runs."],
+  ])('says so, once, when a list that is %s is read with no server running', async (_label, cache, message) => {
+    configureServer({ running: false, cache });
+
+    await getOpenCodeModelCatalog(WORKSPACE);
+
+    expect(getCatalogState('opencode').status).toMatchObject({ state: 'check-failed', message });
+    const statusEvents = onStatusChanged.mock.calls.length;
+    expect(statusEvents).toBeGreaterThan(0);
+
+    await getOpenCodeModelCatalog(WORKSPACE);
+    await getOpenCodeModelCatalog(WORKSPACE);
+
+    // The status already says it, so a read sends no new status event.
+    expect(onStatusChanged).toHaveBeenCalledTimes(statusEvents);
+  });
+
+  it.each([
+    ['a saved list that is still good', savedCache(HOUR)],
+    ['no saved list', null],
+  ])('records nothing when it reads %s with no server running', async (_label, cache) => {
+    configureServer({ running: false, cache });
+
+    await getOpenCodeModelCatalog(WORKSPACE);
+
+    expect(getCatalogState('opencode').status).toMatchObject({ state: 'built-in', checkedAt: null });
+    expect(onStatusChanged).not.toHaveBeenCalled();
   });
 });

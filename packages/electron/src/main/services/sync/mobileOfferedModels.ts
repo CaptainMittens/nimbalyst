@@ -1,4 +1,5 @@
 import { getAgentProviderRegistry } from '../../extensions/AgentProviderRegistry';
+import { getAgentProviderModels } from '../../extensions/agentProviderModels';
 import { AI_PROVIDER_TYPES } from '@nimbalyst/runtime/ai/server/types';
 
 /**
@@ -33,7 +34,7 @@ export function offeredModelProviders(modelId: string): string[] {
   const providers = new Set<string>();
   for (const m of lastOffered) if (m.id === modelId) providers.add(m.provider);
   for (const entry of activeExtensionEntries()) {
-    if ((entry.contribution.models ?? []).some(m => m.id === modelId)) providers.add(entry.contributionId);
+    if (getAgentProviderModels(entry).some(m => m.id === modelId)) providers.add(entry.contributionId);
   }
   return [...providers];
 }

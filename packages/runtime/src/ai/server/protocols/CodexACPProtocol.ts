@@ -66,6 +66,7 @@ import {
   SessionOptions,
   ToolResult,
 } from './ProtocolInterface';
+import { readSelectOptionEntries } from './acpSelectOptions';
 import { scrubProviderApiKeys } from '../providerApiKeyScrub';
 import { buildDocumentAttachmentPromptText } from '../providers/codex/documentAttachmentPrompt';
 import type { ToolPermissionScope } from '../providers/ProviderPermissionMixin';
@@ -1441,22 +1442,7 @@ export class CodexACPProtocol implements AgentProtocol {
   }
 
   private readSelectOptionValues(option: SessionConfigOption | undefined): string[] {
-    if (!option || option.type !== 'select' || !Array.isArray(option.options)) {
-      return [];
-    }
-    const values: string[] = [];
-    for (const entry of option.options) {
-      if ('value' in entry && typeof entry.value === 'string') {
-        values.push(entry.value);
-      } else if ('options' in entry && Array.isArray(entry.options)) {
-        for (const nested of entry.options) {
-          if (typeof nested.value === 'string') {
-            values.push(nested.value);
-          }
-        }
-      }
-    }
-    return values;
+    return readSelectOptionEntries(option).map((entry) => entry.value);
   }
 
   private pickAllowedEffort(requested: string, allowed: string[]): string | undefined {

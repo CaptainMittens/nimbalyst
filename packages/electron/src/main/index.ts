@@ -28,7 +28,7 @@ import {
     findWindowByWorkspace,
     getMostRecentlyFocusedWorkspaceWindow,
 } from './window/WindowManager';
-import { beginStartupActivation, finishStartupWindowCreation } from './window/StartupActivation';
+import { beginStartupActivation, finishStartupWindowCreation, onStartupActivated } from './window/StartupActivation';
 import { loadFileIntoWindow, loadFileIntoWorkspaceWindow, reloadIntoWindowWithFile } from './file/FileOperations';
 import { createApplicationMenu } from './menu/ApplicationMenu';
 import { updateNativeTheme, updateWindowTitleBars } from './theme/ThemeManager';
@@ -152,6 +152,7 @@ import {
     getAppSetting,
     getClaudeCodeSettings,
     getAttachmentStagingConfig,
+    getDefaultAIModel,
     getOpenCodeModelCatalogCache,
     getProviderApiKeyFromSettings,
     isSettingsAgentToolsDisabled,
@@ -222,7 +223,8 @@ import { SessionWakeupScheduler } from './services/SessionWakeupScheduler';
 import { createSessionWakeupExecutor } from './services/sessionWakeupExecutor';
 import { createSessionWakeup } from './services/sessionWakeupCreation';
 import { configureUsageLimitAutoResume } from './services/ai/usageLimitAutoResume';
-import { getSettingsService } from './services/SettingsService';
+import { getSettingsService, isSettingKey } from './services/SettingsService';
+import type { ProviderConfig } from '../shared/settings/keys';
 import { getPendingSubmissionStore, getSessionWakeupsStore, repositoryManager } from './services/RepositoryManager';
 import { recoverPendingSubmissionsOnBoot } from './services/ai/pendingSubmissions';
 import { takeLateAnswersForRunningTurn } from './services/ai/requestUserInputOrphanedAnswer';
@@ -260,9 +262,15 @@ import {
   GrokBuildProvider,
   CursorAgentProvider,
   GeminiCodingAgentProvider,
+  ModelRegistry,
   configureOpenCodeModelCatalog,
 } from '@nimbalyst/runtime/ai/server';
 import { configureMcpServers } from '@nimbalyst/runtime/ai/server';
+import { configureDetectedModelCatalog } from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
+import type { AIProviderType } from '@nimbalyst/runtime/ai/server/types';
+import { createModelCatalogPersistence, openModelCatalogStore } from './services/ai/modelCatalogStore';
+import { createModelCatalogSettingsHooks } from './services/ai/modelCatalogSettings';
+import { broadcastModelSourceStatusChanged } from './services/ai/modelMenuDiscovery';
 import { matchesAllowPattern } from '@nimbalyst/runtime/ai/server/permissions/toolPermissionHelpers';
 import { resolveCodexPreEditHookScriptPath } from './services/ai/codexPreEditHookPath';
 import {configureCodexShellTracking, shellTrackingCoverage} from './services/ai/codexShellTrackingHost';
@@ -2323,6 +2331,31 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
       }),
     });
 
+    // Provider model detection. The saved lists live in `model-catalog.json` in the
+    // user data folder, and opening the store writes that file. The folder is final
+    // here: bootstrap.ts and the dev-mode switch near the top of this file ran before
+    // the app became ready, and a second instance never runs this handler. So the
+    // store opens here and nowhere earlier. No window can ask for models yet: the
+    // model IPC handlers exist only after the AI service starts below.
+    configureDetectedModelCatalog({
+      persistence: createModelCatalogPersistence(openModelCatalogStore()),
+      ...createModelCatalogSettingsHooks({
+        getDefaultModel: () => getDefaultAIModel(),
+        getProviderConfig: (provider) => {
+          const key = `ai.provider.${provider}`;
+          return isSettingKey(key) ? (getSettingsService().get(key) as ProviderConfig) : undefined;
+        },
+        saveProviderConfig: (provider, config) => {
+          const key = `ai.provider.${provider}`;
+          if (isSettingKey(key)) getSettingsService().set(key, config);
+        },
+      }),
+      isAutoCheckEnabled: () => getSettingsService().get('ai.autoCheckModels'),
+      // Extension provider ids are valid at runtime; the registry types only the built-in ids.
+      onListChanged: (provider) => ModelRegistry.announceCatalogChanged(provider as AIProviderType),
+      onStatusChanged: (provider) => broadcastModelSourceStatusChanged(provider),
+    });
+
     // Inject SDK module loader for packaged builds where dynamic import('@openai/codex-sdk')
     // can't resolve the package from within app.asar.
     // Note: @openai/codex-sdk is ESM-only, so requiring the package directory fails.
@@ -3196,6 +3229,11 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     // Every window launch intends to open has been requested. Nimbalyst comes
     // to the front once, as soon as the last of them has painted.
     finishStartupWindowCreation();
+
+    // Provider model checks: one pass over the enabled providers once the first
+    // windows have painted, so the checks never delay the first paint. Later
+    // checks start when a login or a setting changes what a check reads.
+    onStartupActivated(() => aiService?.startModelChecks());
 
     // Community popup fallback for passive users:
     // show on launch 5+ if success-moment trigger (3 tool sessions) has not fired.

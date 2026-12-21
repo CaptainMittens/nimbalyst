@@ -1,11 +1,14 @@
 // @vitest-environment node
 
 import { EventEmitter } from "events";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   pushChange: vi.fn(),
-  getModelsForProvider: vi.fn(async (): Promise<unknown[]> => []),
+  // What the real registry asks of the vendor: provider, workspace, key and base URL.
+  vendor: vi.fn(async (..._args: unknown[]): Promise<unknown[]> => []),
+  // The keys that the pickers read from the credential vault.
+  globalKeys: {} as Record<string, string>,
   providerFactory: {
     getProvider: vi.fn(),
     createProvider: vi.fn(),
@@ -31,10 +34,13 @@ vi.mock("electron", async () => ({
   },
 }));
 
+vi.mock("../../credentials/providerCredentials", () => ({
+  getProviderCredentials: () => ({ availableKeys: () => mocks.globalKeys }),
+}));
+
 vi.mock("@nimbalyst/runtime/ai/server", () => ({
   ProviderFactory: mocks.providerFactory,
   ModelRegistry: {
-    getModelsForProvider: mocks.getModelsForProvider,
     getDefaultModel: vi.fn(),
   },
   OpenAICodexProvider: {
@@ -57,6 +63,8 @@ vi.mock("@nimbalyst/runtime/ai/server/utils/errorDetection", () => ({
 vi.mock("@nimbalyst/runtime/ai/server/effortLevels", () => ({
   resolveSessionEffortLevel: vi.fn(() => undefined),
   resolveThinkingMode: vi.fn(() => undefined),
+  // The real registry calls it after it refreshes a Codex or Claude Code catalog.
+  registerModelEffortLevels: vi.fn(),
 }));
 
 vi.mock("@nimbalyst/runtime/storage/repositories/AISessionsRepository", () => ({
@@ -222,6 +230,20 @@ import { logger } from '../../../utils/logger';
 import { resolveClaudeCodeParentContextWindow } from '@nimbalyst/runtime/ai/modelConstants';
 import { resetPushOutcomeWarnings } from '@nimbalyst/runtime/sync/pushOutcome';
 
+// The handler reads the model catalog through the real registry. Only the vendor fetch is
+// replaced, so a test sees the questions that reach the vendor.
+beforeEach(() => {
+  // A reset, not a clear: a test can make the vendor never answer, and the next test must not inherit that.
+  mocks.vendor.mockReset();
+  mocks.globalKeys = {};
+  ModelRegistry.clearCache();
+  vi.spyOn(ModelRegistry as any, "fetchFreshModels").mockImplementation(mocks.vendor);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 /**
  * OpenCode replaces its whole config on every `initialize`, which is how the
  * session model was lost in #730. This records both the initialize calls and
@@ -271,6 +293,7 @@ async function runTurn(options: {
   session: Record<string, unknown>;
   provider: RecordingProvider;
   sessionManager?: Record<string, unknown>;
+  service?: Record<string, unknown>;
 }) {
   mocks.providerFactory.createProvider.mockReturnValue(options.provider);
 
@@ -300,6 +323,7 @@ async function runTurn(options: {
     tryDispatchNextQueuedPrompt: vi.fn(async () => false),
     requestQueueDrive: vi.fn(),
     createToolHandler: vi.fn(() => vi.fn()),
+    ...options.service,
   };
 
   await new MessageStreamingHandler(service as never).handle(
@@ -319,12 +343,14 @@ describe("MessageStreamingHandler Codex speed", () => {
     ["gpt-6.3", "other", undefined],
     ["gpt-6.2", "priority", undefined],
     ["gpt-6.1", "default", undefined],
-  ])("checks %s against the current catalog before applying %s", async (model, tier, expected) => {
+  ])("checks %s against the catalog that the picker read before applying %s", async (model, tier, expected) => {
     mocks.providerFactory.getProvider.mockReturnValue(null);
-    mocks.getModelsForProvider.mockResolvedValueOnce([
+    mocks.vendor.mockResolvedValueOnce([
       { id: "openai-codex:gpt-6.3", supportsCodexFast: true },
       { id: "openai-codex:gpt-6.2" },
     ]);
+    // The picker read the catalog earlier. The turn takes the models of that read.
+    await ModelRegistry.getModelsForProvider("openai-codex", "/workspace");
     const provider = new RecordingProvider();
     await runTurn({
       session: openCodeSession({
@@ -336,6 +362,25 @@ describe("MessageStreamingHandler Codex speed", () => {
     expect(provider.requestContexts).toHaveLength(1);
     expect(provider.requestContexts[0].codexServiceTier).toBe(expected);
     expect(provider.requestConfigs[0]).not.toHaveProperty("codexServiceTier");
+  });
+});
+
+describe("MessageStreamingHandler model catalog read", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.providerFactory.getProvider.mockReturnValue(null);
+  });
+
+  // A message never waits for a model check. The catalog is empty here and the vendor never
+  // answers, so a turn that waited for the vendor would never start.
+  it("runs the turn at once when the catalog is empty and the vendor never answers", async () => {
+    mocks.vendor.mockImplementation(() => new Promise(() => undefined));
+    const provider = new RecordingProvider();
+
+    await runTurn({ session: openCodeSession({ id: "cold-catalog" }), provider });
+
+    expect(provider.requestContexts).toHaveLength(1);
+    expect(mocks.vendor).not.toHaveBeenCalled();
   });
 });
 

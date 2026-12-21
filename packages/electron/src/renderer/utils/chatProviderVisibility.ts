@@ -92,3 +92,16 @@ export function isProviderVisible(
     || options.hasProjectOverride === true
     || isDirectChatProviderMeaningfullyConfigured(providerId, options.settings);
 }
+
+/**
+ * Whether the app offers a provider: main works it out as on, or it is an extension
+ * agent that main lists. `providers` and `providerLabels` are the two maps that
+ * `ai:getModels` sends. The session picker and the All models page both ask this.
+ */
+export function isOfferedProvider(
+  providerId: string,
+  providers: Record<string, { enabled?: boolean } | undefined>,
+  providerLabels: Record<string, string>,
+): boolean {
+  return providers[providerId]?.enabled === true || providerId in providerLabels;
+}

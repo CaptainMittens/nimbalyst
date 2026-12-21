@@ -66,6 +66,17 @@
  * falling back to the active window's workspace path resolved at install
  * time. Sessions targeting a contribution before any workspace is open are
  * rejected with `BridgeError('extension-agent-no-workspace')`.
+ *
+ * Model lists
+ * -----------
+ * `listModels` never starts the module, as `abort` and `destroy` do not. It serves the
+ * model check of a `dynamic` provider (`agentProviderModels.ts`), and a check must not
+ * raise the consent prompt for a provider that the user has not used. So it asks only
+ * an `active` entry, in a workspace where a copy of the module runs now (the host's own
+ * list says which). It prefers the workspace of the last start, then the focused window.
+ * When no copy runs, the check fails and the host gets no request. When an entry becomes
+ * `active`, the bridge registers the provider as a model source and starts its first
+ * check in the background.
  */
 
 import type {
@@ -73,6 +84,7 @@ import type {
   ExtensionAgentProvider as _ExtensionAgentProviderType, // type-only, for documentation
 } from '@nimbalyst/runtime/ai/server/providers/ExtensionAgentProvider';
 import { setExtensionAgentBridge } from '@nimbalyst/runtime/ai/server/providers/ExtensionAgentProvider';
+import type { AiAgentProviderModel } from '@nimbalyst/extension-sdk';
 import type {
   ProviderConfig,
   ProviderCapabilities,
@@ -92,6 +104,13 @@ import {
   type ModuleHandle,
 } from './PrivilegedExtensionHost';
 import { toBackendHistory } from './extensionAgentHistory';
+import { registerAgentProviderModelSource } from './agentProviderModels';
+
+/**
+ * How long `listModels` waits for the extension. A hung extension must not hold a
+ * model check. The catalog has its own, longer limit for a whole run.
+ */
+const LIST_MODELS_TIMEOUT_MS = 10_000;
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -142,6 +161,18 @@ function startKey(extensionId: string, contributionId: string, workspacePath: st
   return `${extensionId}/${contributionId}::${workspacePath}`;
 }
 
+/**
+ * The workspace of the last start of the module of each agent, by `<extension id>/<contribution id>`.
+ * A model check asks the module there first. The window that has the focus at a click on "Check now"
+ * may show another project, where this agent has no running module. Nothing clears an entry when
+ * the host stops that copy, so `workspaceWhereModuleRuns` checks the host before it uses one.
+ */
+const startedIn = new Map<string, string>();
+
+function agentKey(extensionId: string, contributionId: string): string {
+  return `${extensionId}/${contributionId}`;
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -190,6 +221,27 @@ function findBackendModule(entry: AgentProviderEntry): {
     );
   }
   return { backendModuleId: entry.backendModuleId, module };
+}
+
+/**
+ * The workspace of a copy of the module that runs now, or null when no copy runs. The host keeps
+ * one copy per workspace and stops it when the project closes, so the start that the bridge stored
+ * can be gone. The host's own list says which copies run. Ask the copy of the stored start first,
+ * then the copy of the focused window, then the first running copy in the order of the host.
+ */
+function workspaceWhereModuleRuns(entry: AgentProviderEntry, moduleId: string): string | null {
+  const running = getPrivilegedExtensionHost()
+    .list()
+    .filter(
+      (handle) =>
+        handle.extensionId === entry.extensionId &&
+        handle.moduleId === moduleId &&
+        handle.state.status === 'running'
+    )
+    .map((handle) => handle.workspacePath);
+  // `resolveActiveWorkspace` answers null with no window open. `resolveWorkspacePath` would throw.
+  const preferred = [startedIn.get(agentKey(entry.extensionId, entry.contributionId)), resolveActiveWorkspace()];
+  return preferred.find((path) => path && running.includes(path)) ?? running[0] ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -274,6 +326,12 @@ async function ensureModuleStarted(
   switch (handle.state.status) {
     case 'running':
       registry.updateStatus(entry.extensionId, entry.contributionId, 'active');
+      startedIn.set(agentKey(entry.extensionId, entry.contributionId), workspacePath);
+      // A `dynamic` agent lists its own models. The module runs now and the user approved
+      // it, so its model check can start. It runs in the background and nothing waits for it.
+      if (entry.contribution.modelDiscovery === 'dynamic') {
+        registerAgentProviderModelSource(entry, bridge);
+      }
       return;
     case 'denied':
       registry.updateStatus(entry.extensionId, entry.contributionId, 'denied');
@@ -585,6 +643,42 @@ const bridge: ExtensionAgentBridge = {
       contextReporting: 'none',
     };
   },
+
+  async listModels(args): Promise<AiAgentProviderModel[]> {
+    const entry = requireEntry(args.extensionId, args.contributionId);
+    // A model check must never start the module or raise the consent prompt, so this
+    // does not call `ensureModuleStarted`. Only a provider that already runs can list.
+    if (entry.status !== 'active') throw new Error('The extension agent is not running');
+    const { backendModuleId } = findBackendModule(entry);
+    // Ask a copy that runs now. The host can stop a copy since the start, for example when its
+    // project closes. With no copy, the check fails here and the host gets no request.
+    const workspacePath = workspaceWhereModuleRuns(entry, backendModuleId);
+    if (!workspacePath) throw new Error('The extension is not running');
+    try {
+      return await getPrivilegedExtensionHost().request<AiAgentProviderModel[]>({
+        extensionId: entry.extensionId,
+        moduleId: backendModuleId,
+        workspacePath,
+        method: 'listModels',
+        params: {},
+        requiredPermission: null,
+        timeoutMs: LIST_MODELS_TIMEOUT_MS,
+      });
+    } catch (err) {
+      // The status line shows this text. A module that does not export `listModels` answers
+      // "Unknown method". The host words its two failures in its own log style, so they get plain
+      // words here. A message from the extension itself stays as it is.
+      const message = err instanceof Error ? err.message : String(err);
+      if (/Unknown method/i.test(message)) throw new Error('The extension does not list its models');
+      if (/^\[PrivilegedExtensionHost\] module not running/.test(message)) {
+        throw new Error('The extension is not running');
+      }
+      if (/^\[PrivilegedExtensionHost\] .+ did not answer listModels within/.test(message)) {
+        throw new Error(`The extension did not answer within ${LIST_MODELS_TIMEOUT_MS / 1000} seconds`);
+      }
+      throw err;
+    }
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -624,6 +718,7 @@ export function uninstallExtensionAgentBridge(): void {
   setExtensionAgentBridge(null);
   activeStreams.clear();
   inFlightStarts.clear();
+  startedIn.clear();
   resolveActiveWorkspace = () => null;
 }
 

@@ -19,6 +19,7 @@
  */
 
 import { execFile } from 'child_process';
+import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -201,6 +202,8 @@ export class AgentReadinessService {
   private reportTimerArmed = false;
   private pendingSignIns = new Map<string, { surface: string; startedAt: number }>();
   private lastBroadcastKey = '';
+  private lastSignedIn: Partial<Record<AgentReadinessId, AgentSignedInState>> = {};
+  private readonly signedInEvents = new EventEmitter();
 
   constructor(private readonly deps: AgentReadinessDeps) {}
 
@@ -261,6 +264,21 @@ export class AgentReadinessService {
   /** Re-send the snapshot after a settings change (enabled flags), without probing. */
   republish(): void {
     this.publish();
+  }
+
+  /**
+   * Call `listener` with the agent id when an agent goes from signed out to
+   * signed in, however the sign-in happened (the one-click sign-in, a terminal,
+   * another app). Returns a function that stops the listener.
+   */
+  onSignedIn(listener: (agentId: AgentReadinessId) => void): () => void {
+    // A listener that throws must not keep the listeners after it from hearing the
+    // flip: a throw inside `emit` skips every later listener.
+    const guarded = (agentId: AgentReadinessId) => this.safe(() => listener(agentId));
+    this.signedInEvents.on('signed-in', guarded);
+    return () => {
+      this.signedInEvents.off('signed-in', guarded);
+    };
   }
 
   /** Record a sign-in start so the flip to signed in fires `agent_sign_in_completed`. */
@@ -400,10 +418,26 @@ export class AgentReadinessService {
   private publish(): void {
     const snapshot = this.getSnapshot();
     this.detectCompletedSignIns(snapshot);
+    this.announceSignIns(snapshot);
     const key = JSON.stringify(snapshot.agents);
     if (key === this.lastBroadcastKey) return;
     this.lastBroadcastKey = key;
     this.deps.broadcast(AGENT_READINESS_CHANNELS.changed, snapshot);
+  }
+
+  /**
+   * Tell the listeners about each agent that went from signed out to signed in
+   * since the last snapshot. A change from `unknown` is not a sign-in: the first
+   * answer of a run only says what was already true.
+   */
+  private announceSignIns(snapshot: AgentReadinessSnapshot): void {
+    for (const agent of snapshot.agents) {
+      const before = this.lastSignedIn[agent.id];
+      this.lastSignedIn[agent.id] = agent.signedIn;
+      if (before === false && agent.signedIn === true) {
+        this.safe(() => this.signedInEvents.emit('signed-in', agent.id));
+      }
+    }
   }
 
   private detectCompletedSignIns(snapshot: AgentReadinessSnapshot): void {

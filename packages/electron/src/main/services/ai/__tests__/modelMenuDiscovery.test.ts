@@ -17,6 +17,8 @@ import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
 import { OpenAICodexACPProvider } from '@nimbalyst/runtime/ai/server/providers/OpenAICodexACPProvider';
 import {
   MODEL_CATALOG_CHANGED_CHANNEL,
+  MODEL_SOURCE_STATUS_CHANGED_CHANNEL,
+  broadcastModelSourceStatusChanged,
   installModelCatalogBroadcast,
 } from '../modelMenuDiscovery';
 
@@ -38,6 +40,29 @@ describe('installModelCatalogBroadcast', () => {
     expect(live.webContents.send).toHaveBeenCalledTimes(1);
     expect(live.webContents.send).toHaveBeenCalledWith(MODEL_CATALOG_CHANGED_CHANNEL, { provider: 'antigravity-gemini-agent' });
     expect(closed.webContents.send).not.toHaveBeenCalled();
+  });
+});
+
+// A status change (a check started or ended) must not clear the model cache. A
+// cleared cache makes the menus read again, a read can start a check, and a check
+// changes the status. That cycle would never end.
+describe('broadcastModelSourceStatusChanged', () => {
+  it('tells every open window which provider changed, and leaves the model cache alone', () => {
+    const live = { isDestroyed: () => false, webContents: { send: vi.fn() } };
+    const closed = { isDestroyed: () => true, webContents: { send: vi.fn() } };
+    windows.push(live, closed);
+    const clearCache = vi.spyOn(ModelRegistry, 'clearCache');
+    const catalogChanges: string[] = [];
+    const stopListening = ModelRegistry.onCatalogChanged((provider) => catalogChanges.push(provider));
+
+    broadcastModelSourceStatusChanged('claude-code');
+    stopListening();
+
+    expect(live.webContents.send).toHaveBeenCalledTimes(1);
+    expect(live.webContents.send).toHaveBeenCalledWith(MODEL_SOURCE_STATUS_CHANGED_CHANNEL, { provider: 'claude-code' });
+    expect(closed.webContents.send).not.toHaveBeenCalled();
+    expect(clearCache).not.toHaveBeenCalled();
+    expect(catalogChanges).toEqual([]);
   });
 });
 

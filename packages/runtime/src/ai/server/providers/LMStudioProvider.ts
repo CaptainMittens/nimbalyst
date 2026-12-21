@@ -17,6 +17,44 @@ import {
 import { buildUserMessageAddition } from './documentContextUtils';
 import { decodeJsonStringPrefix, findJsonStringEnd } from './jsonStringFragment';
 import { LMSTUDIO_DEFAULT_BASE_URL } from './lmStudioDefaults';
+import { getCatalogState, runDetection } from '../modelCatalog/detectedModelCatalog';
+import { inRowIdOrder } from '../modelCatalog/recordOrder';
+import { ModelDetectionError, type DetectedModelRecord } from '../modelCatalog/types';
+
+/** A model list request may take 5 seconds. */
+const MODEL_LIST_TIMEOUT_MS = 5_000;
+
+/**
+ * The size of a row that comes from the catalog. The saved list holds no sizes,
+ * and LM Studio's own list does not report them, so every row gets the size that
+ * a row got when the server reported none.
+ */
+const LISTED_MODEL_TOKENS = 4096;
+
+/** The failure for a reply that is not a list of models. */
+function unreadableModelList(product: string): ModelDetectionError {
+  return new ModelDetectionError('check-failed', `${product} returned a model list that the app cannot read`);
+}
+
+/**
+ * The failure that the catalog shows when a request for a model list does not
+ * complete: the server did not answer in time, the connection failed, or the
+ * reply is not JSON. Any other error counts as a failed check with its own message.
+ */
+export function explainModelListFetchError(error: unknown, product: string, timeoutMs: number): ModelDetectionError {
+  if (error instanceof ModelDetectionError) return error;
+  // `AbortSignal.timeout` aborts the request with a `TimeoutError`.
+  if ((error as { name?: unknown } | null)?.name === 'TimeoutError') {
+    return new ModelDetectionError('cannot-reach', `${product} did not answer within ${timeoutMs / 1000} seconds`);
+  }
+  // `Response.json` rejects with a `SyntaxError` when the body is not JSON.
+  if (error instanceof SyntaxError) return unreadableModelList(product);
+  // `fetch` rejects with a `TypeError` for every network failure.
+  if (error instanceof TypeError) {
+    return new ModelDetectionError('cannot-reach', `Cannot reach ${product}`);
+  }
+  return new ModelDetectionError('check-failed', error instanceof Error ? error.message : String(error));
+}
 
 interface LMStudioConfig extends ProviderConfig {
   baseUrl?: string;  // Default: LMSTUDIO_DEFAULT_BASE_URL
@@ -856,31 +894,62 @@ export class LMStudioProvider extends BaseAIProvider {
   }
 
   /**
-   * Get available models from LMStudio
+   * Get available models from LMStudio.
+   *
+   * The catalog keeps the last list that the server reported, under the base
+   * URL. A server that cannot be reached leaves that list in use. With no saved
+   * list, the result is the default list (empty).
    */
   static async getModels(baseUrl: string = LMSTUDIO_DEFAULT_BASE_URL): Promise<AIModel[]> {
+    const { state } = await runDetection({
+      provider: 'lmstudio',
+      getCacheKey: () => baseUrl,
+      detect: () => LMStudioProvider.listServerModels(baseUrl),
+    });
+    return LMStudioProvider.modelsFromList(state.models);
+  }
+
+  /**
+   * The models that are known without a call: the saved list of the shared catalog,
+   * else the default list. It asks no server and waits for nothing. The read of a
+   * message uses it, because a message must not wait for LM Studio.
+   */
+  static getKnownModels(): AIModel[] {
+    return LMStudioProvider.modelsFromList(getCatalogState('lmstudio').models);
+  }
+
+  /** The rows of a saved list, or the default list while no list is saved. */
+  private static modelsFromList(models: DetectedModelRecord[] | null): AIModel[] {
+    if (!models) return LMStudioProvider.getDefaultModels();
+    return models.map((record) => ({
+      id: record.rowId,
+      name: record.displayName,
+      provider: 'lmstudio' as const,
+      maxTokens: LISTED_MODEL_TOKENS,
+      contextWindow: LISTED_MODEL_TOKENS,
+    }));
+  }
+
+  /** The models that the server at `baseUrl` lists, in the order of their ids. Throws `ModelDetectionError`. */
+  private static async listServerModels(baseUrl: string): Promise<DetectedModelRecord[]> {
+    let body: unknown;
     try {
-      const response = await fetch(`${baseUrl}/v1/models`);
-      
+      const response = await fetch(`${baseUrl}/v1/models`, { signal: AbortSignal.timeout(MODEL_LIST_TIMEOUT_MS) });
       if (!response.ok) {
-        throw new Error(`LMStudio returned ${response.status}`);
+        throw new ModelDetectionError('check-failed', `LM Studio returned ${response.status}`);
       }
-      
-      const data = await response.json();
-      
-      // Map LMStudio models to our format
-      return data.data.map((model: any) => ({
-        id: ModelIdentifier.create('lmstudio', model.id).combined,
-        name: this.formatModelName(model.id),
-        provider: 'lmstudio' as const,
-        maxTokens: model.max_tokens || 4096,
-        contextWindow: model.context_length || 4096
-      }));
-      
+      body = await response.json();
     } catch (error) {
-      console.error('Failed to fetch LMStudio models:', error);
-      return this.getDefaultModels();
+      throw explainModelListFetchError(error, 'LM Studio', MODEL_LIST_TIMEOUT_MS);
     }
+    const data = (body as { data?: unknown } | null)?.data;
+    if (!Array.isArray(data)) throw unreadableModelList('LM Studio');
+    const ids = data.map((entry) => entry?.id).filter((id): id is string => typeof id === 'string' && id.length > 0);
+    return inRowIdOrder(ids.map((id) => ({
+      rowId: ModelIdentifier.create('lmstudio', id).combined,
+      model: id,
+      displayName: LMStudioProvider.formatModelName(id),
+    })));
   }
 
   /**

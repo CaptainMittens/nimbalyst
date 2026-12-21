@@ -13,7 +13,26 @@ import { getSettingsService } from '../SettingsService';
 
 export const MODEL_CATALOG_CHANGED_CHANNEL = 'ai:model-catalog-changed';
 
+/** The status of a model source changed. The menus keep their model lists. */
+export const MODEL_SOURCE_STATUS_CHANGED_CHANNEL = 'ai:model-source-status-changed';
+
 let broadcastInstalled = false;
+
+function sendToOpenWindows(channel: string, provider: string): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send(channel, { provider });
+  }
+}
+
+/**
+ * Tell every open window that a source's status changed: a check started or
+ * ended, or a New tag cleared. This only sends. It never clears the model cache,
+ * because a cleared cache makes the menus read again, a read can start a check,
+ * and a check changes the status.
+ */
+export function broadcastModelSourceStatusChanged(provider: string): void {
+  sendToOpenWindows(MODEL_SOURCE_STATUS_CHANGED_CHANNEL, provider);
+}
 
 /**
  * The setting that can change what the codex-acp adapter reports: the
@@ -38,9 +57,5 @@ export function installModelCatalogBroadcast(): void {
     if (!CODEX_ACP_CATALOG_SETTINGS.has(key)) return;
     if (OpenAICodexACPProvider.resetReportedModels()) ModelRegistry.notifyCatalogChanged('openai-codex-acp');
   });
-  ModelRegistry.onCatalogChanged((provider) => {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) win.webContents.send(MODEL_CATALOG_CHANGED_CHANNEL, { provider });
-    }
-  });
+  ModelRegistry.onCatalogChanged((provider) => sendToOpenWindows(MODEL_CATALOG_CHANGED_CHANNEL, provider));
 }

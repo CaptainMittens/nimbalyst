@@ -4,9 +4,12 @@
  * The genuine CLI's `/model <value>` slash command is a direct setter, so the
  * Nimbalyst model picker can retune a RUNNING CLI session by typing the
  * command into the PTY — no respawn needed. Values reuse
- * `resolveClaudeCliModelArg` so picker ids map to the CLI's own aliases
- * (`claude-code-cli:fable` → `fable`, `claude-code-cli:opus-1m` → `opus[1m]`,
- * pinned opus variants collapse to `opus`); non-claude ids never reach the PTY.
+ * `resolveClaudeCliModelArg`, so a picker id maps to the model that the CLI
+ * runs. An alias such as `opus` gives the model that Claude Code reports behind
+ * it once a check has listed it, else the fixed table pin. `-1m` becomes `[1m]`
+ * (`claude-code-cli:opus-1m` gives the model behind `opus`, with `[1m]` added).
+ * A pinned variant keeps its own model and does not collapse to the alias. A
+ * custom gateway row gives its own name. Non-claude ids never reach the PTY.
  *
  * The write is two-step (text, gap, then Enter) mirroring `claudeCliSubmit` —
  * a single `text + \r` write can leave the Ink TUI showing the text without

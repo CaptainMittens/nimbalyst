@@ -14,6 +14,8 @@ import { AIProviderType, AI_PROVIDER_TYPES, isClaudeCodeFamily } from './types';
 import {
   CLAUDE_CODE_ACCEPTED_VARIANT_INPUTS,
   DEFAULT_MODELS,
+  claudeVariantForFullId,
+  isFullClaudeModelId,
   normalizeClaudeCodeVariant,
 } from '../modelConstants';
 import { claudeCustomModelName, isClaudeCustomModelSegment } from '../claudeCustomModels';
@@ -194,8 +196,15 @@ export class ModelIdentifier {
 
       const normalizedVariant = normalizeClaudeCodeVariant(baseVariant);
       if (!normalizedVariant) {
+        // A full Claude id (`claude-mythos-5-2`) is a real model name, not a
+        // variant. A fixed one (`claude-opus-4-8`) becomes its variant id, so
+        // both spellings are one id. Any other stays as it is, so a saved id
+        // parses at load time, before detection has listed it.
+        if (isFullClaudeModelId(baseVariant)) {
+          return new ModelIdentifier(provider, (claudeVariantForFullId(baseVariant) ?? baseVariant) + suffix);
+        }
         throw new Error(
-          `Invalid Claude Code variant: ${model}. Must be one of: ${CLAUDE_CODE_ACCEPTED_VARIANT_INPUTS.join(', ')} (optionally with -1m suffix)`
+          `Invalid Claude Code variant: ${model}. Must be one of: ${CLAUDE_CODE_ACCEPTED_VARIANT_INPUTS.join(', ')}, or a full claude- model id (optionally with -1m suffix)`
         );
       }
 

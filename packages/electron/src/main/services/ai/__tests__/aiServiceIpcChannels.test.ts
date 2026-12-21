@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { handoffContext, handoffPrompt } from '../../../../shared/commandCenterHandoff';
@@ -24,10 +24,12 @@ import { app, dialog } from 'electron';
 
 // vi.mock factories are hoisted above module-level consts, so the collector
 // array has to be hoisted with them.
-const { registered, handlers, pushChange, getProvider, senderWindow } = vi.hoisted(() => ({
+const { registered, handlers, pushChange, getProvider, senderWindow, readCatalog, listKeyModels } = vi.hoisted(() => ({
   registered: [] as string[], handlers: new Map<string, (...args: any[]) => any>(),
   pushChange: vi.fn(), getProvider: vi.fn(),
   senderWindow: { isDestroyed: () => false, webContents: { mainFrame: {} } },
+  // What the handlers that import the runtime barrel call: the registry read and the raw OpenAI list.
+  readCatalog: vi.fn(), listKeyModels: vi.fn(),
 }));
 vi.mock('electron', async () => ({
   safeStorage: {
@@ -67,7 +69,8 @@ vi.mock('../../../utils/ipcRegistry', () => ({
 vi.mock('@nimbalyst/runtime/ai/server', () => ({
   AIProvider: class {},
   OpenAICodexProvider: { normalizeModelSelection: (id: string) => id },
-  ModelRegistry: {},
+  ModelRegistry: { getModelsForProvider: readCatalog },
+  listOpenAIChatModelsForKey: listKeyModels,
   ProviderFactory: { getProvider },
   SessionManager: class {},
   isAskUserQuestionProvider: () => false,
@@ -107,6 +110,20 @@ import { registerModelHandlers } from '../ipc/registerModelHandlers';
 import { registerProjectSettingsHandlers } from '../ipc/registerProjectSettingsHandlers';
 import { registerExtensionChatHandlers } from '../ipc/registerExtensionChatHandlers';
 import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
+import { OpenAICompatibleProvider } from '@nimbalyst/runtime/ai/server/providers/OpenAICompatibleProvider';
+import { LMSTUDIO_DEFAULT_BASE_URL } from '@nimbalyst/runtime/ai/server/providers/lmStudioDefaults';
+import {
+  configureDetectedModelCatalog,
+  getCatalogState,
+  registerDetectionSource,
+  resetDetectedModelCatalogForTests,
+} from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
+import { ModelDetectionError, type FirstSeenRecord, type SavedModelList } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
+import type { AIModel } from '@nimbalyst/runtime/ai/server/types';
+import type { ProviderConfig } from '../../../../shared/settings/keys';
+import { createModelCatalogSettingsHooks } from '../modelCatalogSettings';
+import type { ModelChecksDeps } from '../modelChecks';
+import { getProviderCredentials } from '../../credentials/providerCredentials';
 import { windows, windowStates } from '../../../window/windowState';
 import type { AIServiceContext } from '../ipc/AIServiceContext';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
@@ -229,6 +246,8 @@ const EXPECTED_CHANNELS: Record<string, string[]> = {
     'ai:getAgentWorkflows',
     'ai:getSlashCommands',
     'ai:getModels',
+    'ai:getModelSourceStatuses',
+    'ai:markModelPicked',
     'mcp:applyDiff:result',
   ],
   registerProjectSettingsHandlers: [
@@ -303,8 +322,610 @@ describe('AIService IPC registrars', () => {
     for (const register of Object.values(REGISTRARS)) {
       register(stubContext);
     }
-    expect(registered).toHaveLength(81);
-    expect(new Set(registered).size).toBe(81);
+    expect(registered).toHaveLength(83);
+    expect(new Set(registered).size).toBe(83);
+  });
+});
+
+describe('model catalog handlers', () => {
+  const now = Date.now();
+  const savedLists: SavedModelList[] = [
+    {
+      version: 1,
+      provider: 'claude-code',
+      cacheKey: 'claude 2.1.0 subscription',
+      refreshedAt: now,
+      models: [
+        { rowId: 'claude-code:opus', model: 'opus', displayName: 'Opus' },
+        { rowId: 'claude-code:opus-5', model: 'opus-5', displayName: 'Opus 5' },
+      ],
+    },
+    {
+      version: 1,
+      provider: 'copilot-cli',
+      cacheKey: 'copilot 1.0.0',
+      refreshedAt: now,
+      models: [{ rowId: 'copilot-cli:gpt-6', model: 'gpt-6', displayName: 'GPT 6' }],
+    },
+  ];
+  // `opus` came with the silent first check. `opus-5` appeared a moment ago and nobody picked it yet.
+  const firstSeen: FirstSeenRecord = {
+    version: 1,
+    provider: 'claude-code',
+    firstSeen: { 'claude-code:opus': 0, 'claude-code:opus-5': now },
+    picked: [],
+    names: { 'claude-code:opus': 'Opus', 'claude-code:opus-5': 'Opus 5', 'claude-code:retired': 'Retired model' },
+  };
+  // What the user uses. The tool no longer lists `retired`. `copilot-cli:gpt` is the "Latest" row of GPT 6.
+  const retained: Record<string, string[]> = {
+    'claude-code': ['claude-code:retired'],
+    'copilot-cli': ['copilot-cli:gpt'],
+    opencode: ['opencode:gone'],
+  };
+  const claudeRows = [
+    { id: 'claude-code:opus', name: 'Opus', provider: 'claude-code' },
+    { id: 'claude-code:opus-5', name: 'Opus 5', provider: 'claude-code' },
+  ] as const;
+  let providerSettings: Record<string, unknown>;
+  // What the catalog asks for the models that the user uses. Most tests give it the
+  // fixed answer above. The tests about the settings rules put the real hooks here.
+  let retainedIds: (provider: string) => string[];
+  // What `ai:clearModelCache` uses to decide which providers to check.
+  let checksDeps: ModelChecksDeps;
+  const ctx = {
+    getNormalizedProviderSettings: () => providerSettings,
+    getModelChecksDeps: () => checksDeps,
+  } as unknown as AIServiceContext;
+
+  function useRealSettingsHooks(defaultModel: string) {
+    retainedIds = createModelCatalogSettingsHooks({
+      getDefaultModel: () => defaultModel,
+      getProviderConfig: (provider) => providerSettings[provider] as ProviderConfig | undefined,
+      saveProviderConfig: vi.fn(),
+    }).getRetainedModelIds;
+  }
+
+  beforeEach(() => {
+    providerSettings = {};
+    retainedIds = (provider) => retained[provider] ?? [];
+    configureDetectedModelCatalog({
+      persistence: { loadAll: () => ({ lists: savedLists, firstSeen: [firstSeen] }), saveList: vi.fn(), saveFirstSeen: vi.fn() },
+      getRetainedModelIds: (provider) => retainedIds(provider),
+      isAutoCheckEnabled: () => false,
+      onNewModels: vi.fn(),
+      onListChanged: vi.fn(),
+      onStatusChanged: vi.fn(),
+    });
+    registerModelHandlers(ctx);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetDetectedModelCatalogForTests();
+  });
+
+  it.each(['ai:getModels', 'ai:getAllModels'])(
+    '%s tags a new model, keeps a model the user uses but the tool dropped, and leaves a provider without a detected list as it was',
+    async (channel) => {
+      const opencodeRows = [{ id: 'opencode:turbo', name: 'Turbo', provider: 'opencode' }] as const;
+      providerSettings = { opencode: { enabled: true } };
+      vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([...claudeRows, ...opencodeRows]);
+
+      const response = await handlers.get(channel)!({ sender: {} });
+
+      expect(response.success).toBe(true);
+      expect(response.grouped['claude-code']).toEqual([
+        { id: 'claude-code:opus', name: 'Opus', provider: 'claude-code' },
+        { id: 'claude-code:opus-5', name: 'Opus 5', provider: 'claude-code', isNew: true },
+        { id: 'claude-code:retired', name: 'Retired model', provider: 'claude-code', unavailable: true },
+      ]);
+      expect(response.grouped.opencode).toEqual(opencodeRows);
+      // The flat list holds the offered rows only, as it did before the catalog.
+      // Its readers treat every row in it as a real model.
+      expect(response.models.map((model: { id: string }) => model.id)).toEqual([
+        'claude-code:opus',
+        'claude-code:opus-5',
+        'opencode:turbo',
+      ]);
+    }
+  );
+
+  // The picker adds a "Latest" row for a versioned model. A default model that
+  // is that row is offered, so the catalog must not mark it as gone.
+  it('ai:getModels does not mark a "Latest" row that the user uses as no longer offered', async () => {
+    providerSettings = { 'copilot-cli': { enabled: true } };
+    vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([
+      { id: 'copilot-cli:gpt-6', name: 'GPT 6', provider: 'copilot-cli' },
+    ]);
+
+    const response = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(response.grouped['copilot-cli']).toEqual([
+      { id: 'copilot-cli:gpt-6', name: 'GPT 6', provider: 'copilot-cli' },
+      { id: 'copilot-cli:gpt', name: 'Latest (GPT 6)', provider: 'copilot-cli', resolvedModelId: 'copilot-cli:gpt-6' },
+    ]);
+  });
+
+  // `listEnabledModels` puts the "Latest" rows after the rows of every provider.
+  // The flat list keeps that order, as it did before the catalog.
+  it('ai:getModels returns the flat list as listEnabledModels built it', async () => {
+    providerSettings = { 'copilot-cli': { enabled: true }, opencode: { enabled: true } };
+    vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([
+      { id: 'copilot-cli:gpt-6', name: 'GPT 6', provider: 'copilot-cli' },
+      { id: 'opencode:turbo', name: 'Turbo', provider: 'opencode' },
+    ]);
+
+    const response = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(response.models.map((model: { id: string }) => model.id)).toEqual([
+      'copilot-cli:gpt-6',
+      'opencode:turbo',
+      'copilot-cli:gpt',
+    ]);
+  });
+
+  // Settings lists the rows that the tool reports, with no "Latest" rows. A default
+  // model that is a "Latest" id is still offered in the pickers, so Settings must
+  // not show a row that says it is gone.
+  it('ai:getAllModels does not mark a "Latest" id that the user uses as no longer offered', async () => {
+    providerSettings = { 'copilot-cli': { enabled: true } };
+    vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([
+      { id: 'copilot-cli:gpt-6', name: 'GPT 6', provider: 'copilot-cli' },
+    ]);
+
+    const response = await handlers.get('ai:getAllModels')!({ sender: {} });
+
+    expect(response.grouped['copilot-cli']).toEqual([
+      { id: 'copilot-cli:gpt-6', name: 'GPT 6', provider: 'copilot-cli' },
+    ]);
+  });
+
+  // The pickers show no "Latest" row for a family without a current model. There
+  // the user's id is gone, and Settings says so.
+  it.each<[string, AIModel[]]>([
+    ['no model of the family is offered', [{ id: 'copilot-cli:turbo', name: 'Turbo', provider: 'copilot-cli' }]],
+    [
+      'the only model of the family is deprecated',
+      [{ id: 'copilot-cli:gpt-5', name: 'GPT 5', provider: 'copilot-cli', status: 'deprecated' }],
+    ],
+  ])('ai:getAllModels still marks a "Latest" id as no longer offered when %s', async (_label, rows) => {
+    providerSettings = { 'copilot-cli': { enabled: true } };
+    vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue(rows);
+
+    const response = await handlers.get('ai:getAllModels')!({ sender: {} });
+
+    expect(response.grouped['copilot-cli']).toEqual([
+      ...rows,
+      { id: 'copilot-cli:gpt', name: 'copilot-cli:gpt', provider: 'copilot-cli', unavailable: true },
+    ]);
+  });
+
+  // The enabled list leaves `opus-5` out, so the picker does not show it while the
+  // tool offers it. A "no longer offered" row for it would be false.
+  it('ai:getModels shows no row for a default model that the enabled list leaves out while the tool offers it', async () => {
+    providerSettings = { 'claude-code': { enabled: true, models: ['claude-code:opus'] } };
+    useRealSettingsHooks('claude-code:opus-5');
+    vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([...claudeRows]);
+
+    const response = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(response.grouped['claude-code']).toEqual([{ id: 'claude-code:opus', name: 'Opus', provider: 'claude-code' }]);
+  });
+
+  it('ai:getModels brings back a default model that the enabled list holds when the tool no longer lists it', async () => {
+    providerSettings = { 'claude-code': { enabled: true, models: ['claude-code:opus', 'claude-code:retired'] } };
+    useRealSettingsHooks('claude-code:retired');
+    vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([claudeRows[0]]);
+
+    const response = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(response.grouped['claude-code']).toEqual([
+      { id: 'claude-code:opus', name: 'Opus', provider: 'claude-code' },
+      { id: 'claude-code:retired', name: 'Retired model', provider: 'claude-code', unavailable: true },
+    ]);
+  });
+
+  // OpenAI lists `gpt-9` now. The user ticked only `gpt-old`, and OpenAI dropped it.
+  // The enabled list then leaves out every row that OpenAI offers.
+  const openAiList: SavedModelList = {
+    version: 1,
+    provider: 'openai',
+    cacheKey: 'api|https://api.openai.com/v1',
+    refreshedAt: now,
+    models: [{ rowId: 'openai:gpt-9', model: 'gpt-9', displayName: 'GPT 9' }],
+  };
+  const openAiFirstSeen: FirstSeenRecord = {
+    version: 1,
+    provider: 'openai',
+    firstSeen: { 'openai:gpt-9': 0 },
+    picked: [],
+    names: { 'openai:gpt-9': 'GPT 9', 'openai:gpt-old': 'GPT Old' },
+  };
+
+  // The status test counts the lists that `beforeEach` serves, so only these tests add the OpenAI list.
+  function serveOpenAiList() {
+    configureDetectedModelCatalog({
+      persistence: {
+        loadAll: () => ({ lists: [...savedLists, openAiList], firstSeen: [firstSeen, openAiFirstSeen] }),
+        saveList: vi.fn(),
+        saveFirstSeen: vi.fn(),
+      },
+      getRetainedModelIds: (provider) => retainedIds(provider),
+      isAutoCheckEnabled: () => false,
+      onNewModels: vi.fn(),
+      onListChanged: vi.fn(),
+      onStatusChanged: vi.fn(),
+    });
+  }
+
+  // OpenAI has a key and its enabled list holds `gpt-old` only. `enabled` is the switch in Settings.
+  function tickOnlyGptOld(enabled: boolean) {
+    providerSettings = { openai: { enabled, models: ['openai:gpt-old'] } };
+    useRealSettingsHooks('claude-code:opus');
+    vi.spyOn(getProviderCredentials(), 'availableKeys').mockReturnValue({ openai: 'sk-test-key' });
+    vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([
+      ...claudeRows,
+      { id: 'openai:gpt-9', name: 'GPT 9', provider: 'openai' },
+    ]);
+  }
+
+  // The enabled filter leaves OpenAI no row, so the catalog never sees the provider
+  // in the grouping step. The model in use must stay in the picker all the same.
+  it('ai:getModels keeps a model that the enabled list holds, marked unavailable, when the tool no longer lists it and its provider has no other row', async () => {
+    serveOpenAiList();
+    tickOnlyGptOld(true);
+
+    const response = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(response.grouped.openai).toEqual([
+      { id: 'openai:gpt-old', name: 'GPT Old', provider: 'openai', unavailable: true },
+    ]);
+    // The flat list holds the offered rows only, so it has no OpenAI row.
+    expect(response.models.map((model: { id: string }) => model.id)).toEqual([
+      'claude-code:opus',
+      'claude-code:opus-5',
+    ]);
+  });
+
+  // With the built-in list the catalog keeps no row, so a provider with no row gets no group.
+  it('ai:getModels adds no group for a provider that is on, has no row, and has no detected list', async () => {
+    tickOnlyGptOld(true);
+
+    const response = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(response.grouped).not.toHaveProperty('openai');
+  });
+
+  // A provider that is off lists no rows. The model that the user used stays out of its picker too.
+  it('ai:getModels adds no group for a provider that is off, even when it has a detected list and a model that the user uses', async () => {
+    serveOpenAiList();
+    tickOnlyGptOld(false);
+
+    const response = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(response.grouped).not.toHaveProperty('openai');
+  });
+
+  // One call decorates every provider that has a detected list, and each of them asks
+  // which models the user uses. The default model sits in a settings file that is slow
+  // to read, so one call reads it once. The next call reads again, so a change of the
+  // default model shows at once.
+  it('ai:getModels reads the default model once per call, however many providers it decorates', async () => {
+    serveOpenAiList();
+    let defaultModel = 'claude-code:opus';
+    const getDefaultModel = vi.fn(() => defaultModel);
+    retainedIds = createModelCatalogSettingsHooks({
+      getDefaultModel,
+      getProviderConfig: (provider) => providerSettings[provider] as ProviderConfig | undefined,
+      saveProviderConfig: vi.fn(),
+    }).getRetainedModelIds;
+    providerSettings = { 'copilot-cli': { enabled: true }, openai: { enabled: true } };
+    vi.spyOn(getProviderCredentials(), 'availableKeys').mockReturnValue({ openai: 'sk-test-key' });
+    vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([
+      ...claudeRows,
+      { id: 'copilot-cli:gpt-6', name: 'GPT 6', provider: 'copilot-cli' },
+      { id: 'openai:gpt-9', name: 'GPT 9', provider: 'openai' },
+    ]);
+
+    const first = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(Object.keys(first.grouped)).toEqual(expect.arrayContaining(['claude-code', 'copilot-cli', 'openai']));
+    expect(getDefaultModel).toHaveBeenCalledTimes(1);
+
+    defaultModel = 'claude-code:retired';
+    const second = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(getDefaultModel).toHaveBeenCalledTimes(2);
+    expect(second.grouped['claude-code']).toContainEqual({
+      id: 'claude-code:retired',
+      name: 'Retired model',
+      provider: 'claude-code',
+      unavailable: true,
+    });
+  });
+
+  it('ai:getModelSourceStatuses returns the status of every source', async () => {
+    const response = await handlers.get('ai:getModelSourceStatuses')!({});
+
+    expect(response.success).toBe(true);
+    expect(response.statuses).toHaveLength(2);
+    expect(response.statuses).toContainEqual(
+      expect.objectContaining({ provider: 'claude-code', state: 'saved-list', newModelIds: ['claude-code:opus-5'] })
+    );
+    expect(response.statuses).toContainEqual(
+      expect.objectContaining({ provider: 'copilot-cli', state: 'saved-list', newModelIds: [] })
+    );
+  });
+
+  it('ai:markModelPicked clears the New tag first, then announces the provider so open menus drop it', async () => {
+    const newIdsAtAnnouncement: Array<{ provider: string; newModelIds: string[] }> = [];
+    const stopListening = ModelRegistry.onCatalogChanged((provider) =>
+      newIdsAtAnnouncement.push({ provider, newModelIds: getCatalogState(provider).status.newModelIds })
+    );
+    try {
+      const response = await handlers.get('ai:markModelPicked')!({}, 'claude-code', 'claude-code:opus-5');
+
+      expect(response).toEqual({ success: true });
+      expect(newIdsAtAnnouncement).toEqual([{ provider: 'claude-code', newModelIds: [] }]);
+    } finally {
+      stopListening();
+    }
+  });
+
+  // A click checks the provider whatever "Check for new models automatically" says
+  // (this setup turns it off), and the answer carries the fresh statuses.
+  it('ai:clearModelCache checks the named provider only and returns the statuses', async () => {
+    const clearCache = vi.spyOn(ModelRegistry, 'clearCache').mockImplementation(() => undefined);
+    const refreshRegistryProvider = vi.fn(async () => {});
+    checksDeps = { enabledProviders: () => ['claude-code', 'opencode'], isAutoCheckEnabled: () => false, refreshRegistryProvider };
+    registerDetectionSource('claude-code', () => ({
+      provider: 'claude-code',
+      getCacheKey: () => 'claude 2.2.0 subscription',
+      detect: async () => [{ rowId: 'claude-code:opus', model: 'opus', displayName: 'Opus' }],
+    }));
+
+    const response = await handlers.get('ai:clearModelCache')!({}, { provider: 'claude-code' });
+
+    expect(response.success).toBe(true);
+    expect(clearCache).toHaveBeenCalledExactlyOnceWith('claude-code');
+    expect(refreshRegistryProvider).not.toHaveBeenCalled();
+    expect(response.statuses).toContainEqual(expect.objectContaining({ provider: 'claude-code', origin: 'fresh', checking: false }));
+  });
+
+  // With no argument it covers the whole cache and every enabled provider. Settings passes one provider after a connection test.
+  it('ai:clearModelCache with no argument clears the whole cache and checks every enabled provider', async () => {
+    const clearCache = vi.spyOn(ModelRegistry, 'clearCache').mockImplementation(() => undefined);
+    const refreshRegistryProvider = vi.fn(async (_provider: string) => {});
+    checksDeps = { enabledProviders: () => ['opencode', 'lmstudio'], isAutoCheckEnabled: () => false, refreshRegistryProvider };
+
+    const response = await handlers.get('ai:clearModelCache')!({});
+
+    expect(response).toMatchObject({ success: true, statuses: expect.any(Array) });
+    expect(clearCache).toHaveBeenCalledTimes(1);
+    expect(clearCache.mock.calls[0][0]).toBeUndefined();
+    expect(refreshRegistryProvider.mock.calls.map(([provider]) => provider)).toEqual(['opencode', 'lmstudio']);
+  });
+
+  // The page open and a save keep the clear: an OpenAI-compatible endpoint that the user
+  // changed would otherwise answer from its old cache.
+  it.each([
+    ['no argument', undefined],
+    ['fresh: true', { fresh: true }],
+  ])('ai:getAllModels clears every registry cache first with %s', async (_label, options) => {
+    const clearCache = vi.spyOn(ModelRegistry, 'clearCache').mockImplementation(() => undefined);
+    const getAllModels = vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([]);
+
+    const response = await handlers.get('ai:getAllModels')!({ sender: {} }, options);
+
+    expect(response.success).toBe(true);
+    expect(clearCache).toHaveBeenCalledTimes(1);
+    expect(clearCache.mock.calls[0][0]).toBeUndefined();
+    expect(getAllModels).toHaveBeenCalledTimes(1);
+  });
+
+  // A page that reads again after an announcement, or after a "Check for models" click, only
+  // needs what the caches hold. A clear there would make every provider ask its tool again.
+  it('ai:getAllModels with fresh: false clears nothing and reads through the registry', async () => {
+    const clearCache = vi.spyOn(ModelRegistry, 'clearCache').mockImplementation(() => undefined);
+    const getAllModels = vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([]);
+
+    const response = await handlers.get('ai:getAllModels')!({ sender: {} }, { fresh: false });
+
+    expect(response.success).toBe(true);
+    expect(clearCache).not.toHaveBeenCalled();
+    expect(getAllModels).toHaveBeenCalledTimes(1);
+  });
+
+  // The registry keeps one cache slot per provider, and a slot answers only a read with an
+  // equal key and an equal LM Studio address. Settings must build its config as the pickers
+  // do, or each of its reads replaces the slot of the pickers.
+  it('ai:getAllModels reads the registry with the keys and the LM Studio address, the default one when the user set none', async () => {
+    vi.spyOn(ModelRegistry, 'clearCache').mockImplementation(() => undefined);
+    const getAllModels = vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([]);
+    vi.spyOn(getProviderCredentials(), 'availableKeys').mockReturnValue({ openai: 'sk-test-key' });
+
+    await handlers.get('ai:getAllModels')!({ sender: {} });
+    providerSettings = { lmstudio: { enabled: true, baseUrl: 'http://lm.test:1' } };
+    await handlers.get('ai:getAllModels')!({ sender: {} });
+
+    expect(getAllModels.mock.calls.map(([config]) => config)).toEqual([
+      { openai: 'sk-test-key', lmstudio_url: LMSTUDIO_DEFAULT_BASE_URL },
+      { openai: 'sk-test-key', lmstudio_url: 'http://lm.test:1' },
+    ]);
+  });
+});
+
+// "Test connection" tries the key as it is. It reads the raw list, so a key that the
+// user has not saved cannot change the catalog or the registry cache, and the status
+// that Settings shows stays as it was.
+describe('ai:testConnection for OpenAI', () => {
+  const now = Date.now();
+  const saveList = vi.fn();
+  const savedList: SavedModelList = {
+    version: 1,
+    provider: 'openai',
+    cacheKey: 'api|https://api.openai.com/v1',
+    refreshedAt: now,
+    models: [{ rowId: 'openai:gpt-9', model: 'gpt-9', displayName: 'GPT 9' }],
+  };
+  const getApiKeyForProvider = vi.fn((_provider: string) => 'sk-typed-key');
+  const testConnection = () => handlers.get('ai:testConnection')!({}, 'openai');
+
+  beforeEach(() => {
+    getApiKeyForProvider.mockClear();
+    readCatalog.mockReset();
+    listKeyModels.mockReset();
+    saveList.mockClear();
+    configureDetectedModelCatalog({
+      persistence: { loadAll: () => ({ lists: [savedList], firstSeen: [] }), saveList, saveFirstSeen: vi.fn() },
+      getRetainedModelIds: () => [],
+      isAutoCheckEnabled: () => true,
+      onNewModels: vi.fn(),
+      onListChanged: vi.fn(),
+      onStatusChanged: vi.fn(),
+    });
+    registerSettingsHandlers({ getApiKeyForProvider } as unknown as AIServiceContext);
+  });
+
+  afterEach(() => {
+    resetDetectedModelCatalogForTests();
+  });
+
+  it('succeeds when the key lists a chat model, and leaves the registry and the catalog as they are', async () => {
+    listKeyModels.mockResolvedValue([{ rowId: 'openai:gpt-5', model: 'gpt-5', displayName: 'GPT-5' }]);
+    const before = getCatalogState('openai', now);
+
+    await expect(testConnection()).resolves.toEqual({ success: true, provider: 'openai' });
+
+    expect(listKeyModels).toHaveBeenCalledExactlyOnceWith('sk-typed-key');
+    expect(readCatalog).not.toHaveBeenCalled();
+    expect(getCatalogState('openai', now)).toEqual(before);
+    expect(saveList).not.toHaveBeenCalled();
+  });
+
+  it('fails with the reason when the API rejects the key, and leaves the registry and the catalog as they are', async () => {
+    listKeyModels.mockRejectedValue(new ModelDetectionError('needs-sign-in', 'The API key was rejected'));
+    const before = getCatalogState('openai', now);
+
+    await expect(testConnection()).resolves.toEqual({ success: false, error: 'The API key was rejected' });
+
+    expect(readCatalog).not.toHaveBeenCalled();
+    expect(getCatalogState('openai', now)).toEqual(before);
+    expect(saveList).not.toHaveBeenCalled();
+  });
+
+  it('fails when the key lists no chat model', async () => {
+    listKeyModels.mockResolvedValue([]);
+
+    await expect(testConnection()).resolves.toEqual({
+      success: false,
+      error: 'The API listed no chat models for this key',
+    });
+  });
+});
+
+// "Test connection" for OpenAI-compatible endpoints passes when one endpoint lists a model. It
+// reads what the endpoints answer now. A list that the catalog saved at an earlier check must
+// not make it pass when every endpoint is down. These tests use the real provider and replace
+// only the HTTP call.
+describe('ai:testConnection for OpenAI-compatible endpoints', () => {
+  const endpoint = { id: 'ep_one', name: 'Router', baseUrl: 'https://router.example/api/v1' };
+  const savedList: SavedModelList = {
+    version: 1,
+    provider: 'openai-compatible',
+    cacheKey: 'https://router.example/api/v1',
+    refreshedAt: Date.now(),
+    models: [{ rowId: 'openai-compatible:ep_one/gpt-saved', model: 'gpt-saved', displayName: 'Router / gpt-saved' }],
+  };
+  const fetchMock = vi.fn();
+  const testConnection = () => handlers.get('ai:testConnection')!({}, 'openai-compatible');
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    OpenAICompatibleProvider.configureEndpoints({ list: async () => [endpoint], resolve: async () => endpoint });
+    configureDetectedModelCatalog({
+      persistence: { loadAll: () => ({ lists: [savedList], firstSeen: [] }), saveList: vi.fn(), saveFirstSeen: vi.fn() },
+      getRetainedModelIds: () => [],
+      isAutoCheckEnabled: () => true,
+      onNewModels: vi.fn(),
+      onListChanged: vi.fn(),
+      onStatusChanged: vi.fn(),
+    });
+    registerSettingsHandlers({ getApiKeyForProvider: vi.fn() } as unknown as AIServiceContext);
+  });
+
+  afterEach(() => {
+    OpenAICompatibleProvider.configureEndpoints(null);
+    resetDetectedModelCatalogForTests();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('fails when every endpoint is down, although the catalog holds a saved list', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+
+    await expect(testConnection()).resolves.toEqual({
+      success: false,
+      error: 'No endpoint returned a model. Test each endpoint in its settings.',
+    });
+  });
+
+  it('succeeds when an endpoint lists a model', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ data: [{ id: 'gpt-live' }] }), { status: 200 }));
+
+    await expect(testConnection()).resolves.toEqual({ success: true, provider: 'openai-compatible' });
+  });
+});
+
+// A model id with no provider prefix makes the handler look for the provider that lists it.
+// A request never waits for a model check, so the lookup reads only what the app knows now.
+// It reads every chat provider, the ones that are off too. These tests use the real registry. The vendor never
+// answers: a lookup that asked it would never come back.
+describe('extension chat provider lookup', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    ModelRegistry.clearCache();
+  });
+
+  function setup(enabled: (provider: string) => boolean) {
+    ModelRegistry.clearCache();
+    const vendor = vi.spyOn(ModelRegistry as any, 'fetchFreshModels').mockImplementation(() => new Promise(() => undefined));
+    const known = vi.spyOn(ModelRegistry, 'getKnownModels');
+    vi.spyOn(getProviderCredentials(), 'availableKeys').mockReturnValue({ anthropic: 'sk-ant-key' });
+    registerExtensionChatHandlers({
+      getApiKeyForProvider: () => undefined,
+      getNormalizedProviderSettings: () => ({ claude: { enabled: true }, openai: { enabled: true } }),
+      isProviderEnabledForWorkspace: enabled,
+    } as unknown as AIServiceContext);
+    const request = () => handlers.get('extensions:ai-chat-completion')!({}, {
+      messages: [{ role: 'user', content: 'Hello' }],
+      model: 'some-model',
+    });
+    return { vendor, known, request };
+  }
+
+  it('reads every chat provider, the ones that are off too, and asks the vendor nothing', async () => {
+    const { vendor, known, request } = setup((provider) => provider === 'openai');
+
+    // The model is in no list, so the handler falls back to the first provider that is on.
+    await expect(request()).rejects.toThrow('API key not configured for provider openai');
+
+    expect(known.mock.calls).toEqual([['claude'], ['openai'], ['lmstudio']]);
+    expect(vendor).not.toHaveBeenCalled();
+  });
+
+  it('finds a bare model id that only a provider that is off lists', async () => {
+    const { vendor, known, request } = setup(() => false);
+    known.mockImplementation(async (provider) =>
+      provider === 'claude' ? [{ id: 'some-model', name: 'Some model', provider: 'claude' }] : []);
+
+    // The lookup picks Claude, so the request fails on the Claude key, not on "No chat provider".
+    await expect(request()).rejects.toThrow('API key not configured for provider claude');
+
+    expect(known.mock.calls).toEqual([['claude']]);
+    expect(vendor).not.toHaveBeenCalled();
   });
 });
 

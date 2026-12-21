@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Send into the running turn now works for text-only messages in Codex app-server sessions, with a warning and a copy of your text if delivery is uncertain
 - Open AI Command Center from the Agent sidebar or Kanban to track sessions, costs and workload by role, review pending decisions, follow dependencies on a map, and preview parallel workflows before scheduling handoffs.
 - Pick a saved agent harness rule set for each session from a picker above the message field
+- Each AI provider now asks its own tool or API which models it offers, so new models appear in the model pickers without an app update. The last good list shows at start and offline, new models carry a New tag, and a model you use stays, tagged "No longer offered", when its tool stops listing it. Search the session model picker, check for models on demand, and see every source on the new All models settings page
 
 ### Changed
 <!-- Changes to existing functionality go here -->

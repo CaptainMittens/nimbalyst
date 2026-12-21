@@ -421,6 +421,35 @@ export const CLAUDE_CODE_PINNED_SDK_MODELS: Partial<Record<ClaudeCodeVariant, st
 };
 
 /**
+ * True for a full Claude model id: `claude-` then letters, digits, dots or
+ * hyphens, such as `claude-mythos-5-2`. The SDK and the CLI report models by
+ * this id, so Nimbalyst accepts any such id and lets the API reject a typo.
+ * A `[1m]` suffix does not pass. `ModelIdentifier` strips `-1m` before it asks.
+ */
+export function isFullClaudeModelId(model: string): boolean {
+  return /^claude-[a-z0-9.-]+$/i.test(model);
+}
+
+/**
+ * The fixed variant behind a full Claude model id: `claude-opus-4-8` gives
+ * `opus-4-8`. This is the exact reverse of `CLAUDE_CODE_PINNED_SDK_MODELS`, so
+ * both spellings of a fixed model are one id.
+ *
+ * It returns null for the pin of a moving alias (`opus`, `sonnet`, `fable`,
+ * `haiku`: the keys with no digit, so no version number). That pin changes with
+ * each release, and a saved full id must stay on the release it names. For the
+ * same reason there is no fall back to the model family, as in
+ * `variantForBehavesAs`: `claude-opus-6` must never become the `opus` alias.
+ */
+export function claudeVariantForFullId(model: string): ClaudeCodeVariant | null {
+  const id = model.toLowerCase();
+  for (const [variant, pin] of Object.entries(CLAUDE_CODE_PINNED_SDK_MODELS)) {
+    if (pin === id && /\d/.test(variant)) return variant as ClaudeCodeVariant;
+  }
+  return null;
+}
+
+/**
  * Shared UI/SDK gate. Mirrors the CLI's `rejects_disabled_thinking` model
  * capability (CLI 2.1.284: Opus 5.5, Sonnet 5.5, Fable); the CLI silently
  * ignores a disabled request for those, so the toggle would be a no-op.

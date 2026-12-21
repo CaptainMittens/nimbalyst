@@ -738,6 +738,41 @@ Budget over `allTokens`. Cache reads dominate an agent turn, and `totalTokens` l
 
 Lifecycle: granted backend modules start when their workspace opens, except modules that back an `aiAgentProvider`, which start on first use. They stop when the workspace has no window and no unfinished turn, so a scheduler in a module runs only while its project is open.
 
+## Agent Providers: Model Lists
+
+An extension adds an AI agent provider with `contributions.aiAgentProviders`. A backend module (`backendModuleId`) implements the provider through the methods of `AgentProtocol`: `initialize`, `createSession`, `sendMessage` and the others. The manifest field `modelDiscovery` tells the host where the model picker gets the provider's models. Types live in `@nimbalyst/extension-sdk` (`packages/extension-sdk/src/types/extension.ts` and `packages/extension-sdk/src/agents/AgentProtocol.ts`). The host code lives in `packages/electron/src/main/extensions/agentProviderModels.ts` and `extensionAgentBridge.ts`.
+
+| `modelDiscovery` | What the picker shows |
+| --- | --- |
+| `'static'`, no value, or a value that the app does not know | The manifest `models`. |
+| `'dynamic'` | The list that the last good check found. Before the first good check, the picker shows the manifest `models`. When the manifest lists none, it shows one row, `<provider id>:default`. |
+
+A `dynamic` provider implements the optional method `AgentProtocol.listModels?(): Promise<AiAgentProviderModel[]>`. It returns an array of `{ id, name }`. This method is not `services.ai.listModels()` of the AI Completion API. The host calls the module method `listModels` with no parameters.
+
+**When the host asks**
+
+- The host asks only a module that runs now. The provider must be active first: the user approved the backend module, and a copy of it runs in some project. The host picks the copy of the last start, then the copy of the focused window, then the first running copy.
+- A check never starts a module, and a check never raises the consent prompt. When no copy runs, the check fails with "The extension is not running", and the host sends no request.
+- The module has 10 seconds to answer. After that, the status says "The extension did not answer within 10 seconds".
+- The first check starts in the background when the provider becomes active. Later, a read of the model list starts a background check when the last check is more than 1 hour old. A click on "Check now" or "Check all now" also reaches every active extension agent that has a model source. With "Check for new models automatically" off, only a click checks.
+
+**What the host does with the answer**
+
+- Each model needs a string `id` and a non-empty `name`. Any other shape fails the check ("The extension returned models in a format the app cannot read").
+- The picker shows each model as `<provider id>:<id>`. An id that already starts with `<provider id>:` keeps its form. The host passes the full id back to the provider on each turn. The host uses a manifest id as it is written.
+- The host drops a model with an empty id, such as `''` or `<provider id>:`. It keeps one row for each picker id. When two ids make the same picker id, the model with the lower name stays, and then the lower id.
+- The host sorts the rows by id, so the order of the answer does not matter. The `default` flag of a listed model has no effect.
+- An answer with no usable model counts as a failed check.
+
+**What the user sees**
+
+- The host keeps the last good list on disk, under the key `<extension id>@<manifest version>`, and shows it again at the next start. A check under a new version of the extension replaces the saved list.
+- A failed check keeps the list in use. The status shows a plain cause. A module that has no `listModels` method gives "The extension does not list its models".
+- A check never starts the module, so no check runs until the user has started a session with this provider in the current app run. Until then, the picker shows the saved list of an earlier run, else the manifest `models`, else one default row. A first session on the default row uses the model id `<provider id>:default`, and the provider must accept that id.
+- An older Nimbalyst ignores `listModels` and shows the manifest `models`. List a few real models in `models`, so that those versions, and the time before the first good check, still offer a choice.
+
+For the saved list, the status and the New tag, see "Model detection" in [AI_PROVIDER_TYPES.md](./AI_PROVIDER_TYPES.md).
+
 ## Panel Host: Backend Tools, Transcript Embed, Gutter Badge
 
 A panel (`contributions.panels`) receives `host: PanelHost` (`packages/extension-sdk/src/types/panel.ts`, implemented in `renderer/extensions/panels/PanelHostImpl.ts`). Three members connect it to the rest of the app:
