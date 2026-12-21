@@ -242,6 +242,18 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
     // family id that the user picked is not mistaken for a model that went away.
     const grouped = groupWithCatalog(enabledModels, true);
 
+    // The enabled list of a provider that is on can name only models that the tool
+    // no longer lists. The enabled filter then leaves the provider no row, and the
+    // grouping above never sees it. Ask the catalog for the models that the user
+    // uses, so the picker keeps them marked unavailable. A provider with no
+    // detected list gets nothing back, so no empty group appears. The flat list
+    // below stays as it is.
+    for (const [provider, enablement] of Object.entries(enabledProviders)) {
+      if (!enablement.enabled || grouped[provider]) continue;
+      const kept = decorateCatalogRows(provider, []);
+      if (kept.length > 0) grouped[provider] = kept;
+    }
+
     // Debug logging - uncomment if needed. ai:getModels is called on every
     // model-picker render, and this dumps the whole claude-code model array
     // each time; it was ~14% of main.log by volume.

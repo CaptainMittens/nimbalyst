@@ -121,6 +121,7 @@ import type { AIModel } from '@nimbalyst/runtime/ai/server/types';
 import type { ProviderConfig } from '../../../../shared/settings/keys';
 import { createModelCatalogSettingsHooks } from '../modelCatalogSettings';
 import type { ModelChecksDeps } from '../modelChecks';
+import { getProviderCredentials } from '../../credentials/providerCredentials';
 import { windows, windowStates } from '../../../window/windowState';
 import type { AIServiceContext } from '../ipc/AIServiceContext';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
@@ -520,6 +521,87 @@ describe('model catalog handlers', () => {
       { id: 'claude-code:opus', name: 'Opus', provider: 'claude-code' },
       { id: 'claude-code:retired', name: 'Retired model', provider: 'claude-code', unavailable: true },
     ]);
+  });
+
+  // OpenAI lists `gpt-9` now. The user ticked only `gpt-old`, and OpenAI dropped it.
+  // The enabled list then leaves out every row that OpenAI offers.
+  const openAiList: SavedModelList = {
+    version: 1,
+    provider: 'openai',
+    cacheKey: 'api|https://api.openai.com/v1',
+    refreshedAt: now,
+    models: [{ rowId: 'openai:gpt-9', model: 'gpt-9', displayName: 'GPT 9' }],
+  };
+  const openAiFirstSeen: FirstSeenRecord = {
+    version: 1,
+    provider: 'openai',
+    firstSeen: { 'openai:gpt-9': 0 },
+    picked: [],
+    names: { 'openai:gpt-9': 'GPT 9', 'openai:gpt-old': 'GPT Old' },
+  };
+
+  // The status test counts the lists that `beforeEach` serves, so only these tests add the OpenAI list.
+  function serveOpenAiList() {
+    configureDetectedModelCatalog({
+      persistence: {
+        loadAll: () => ({ lists: [...savedLists, openAiList], firstSeen: [firstSeen, openAiFirstSeen] }),
+        saveList: vi.fn(),
+        saveFirstSeen: vi.fn(),
+      },
+      getRetainedModelIds: (provider) => retainedIds(provider),
+      isAutoCheckEnabled: () => false,
+      onNewModels: vi.fn(),
+      onListChanged: vi.fn(),
+      onStatusChanged: vi.fn(),
+    });
+  }
+
+  // OpenAI has a key and its enabled list holds `gpt-old` only. `enabled` is the switch in Settings.
+  function tickOnlyGptOld(enabled: boolean) {
+    providerSettings = { openai: { enabled, models: ['openai:gpt-old'] } };
+    useRealSettingsHooks('claude-code:opus');
+    vi.spyOn(getProviderCredentials(), 'availableKeys').mockReturnValue({ openai: 'sk-test-key' });
+    vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([
+      ...claudeRows,
+      { id: 'openai:gpt-9', name: 'GPT 9', provider: 'openai' },
+    ]);
+  }
+
+  // The enabled filter leaves OpenAI no row, so the catalog never sees the provider
+  // in the grouping step. The model in use must stay in the picker all the same.
+  it('ai:getModels keeps a model that the enabled list holds, marked unavailable, when the tool no longer lists it and its provider has no other row', async () => {
+    serveOpenAiList();
+    tickOnlyGptOld(true);
+
+    const response = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(response.grouped.openai).toEqual([
+      { id: 'openai:gpt-old', name: 'GPT Old', provider: 'openai', unavailable: true },
+    ]);
+    // The flat list holds the offered rows only, so it has no OpenAI row.
+    expect(response.models.map((model: { id: string }) => model.id)).toEqual([
+      'claude-code:opus',
+      'claude-code:opus-5',
+    ]);
+  });
+
+  // With the built-in list the catalog keeps no row, so a provider with no row gets no group.
+  it('ai:getModels adds no group for a provider that is on, has no row, and has no detected list', async () => {
+    tickOnlyGptOld(true);
+
+    const response = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(response.grouped).not.toHaveProperty('openai');
+  });
+
+  // A provider that is off lists no rows. The model that the user used stays out of its picker too.
+  it('ai:getModels adds no group for a provider that is off, even when it has a detected list and a model that the user uses', async () => {
+    serveOpenAiList();
+    tickOnlyGptOld(false);
+
+    const response = await handlers.get('ai:getModels')!({ sender: {} });
+
+    expect(response.grouped).not.toHaveProperty('openai');
   });
 
   it('ai:getModelSourceStatuses returns the status of every source', async () => {
