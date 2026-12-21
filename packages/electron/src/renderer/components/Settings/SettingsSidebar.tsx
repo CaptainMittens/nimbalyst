@@ -17,6 +17,7 @@ import { stytchIsSignedInAtom } from '../../store/atoms/stytchAuth';
 import { mobileAppNeedsSetup } from '../MobileApp/mobilePairingState';
 import { teamsConfiguredAtom } from '../../store/atoms/settingsDomains';
 import { dbActiveBackendAtom } from '../../store/atoms/dbMigration';
+import { ModelDiscoveryButton } from './ModelDiscoveryButton';
 import {
   getSettingsRoutesForScope,
   type SettingsCategory,
@@ -28,6 +29,7 @@ import {
 export type { SettingsCategory, SettingsScope } from './settingsRoutes';
 
 interface SettingsSidebarProps {
+  workspacePath?: string;
   selectedCategory: SettingsCategory | string;
   onSelectCategory: (category: SettingsCategory | string) => void;
   providerStatus?: Record<string, { enabled: boolean; testStatus?: string }>;
@@ -50,6 +52,7 @@ function routeIcon(route: SettingsRoute): React.ReactNode {
 }
 
 export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
+  workspacePath,
   selectedCategory,
   onSelectCategory,
   providerStatus = {},
@@ -135,6 +138,9 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                 </button>
               )}
             </div>
+            {scope === 'application' && group === 'Agent Providers' && (
+              <ModelDiscoveryButton key={workspacePath} workspacePath={workspacePath} />
+            )}
             {routes.map((route) => {
               const isSettingsRoute = 'source' in route;
               const id = route.id;

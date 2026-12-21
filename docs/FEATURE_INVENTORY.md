@@ -55,6 +55,8 @@ Maintain this when notable capabilities are added, significantly expanded, or re
 
 Thirteen built-in provider lanes, plus any agent an extension contributes. Every lane runs on keys the user entered in Nimbalyst settings or on a CLI the user already logged into — no provider is read from the environment, and no lane is required for another to work.
 
+**Settings → Application → Agent Providers → Detect & Add AI Models** refreshes enabled providers, including project-specific OpenCode models, and updates the model picker while preserving hidden models and the current selection.
+
 **Chat**
 
 - Claude (direct Anthropic API)
@@ -150,7 +152,6 @@ Thirteen built-in provider lanes, plus any agent an extension contributes. Every
 - Per-session Codex speed in the composer for supported app-server models (Config, Standard or Fast)
 - Per-model default effort: the Claude Agent, Claude Code CLI, OpenAI Codex, and Gemini settings pages list each model with an optional default effort, applied to new sessions and when switching a session to that model; models without one start at the effort last chosen for that model
 - Model selector (per-session or per-workstream)
-- **Detect & Add AI Models** above the chat input refreshes enabled providers, including project-specific OpenCode models, and adds new choices to the picker while preserving hidden models and the current selection
 - Versionless model families in the shared picker, action prompts, action buttons and automations follow the newest enabled version for that provider. Explicit versions stay pinned.
 - Codex discovers models and supported reasoning levels from the bundled binary's catalog (`model/list`), including GPT-6.3 Astra for accounts with access. GPT-6.3 Astra is also available through the OpenAI API-key provider.
 - Context window usage display with pace tracking
