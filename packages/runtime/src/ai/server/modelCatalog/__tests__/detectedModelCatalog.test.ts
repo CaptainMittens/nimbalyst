@@ -612,9 +612,55 @@ describe('status and announce hooks', () => {
     const { changed } = await checkProvider('claude-code', T0);
     expect(changed).toBe(false);
     expect(deps.onStatusChanged).toHaveBeenCalledWith('claude-code');
-    // One call when the check starts and one when it ends.
-    expect(deps.onStatusChanged).toHaveBeenCalledTimes(2);
+    // One call when the check starts, one when the run of the source starts, and one when it ends.
+    expect(deps.onStatusChanged).toHaveBeenCalledTimes(3);
     expect(deps.onListChanged).not.toHaveBeenCalled();
+  });
+
+  // `checkProvider` builds the source first, and a build can take seconds. The check
+  // is on from its first step, so a caller that asks "does a check run?" sees it.
+  it('reports checking while a source factory runs, and not after the factory fails', async () => {
+    // What each announcement said about `checking`, read at the moment it was made.
+    const announced: boolean[] = [];
+    deps.onStatusChanged.mockImplementation((provider) => {
+      announced.push(getCatalogState(provider).status.checking);
+    });
+    const gate = Promise.withResolvers<DetectionSource>();
+    registerDetectionSource('claude-code', () => gate.promise);
+
+    const click = checkProvider('claude-code', T0);
+    await settle();
+    // The factory has not answered, so the run of the source has not started.
+    expect(getCatalogState('claude-code', T0).status.checking).toBe(true);
+    expect(announced).toEqual([true]);
+
+    gate.reject(new Error('no settings'));
+    const { state } = await click;
+    expect(state.status).toMatchObject({ state: 'check-failed', message: 'no settings', checking: false });
+    expect(announced).toEqual([true, false]);
+  });
+
+  it('ends checking when a check that waited for its factory succeeds', async () => {
+    const gate = Promise.withResolvers<DetectionSource>();
+    registerDetectionSource('claude-code', () => gate.promise);
+
+    const click = checkProvider('claude-code', T0);
+    await settle();
+    gate.resolve(source([rec(OPUS)]));
+    const { state } = await click;
+    expect(state.status).toMatchObject({ state: 'up-to-date', checking: false });
+  });
+
+  // The flag is set before the factory is called. A factory that throws before its first
+  // wait clears it in the same step, so a flag set after the call would stay on for good.
+  it('ends checking when a source factory throws at once', async () => {
+    registerDetectionSource('claude-code', () => {
+      throw new Error('no settings');
+    });
+    const { state } = await checkProvider('claude-code', T0);
+    expect(state.status).toMatchObject({ state: 'check-failed', message: 'no settings' });
+    // The state that the check returned is a copy from the moment of the failure. Read the live one.
+    expect(getCatalogState('claude-code', T0).status.checking).toBe(false);
   });
 
   it('reports checking, checkedAt for the last attempt and refreshedAt for the last success', async () => {

@@ -259,5 +259,27 @@ describe('AgentReadinessService', () => {
 
       expect(signedIn).toEqual([]);
     });
+
+    it('keeps the publish going, and lets the listeners after it hear the flip, when a listener throws', async () => {
+      const { deps, service, signedIn, answer } = claudeProbeService(SIGNED_OUT_JSON);
+      service.onSignedIn(() => {
+        throw new Error('listener failed');
+      });
+      const heardAfterIt: string[] = [];
+      service.onSignedIn((agentId) => heardAfterIt.push(agentId));
+      service.start();
+      deps.openWindow();
+      await flush();
+
+      answer(SIGNED_IN_JSON);
+      await service.refresh({ force: true });
+
+      expect(signedIn).toEqual(['claude-code']);
+      expect(heardAfterIt).toEqual(['claude-code']);
+      // The publish went on: the windows got the new snapshot.
+      expect(deps.broadcasts.at(-1)).toMatchObject({
+        agents: expect.arrayContaining([expect.objectContaining({ id: 'claude-code', signedIn: true })]),
+      });
+    });
   });
 });

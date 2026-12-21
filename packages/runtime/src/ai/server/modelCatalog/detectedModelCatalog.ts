@@ -42,7 +42,7 @@ const EXPLICIT_MARK_MS = 30_000;
  * failed, so one stuck source cannot hold its provider or the queue. It is
  * longer than every source's own limit (Claude 20 s, Codex 15 s, agy 10 s).
  */
-const RUN_TIMEOUT_MS = 60_000;
+export const RUN_TIMEOUT_MS = 60_000;
 
 export interface ModelCatalogPersistence {
   loadAll(): { lists: SavedModelList[]; firstSeen: FirstSeenRecord[] };
@@ -292,6 +292,10 @@ function recordFailedRun(
  * With no registered source it returns the current state and changes nothing.
  * A source factory that has not answered after 60 seconds counts as
  * `check-failed`, as a run does.
+ *
+ * The check counts as running (`checking`) from its first step, so also while
+ * the factory builds the source, which can take seconds. A caller that joins the
+ * check starts nothing and changes nothing.
  */
 export function checkProvider(provider: string, now?: number): Promise<DetectionResult> {
   const factory = sources.get(provider);
@@ -300,6 +304,9 @@ export function checkProvider(provider: string, now?: number): Promise<Detection
   const running = checksInFlight.get(provider);
   if (running) return running;
 
+  // Set before the factory is called: a factory that throws at once clears it again in its catch path.
+  getEntry(provider).checking = true;
+  notifyStatusChanged(provider);
   const run = checkWithFactory(provider, factory, now).finally(() => checksInFlight.delete(provider));
   checksInFlight.set(provider, run);
   return run;
@@ -316,6 +323,9 @@ async function checkWithFactory(
   try {
     source = await Promise.race([factory(), deadline.expired]);
   } catch (thrown) {
+    // No run follows, and `checkProvider` set `checking`. Clear it before the failure is
+    // announced, so the announcement says that the check is over.
+    getEntry(provider).checking = false;
     return { state: recordCheckFailure(provider, toDetectionError(thrown), now), changed: false };
   } finally {
     deadline.clear();

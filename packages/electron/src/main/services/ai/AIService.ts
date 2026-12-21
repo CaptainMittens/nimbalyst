@@ -124,6 +124,7 @@ import { getAgentReadinessService } from './agentReadinessRuntime';
 import { registerClaudeDetectionSources } from './claudeDetectionSources';
 import {
   createModelChecksDeps,
+  createSettingReader,
   installModelCheckTriggers,
   runStartupChecks,
   type ModelChecksDeps,
@@ -1563,11 +1564,11 @@ export class AIService {
           if (keys.includes(key)) onWrite();
         }),
       {
-        // The settings service reads an API key as the saved-key marker, so a key is read from the vault.
-        readSetting: (key) => {
-          if (key.startsWith('ai.apiKey.')) return getProviderCredentials().availableKeys()[key.slice('ai.apiKey.'.length)];
-          return isSettingKey(key) ? settings.get(key) : undefined;
-        },
+        readSetting: createSettingReader({
+          isSettingKey,
+          getSetting: (key) => settings.get(key),
+          availableKeys: () => getProviderCredentials().availableKeys(),
+        }),
         onSignedIn: (listener) => getAgentReadinessService()?.onSignedIn(listener) ?? (() => {}),
       },
     );

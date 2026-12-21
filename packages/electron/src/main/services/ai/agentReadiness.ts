@@ -272,9 +272,12 @@ export class AgentReadinessService {
    * another app). Returns a function that stops the listener.
    */
   onSignedIn(listener: (agentId: AgentReadinessId) => void): () => void {
-    this.signedInEvents.on('signed-in', listener);
+    // A listener that throws must not keep the listeners after it from hearing the
+    // flip: a throw inside `emit` skips every later listener.
+    const guarded = (agentId: AgentReadinessId) => this.safe(() => listener(agentId));
+    this.signedInEvents.on('signed-in', guarded);
     return () => {
-      this.signedInEvents.off('signed-in', listener);
+      this.signedInEvents.off('signed-in', guarded);
     };
   }
 

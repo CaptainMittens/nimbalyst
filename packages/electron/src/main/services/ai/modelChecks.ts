@@ -6,10 +6,14 @@ import {
   getModelSourceStatuses,
   hasDetectionSource,
   requestExplicitCheck,
+  RUN_TIMEOUT_MS,
 } from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
 import type { ModelSourceStatus } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
 import { LMSTUDIO_DEFAULT_BASE_URL } from '@nimbalyst/runtime/ai/server/providers/lmStudioDefaults';
 import { AI_PROVIDER_TYPES, type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
+import { isProviderCredentialKey } from '../../../shared/providerCredentials';
+import type { SettingKey } from '../../../shared/settings/keys';
+import { withTimeout } from '../../utils/gitUncommittedFiles';
 import { buildEnabledProviders } from './enabledModelCatalog';
 
 /**
@@ -62,7 +66,14 @@ async function checkOne(deps: ModelChecksDeps, provider: string, options: { clic
     }
     if (!BUILT_IN_PROVIDERS.has(provider)) return;
     if (options.click) requestExplicitCheck(provider);
-    await deps.refreshRegistryProvider(provider);
+    // A read can stall before it reaches the catalog, for example a fetch with no
+    // timeout of its own. The deadline is the run limit of the catalog. A read that
+    // goes over it is not cancelled: the caller goes on without it.
+    await withTimeout(
+      deps.refreshRegistryProvider(provider),
+      RUN_TIMEOUT_MS,
+      `The read of the models did not end within ${RUN_TIMEOUT_MS / 1000} seconds`
+    );
   } catch (error) {
     console.error(`[ModelChecks] The check for ${provider} failed: ${messageOf(error)}`);
   }
@@ -72,14 +83,19 @@ async function checkOne(deps: ModelChecksDeps, provider: string, options: { clic
  * Check each enabled provider once, one after another, to keep start-up light.
  * It does nothing when auto-check is off. A provider whose check already ended
  * in this run is skipped: a menu load can reach a provider before this loop does.
+ * It never rejects: nothing waits for it, so a failure is logged instead.
  */
 export async function runStartupChecks(deps: ModelChecksDeps): Promise<void> {
-  if (!deps.isAutoCheckEnabled()) return;
-  for (const provider of deps.enabledProviders()) {
-    // The user may switch auto-check off while the loop runs.
+  try {
     if (!deps.isAutoCheckEnabled()) return;
-    if (getCatalogState(provider).status.checkedAt !== null) continue;
-    await checkOne(deps, provider, { click: false });
+    for (const provider of deps.enabledProviders()) {
+      // The user may switch auto-check off while the loop runs.
+      if (!deps.isAutoCheckEnabled()) return;
+      if (getCatalogState(provider).status.checkedAt !== null) continue;
+      await checkOne(deps, provider, { click: false });
+    }
+  } catch (error) {
+    console.error(`[ModelChecks] The start-up checks failed: ${messageOf(error)}`);
   }
 }
 
@@ -126,7 +142,11 @@ const SOURCE_SETTINGS: Readonly<Record<string, readonly WatchedSetting[]>> = {
   'openai-codex': [{ key: 'ai.apiKey.openai' }],
 };
 
-/** The sources to check when an agent signs in. Both Claude sources use the Claude login. */
+/**
+ * The providers to check when an agent signs in: the provider with the same id as
+ * the agent. Claude is the one exception: both Claude sources use the Claude login.
+ * A provider that is not enabled, or that has no check, is skipped later.
+ */
 const SIGN_IN_SOURCES: Readonly<Record<string, readonly string[]>> = {
   'claude-code': ['claude-code', 'claude-code-cli'],
 };
@@ -138,6 +158,32 @@ export interface ModelCheckTriggerInputs {
   onSignedIn(listener: (agentId: string) => void): () => void;
 }
 
+/** What `createSettingReader` needs from the running app. */
+export interface SettingReaders {
+  /** True when the settings registry knows the key. */
+  isSettingKey(key: string): key is SettingKey;
+  /** The value of a known key. The settings service answers a saved API key with a marker, not with the key. */
+  getSetting(key: SettingKey): unknown;
+  /** The saved API keys by name, as the vault holds them. */
+  availableKeys(): Record<string, string>;
+}
+
+// The settings service names a saved API key `ai.apiKey.<name>`. The vault holds it as `<name>`.
+const API_KEY_SETTING_PREFIX = 'ai.apiKey.';
+
+/**
+ * The `readSetting` of the triggers. A saved API key reads as the real key from
+ * the vault, because the settings service gives only a saved-key marker for it.
+ * Any other known key reads from the settings. A key that the registry does not
+ * know reads as undefined.
+ */
+export function createSettingReader(readers: SettingReaders): (key: string) => unknown {
+  return (key) => {
+    if (isProviderCredentialKey(key)) return readers.availableKeys()[key.slice(API_KEY_SETTING_PREFIX.length)];
+    return readers.isSettingKey(key) ? readers.getSetting(key) : undefined;
+  };
+}
+
 /**
  * Check a source again when something it reads changes. `watch` calls `onWrite`
  * after every write to one of the keys, whether or not the value changed. So
@@ -145,8 +191,9 @@ export interface ModelCheckTriggerInputs {
  * leaves them as they were starts no check. Nothing here stores or logs a key.
  *
  * A trigger is an automatic check. It does nothing while auto-check is off, and
- * it skips a provider that is not enabled. Returns a function that removes the
- * triggers.
+ * it skips a provider that is not enabled. A change that arrives while a check
+ * of that provider runs gets one more check after it, because the running check
+ * may have read the old value. Returns a function that removes the triggers.
  */
 export function installModelCheckTriggers(
   deps: ModelChecksDeps,
@@ -171,7 +218,7 @@ export function installModelCheckTriggers(
     );
   }
 
-  stops.push(inputs.onSignedIn((agentId) => void checkAfterChange(deps, SIGN_IN_SOURCES[agentId] ?? [])));
+  stops.push(inputs.onSignedIn((agentId) => void checkAfterChange(deps, SIGN_IN_SOURCES[agentId] ?? [agentId])));
 
   return () => {
     for (const stop of stops) stop();
@@ -183,7 +230,13 @@ async function checkAfterChange(deps: ModelChecksDeps, providers: readonly strin
     if (!deps.isAutoCheckEnabled()) return;
     const enabled = deps.enabledProviders();
     for (const provider of providers) {
-      if (enabled.includes(provider)) await checkOne(deps, provider, { click: false });
+      if (!enabled.includes(provider)) continue;
+      // Two callers for one provider share one run. A run that is on now may have
+      // read the old value, so the call below only joins it. Check once more after
+      // it ends: that run reads the new value. A spare check is accepted.
+      const running = getCatalogState(provider).status.checking;
+      await checkOne(deps, provider, { click: false });
+      if (running) await checkOne(deps, provider, { click: false });
     }
   } catch (error) {
     console.error(`[ModelChecks] The check after a change failed: ${messageOf(error)}`);

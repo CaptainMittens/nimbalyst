@@ -3,15 +3,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
 import {
   configureDetectedModelCatalog,
+  getCatalogState,
   recordReportedList,
   registerDetectionSource,
   resetDetectedModelCatalogForTests,
+  RUN_TIMEOUT_MS,
   runDetection,
 } from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
 import type { DetectedModelRecord, DetectionSource } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
+import { SAVED_CREDENTIAL } from '../../../../shared/providerCredentials';
+import type { SettingKey } from '../../../../shared/settings/keys';
 import {
   checkNow,
   createModelChecksDeps,
+  createSettingReader,
   installModelCheckTriggers,
   runStartupChecks,
   type ModelChecksDeps,
@@ -41,11 +46,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   resetDetectedModelCatalogForTests();
 });
 
-// The code under test starts no timers, so one macrotask lets every pending promise step finish.
+// The deadline timers of the code under test never fire here, so one macrotask lets every pending promise step finish.
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 type FakeVendor = DetectionSource & { detect: ReturnType<typeof vi.fn> };
@@ -174,6 +180,53 @@ describe('runStartupChecks', () => {
 
     expect(extension.detect).toHaveBeenCalledTimes(1);
     expect(deps.refreshRegistryProvider).not.toHaveBeenCalled();
+  });
+
+  it('never rejects: a failure of the loop itself is logged with its message', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const deps: ModelChecksDeps = {
+      enabledProviders: () => {
+        throw new Error('the settings could not be read');
+      },
+      isAutoCheckEnabled: () => true,
+      refreshRegistryProvider: vi.fn(async () => {}),
+    };
+
+    await expect(runStartupChecks(deps)).resolves.toBeUndefined();
+
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('the settings could not be read'));
+    expect(deps.refreshRegistryProvider).not.toHaveBeenCalled();
+  });
+
+  it('goes on to the next provider when the read of one fails', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { deps } = makeDeps(['openai', 'lmstudio']);
+    deps.refreshRegistryProvider.mockImplementationOnce(async () => {
+      throw new Error('the vendor refused');
+    });
+
+    await runStartupChecks(deps);
+
+    expect(refreshed(deps)).toEqual(['openai', 'lmstudio']);
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/openai.*the vendor refused/));
+  });
+
+  it('goes on to the next provider when a read does not end within the run limit of the catalog', async () => {
+    // Only the timers of the limit are faked, so `settle` still works.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { deps } = makeDeps(['openai', 'lmstudio']);
+    deps.refreshRegistryProvider.mockImplementationOnce(() => new Promise<void>(() => {}));
+
+    const done = runStartupChecks(deps);
+    await settle();
+    expect(refreshed(deps)).toEqual(['openai']);
+
+    await vi.advanceTimersByTimeAsync(RUN_TIMEOUT_MS);
+    expect(refreshed(deps)).toEqual(['openai', 'lmstudio']);
+    await done;
+
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('openai'));
   });
 });
 
@@ -336,22 +389,175 @@ describe('installModelCheckTriggers', () => {
     expect(refreshed(deps).sort()).toEqual(['claude', 'openai', 'openai-codex']);
   });
 
-  it('checks the Claude sources when Claude signs in, and no other agent', async () => {
+  it('checks both Claude sources when Claude signs in', async () => {
     const claude = withSource('claude-code');
     const claudeCli = withSource('claude-code-cli');
-    const { deps } = makeDeps(['claude-code', 'claude-code-cli', 'openai-codex']);
+    const { deps } = makeDeps(['claude-code', 'claude-code-cli']);
+    const bus = harness();
+    installModelCheckTriggers(deps, bus.watch, bus.inputs);
+
+    bus.signIn('claude-code');
+    await settle();
+
+    expect(claude.detect).toHaveBeenCalledTimes(1);
+    expect(claudeCli.detect).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks the provider of any other agent that signs in, while it is enabled and auto-check is on', async () => {
+    const claude = withSource('claude-code');
+    const { deps } = makeDeps(['openai-codex', 'claude-code', 'copilot-cli']);
     const bus = harness();
     installModelCheckTriggers(deps, bus.watch, bus.inputs);
 
     bus.signIn('openai-codex');
     await settle();
+    expect(refreshed(deps)).toEqual(['openai-codex']);
     expect(claude.detect).not.toHaveBeenCalled();
-    expect(deps.refreshRegistryProvider).not.toHaveBeenCalled();
 
-    bus.signIn('claude-code');
+    // Copilot runs no check of its own, and Cursor is not enabled here.
+    bus.signIn('copilot-cli');
+    bus.signIn('cursor-agent');
     await settle();
-    expect(claude.detect).toHaveBeenCalledTimes(1);
-    expect(claudeCli.detect).toHaveBeenCalledTimes(1);
+    expect(refreshed(deps)).toEqual(['openai-codex']);
+
+    autoCheck = false;
+    bus.signIn('openai-codex');
+    await settle();
+    expect(refreshed(deps)).toEqual(['openai-codex']);
+  });
+
+  // The running check read the old value, and a second caller only joins that
+  // run. So a change that arrives meanwhile needs one more check, after the run.
+  it('checks a source once more when its setting changes while a check of it runs', async () => {
+    let cliPath = '/old/claude';
+    const readAtCheck: string[] = [];
+    const held: Array<() => void> = [];
+    // As the real source does, take the setting when the check starts.
+    registerDetectionSource('claude-code', () => {
+      const path = cliPath;
+      return {
+        provider: 'claude-code',
+        getCacheKey: () => 'key',
+        detect: async () => {
+          readAtCheck.push(path);
+          await new Promise<void>((resolve) => held.push(resolve));
+          return [{ rowId: 'claude-code:m1', model: 'm1', displayName: 'M1' }];
+        },
+      };
+    });
+    const { deps } = makeDeps(['claude-code']);
+    const bus = harness({ 'ai.customClaudeCodePath': cliPath });
+    installModelCheckTriggers(deps, bus.watch, bus.inputs);
+
+    const startUp = runStartupChecks(deps);
+    await settle();
+    expect(readAtCheck).toEqual(['/old/claude']);
+
+    cliPath = '/new/claude';
+    bus.write('ai.customClaudeCodePath', cliPath);
+    await settle();
+    expect(readAtCheck).toEqual(['/old/claude']);
+
+    held[0]();
+    await settle();
+    expect(readAtCheck).toEqual(['/old/claude', '/new/claude']);
+
+    held[1]();
+    await startUp;
+    await settle();
+    expect(readAtCheck).toHaveLength(2);
+    expect(getCatalogState('claude-code').status.checking).toBe(false);
+  });
+
+  it('reads a provider of the registry once more when its key changes while a read of it runs', async () => {
+    let apiKey = 'old-key';
+    const readAtCheck: string[] = [];
+    const held: Array<() => void> = [];
+    const deps: ModelChecksDeps = {
+      enabledProviders: () => ['openai'],
+      isAutoCheckEnabled: () => autoCheck,
+      // As the registry does: take the key when the read starts, then run the check through the catalog.
+      refreshRegistryProvider: vi.fn(async (provider: string) => {
+        const key = apiKey;
+        await runDetection({
+          provider,
+          getCacheKey: () => 'key',
+          detect: async () => {
+            readAtCheck.push(key);
+            await new Promise<void>((resolve) => held.push(resolve));
+            return [{ rowId: `${provider}:m1`, model: 'm1', displayName: 'M1' }];
+          },
+        });
+      }),
+    };
+    const bus = harness({ 'ai.apiKey.openai': apiKey });
+    installModelCheckTriggers(deps, bus.watch, bus.inputs);
+
+    const startUp = runStartupChecks(deps);
+    await settle();
+    expect(readAtCheck).toEqual(['old-key']);
+
+    apiKey = 'new-key';
+    bus.write('ai.apiKey.openai', apiKey);
+    await settle();
+    expect(readAtCheck).toEqual(['old-key']);
+
+    held[0]();
+    await settle();
+    expect(readAtCheck).toEqual(['old-key', 'new-key']);
+
+    held[1]();
+    await startUp;
+    await settle();
+    expect(readAtCheck).toHaveLength(2);
+    expect(getCatalogState('openai').status.checking).toBe(false);
+  });
+
+  // A source is built before its vendor runs, and the build can take seconds (the shell
+  // environment of Claude). A change that arrives meanwhile finds no vendor run, but the
+  // check is on, and it took the old value. It needs one more check, after this one.
+  it('checks a source once more when its setting changes while the source is still being built', async () => {
+    let cliPath = '/old/claude';
+    const readAtCheck: string[] = [];
+    const building: Array<() => void> = [];
+    registerDetectionSource('claude-code', async () => {
+      // As the real source does, take the setting first, then wait for the slow part of the build.
+      const path = cliPath;
+      await new Promise<void>((resolve) => building.push(resolve));
+      return {
+        provider: 'claude-code',
+        getCacheKey: () => 'key',
+        detect: async () => {
+          readAtCheck.push(path);
+          return [{ rowId: 'claude-code:m1', model: 'm1', displayName: 'M1' }];
+        },
+      };
+    });
+    const { deps } = makeDeps(['claude-code']);
+    const bus = harness({ 'ai.customClaudeCodePath': cliPath });
+    installModelCheckTriggers(deps, bus.watch, bus.inputs);
+
+    const startUp = runStartupChecks(deps);
+    await settle();
+    expect(building).toHaveLength(1);
+
+    cliPath = '/new/claude';
+    bus.write('ai.customClaudeCodePath', cliPath);
+    await settle();
+    // The change joined the check that is on. It did not start a build of its own.
+    expect(building).toHaveLength(1);
+
+    building[0]();
+    await settle();
+    expect(readAtCheck).toEqual(['/old/claude']);
+    // The first check ended with the old path, so a second check builds the source again.
+    expect(building).toHaveLength(2);
+
+    building[1]();
+    await startUp;
+    await settle();
+    expect(readAtCheck).toEqual(['/old/claude', '/new/claude']);
+    expect(getCatalogState('claude-code').status.checking).toBe(false);
   });
 
   it('stops listening when it is removed', async () => {
@@ -408,5 +614,46 @@ describe('createModelChecksDeps', () => {
       new Set(['openai-codex'])
     );
     expect(clear.mock.invocationCallOrder[0]).toBeLessThan(read.mock.invocationCallOrder[0]);
+  });
+});
+
+describe('createSettingReader', () => {
+  const values: Record<string, unknown> = {
+    'ai.customClaudeCodePath': '/opt/claude',
+    // The settings service answers a saved key with this marker. The real key is in the vault.
+    'ai.apiKey.openai': SAVED_CREDENTIAL,
+    'ai.apiKey.lmstudio_url': 'http://lm.test:1',
+  };
+  function makeReader() {
+    const getSetting = vi.fn((key: SettingKey) => values[key]);
+    const read = createSettingReader({
+      isSettingKey: (key): key is SettingKey => key in values,
+      getSetting,
+      availableKeys: () => ({ openai: 'key-from-vault' }),
+    });
+    return { read, getSetting };
+  }
+
+  it('reads a saved API key from the vault, not as the saved-key marker', () => {
+    const { read } = makeReader();
+
+    expect(read('ai.apiKey.openai')).toBe('key-from-vault');
+    // No key is saved for this provider.
+    expect(read('ai.apiKey.anthropic')).toBeUndefined();
+  });
+
+  it('reads any other known key from the settings', () => {
+    const { read } = makeReader();
+
+    expect(read('ai.customClaudeCodePath')).toBe('/opt/claude');
+    // This one starts with the same words as a key, but it is an address, not a credential.
+    expect(read('ai.apiKey.lmstudio_url')).toBe('http://lm.test:1');
+  });
+
+  it('reads a key that the settings do not know as undefined', () => {
+    const { read, getSetting } = makeReader();
+
+    expect(read('ai.noSuchSetting')).toBeUndefined();
+    expect(getSetting).not.toHaveBeenCalled();
   });
 });
