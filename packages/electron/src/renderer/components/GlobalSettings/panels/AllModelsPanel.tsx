@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { getProviderDisplayName } from '@nimbalyst/runtime/ai/modelLabels';
-import type { AIProviderType } from '@nimbalyst/runtime/ai/server/types';
+import { isAgentProvider, type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
 import type { ModelSourceState, ModelSourceStatus } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
 import { useModelSourceStatuses } from '../../../hooks/useModelSourceStatuses';
 import { modelCatalogChangeAtom } from '../../../store/atoms/modelCatalogAtoms';
 import { settingAtom } from '../../../store/atoms/settingAtomFamily';
+import { isOfferedProvider } from '../../../utils/chatProviderVisibility';
 import { getRelativeTimeString } from '../../../utils/dateFormatting';
 import { settingsRoutes } from '../../Settings/settingsRoutes';
 import { createCoalescedReload } from '../../Settings/useProviderPageModelReload';
@@ -21,6 +22,10 @@ import { plural } from './storage/storageIpc';
  * the same data that the session picker reads. A status describes a row that
  * exists. A status alone never makes a row: main keeps the saved list of a
  * provider that the user turned off, or of an extension that the user removed.
+ *
+ * A Check button shows only where a check can run. Copilot has none. An extension
+ * agent has one only while the registry says that it runs: after a restart it has a
+ * saved list, and it gets a source only when it starts.
  */
 
 type Group = 'Agents' | 'Chat';
@@ -28,7 +33,6 @@ const GROUPS: readonly Group[] = ['Agents', 'Chat'];
 
 interface BuiltInSource {
   id: AIProviderType;
-  group: Group;
   /** How the app asks the provider, in plain words. */
   how: string;
   /** The call itself. It shows on a second line. */
@@ -41,22 +45,23 @@ interface BuiltInSource {
 
 /**
  * Every built-in provider that can be on, in the order of the rows. The deprecated
- * `openai-codex-acp` is never on, so it has no row.
+ * `openai-codex-acp` is never on, so it has no row. A provider is in the Agents group
+ * when `isAgentProvider` says that it is an agent, and in the Chat group when not.
  */
 const BUILT_IN_SOURCES: readonly BuiltInSource[] = [
-  { id: 'claude-code', group: 'Agents', how: 'Asks the Claude Code CLI', call: 'supportedModels()' },
-  { id: 'claude-code-cli', group: 'Agents', how: 'Asks the Claude Code CLI', call: 'supportedModels()', page: 'claude-code' },
-  { id: 'openai-codex', group: 'Agents', how: 'Asks the Codex app server', call: 'model/list' },
-  { id: 'opencode', group: 'Agents', how: 'Asks the OpenCode server', call: 'providers' },
+  { id: 'claude-code', how: 'Asks the Claude Code CLI', call: 'supportedModels()' },
+  { id: 'claude-code-cli', how: 'Asks the Claude Code CLI', call: 'supportedModels()', page: 'claude-code' },
+  { id: 'openai-codex', how: 'Asks the Codex app server', call: 'model/list' },
+  { id: 'opencode', how: 'Asks the OpenCode server', call: 'providers' },
   // Copilot lists its models from the replies of its sessions. Nothing here can ask it.
-  { id: 'copilot-cli', group: 'Agents', how: 'Asks the Copilot CLI when a session starts', call: 'session/new → models', canCheck: false },
-  { id: 'grok-build', group: 'Agents', how: 'Asks the Grok CLI', call: 'grok models' },
-  { id: 'cursor-agent', group: 'Agents', how: 'Asks the Cursor CLI', call: 'cursor-agent --list-models' },
-  { id: 'antigravity-gemini-agent', group: 'Agents', how: 'Asks the Antigravity CLI', call: 'agy models' },
-  { id: 'claude', group: 'Chat', how: 'Anthropic API', call: 'GET /v1/models' },
-  { id: 'openai', group: 'Chat', how: 'OpenAI API, chat models only', call: 'GET /v1/models' },
-  { id: 'lmstudio', group: 'Chat', how: 'Local server, loaded models', call: 'GET /v1/models' },
-  { id: 'openai-compatible', group: 'Chat', how: 'Your server', call: 'GET /v1/models' },
+  { id: 'copilot-cli', how: 'Asks the Copilot CLI when a session starts', call: 'session/new → models', canCheck: false },
+  { id: 'grok-build', how: 'Asks the Grok CLI', call: 'grok models' },
+  { id: 'cursor-agent', how: 'Asks the Cursor CLI', call: 'cursor-agent --list-models' },
+  { id: 'antigravity-gemini-agent', how: 'Asks the Antigravity CLI', call: 'agy models' },
+  { id: 'claude', how: 'Anthropic API', call: 'GET /v1/models' },
+  { id: 'openai', how: 'OpenAI API, chat models only', call: 'GET /v1/models' },
+  { id: 'lmstudio', how: 'Local server, loaded models', call: 'GET /v1/models' },
+  { id: 'openai-compatible', how: 'Your server', call: 'GET /v1/models' },
 ];
 
 interface SourceRow {
@@ -73,23 +78,30 @@ interface SourceRow {
   canCheck: boolean;
 }
 
-/** What `ai:getModels` says about the providers: the same data that the session picker reads. */
+/** What the page reads about which providers are on, and which extension agents run. */
 interface ProviderList {
-  /** Which built-in providers are on, as main works it out. */
+  /** `providers` of `ai:getModels`: which built-in providers are on, as main works it out. */
   enabled: Record<string, { enabled?: boolean }>;
-  /** The extension agents that main lists, by contribution id, with their labels. */
+  /** `providerLabels` of `ai:getModels`: the extension agents that main lists, by contribution id, with their labels. */
   extensionNames: Record<string, string>;
+  /**
+   * The registry status of each extension agent, by the same contribution id
+   * (`agent-providers:list`). The status `active` means that the agent runs now.
+   */
+  agentStatus: Record<string, string>;
 }
 
 /** The name that the settings sidebar shows. The Claude Code CLI has no page of its own. */
 const providerName = (id: string) =>
   settingsRoutes.find((route) => route.id === id)?.label ?? getProviderDisplayName(id);
 
-function buildRows(providers: ProviderList, statuses: Record<string, ModelSourceStatus>): SourceRow[] {
-  const builtIn = BUILT_IN_SOURCES.filter((source) => providers.enabled[source.id]?.enabled === true).map(
+function buildRows(list: ProviderList, statuses: Record<string, ModelSourceStatus>): SourceRow[] {
+  const builtIn = BUILT_IN_SOURCES.filter((source) =>
+    isOfferedProvider(source.id, list.enabled, list.extensionNames),
+  ).map(
     (source): SourceRow => ({
       id: source.id,
-      group: source.group,
+      group: isAgentProvider(source.id) ? 'Agents' : 'Chat',
       name: providerName(source.id),
       how: source.how,
       call: source.call,
@@ -97,19 +109,21 @@ function buildRows(providers: ProviderList, statuses: Record<string, ModelSource
       canCheck: source.canCheck !== false,
     }),
   );
-  const extensions = Object.entries(providers.extensionNames)
+  const extensions = Object.entries(list.extensionNames)
     .sort(([, nameA], [, nameB]) => nameA.localeCompare(nameB))
     .map(([id, name]): SourceRow => {
-      // Only an extension agent with a source has a status. The others show the manifest list.
-      const hasSource = statuses[id] !== undefined;
+      // An agent that lists its own models has a status. The others show the list of their manifest.
+      const asksExtension = statuses[id] !== undefined;
       return {
         id,
         group: 'Agents',
         name,
         toolName: name,
-        how: hasSource ? 'Asks the extension' : "Read from the extension's manifest",
+        how: asksExtension ? 'Asks the extension' : "Read from the extension's manifest",
         page: id,
-        canCheck: hasSource,
+        // A check reaches an agent that runs now. After a restart an agent has a saved list and
+        // no source until it starts, so a status alone does not make a check possible.
+        canCheck: asksExtension && list.agentStatus[id] === 'active',
       };
     });
   return [...builtIn, ...extensions];
@@ -143,6 +157,40 @@ function modelCountOf(
 ): number | null {
   if (counts[provider] !== undefined) return counts[provider];
   return status !== undefined && status.modelCount > 0 ? status.modelCount : null;
+}
+
+/** The two maps of `ai:getModels` that say which providers are on. Undefined when the read fails. */
+async function readOfferedProviders(): Promise<Pick<ProviderList, 'enabled' | 'extensionNames'> | undefined> {
+  try {
+    const reply = (await window.electronAPI.aiGetModels()) as {
+      success?: boolean;
+      providers?: Record<string, { enabled?: boolean }>;
+      providerLabels?: Record<string, string>;
+    };
+    if (reply?.success) return { enabled: reply.providers ?? {}, extensionNames: reply.providerLabels ?? {} };
+  } catch (error) {
+    console.error('Failed to read which providers are on:', error);
+  }
+  return undefined;
+}
+
+/**
+ * The registry status of each extension agent. The id is the contribution id: the key
+ * that `ai:getModels` uses for `providerLabels`, and both lists leave out a denied
+ * agent. Undefined when the read fails.
+ */
+async function readAgentStatuses(): Promise<Record<string, string> | undefined> {
+  try {
+    const reply = (await window.electronAPI.invoke('agent-providers:list')) as
+      | { success?: boolean; data?: Array<{ id: string; status: string }> }
+      | undefined;
+    if (reply?.success && Array.isArray(reply.data)) {
+      return Object.fromEntries(reply.data.map((agent) => [agent.id, agent.status]));
+    }
+  } catch (error) {
+    console.error('Failed to read which extension agents run:', error);
+  }
+  return undefined;
 }
 
 function lastCheckText(row: SourceRow, status: ModelSourceStatus | undefined): string {
@@ -229,25 +277,24 @@ export function AllModelsPanel({ onNavigateToCategory }: AllModelsPanelProps) {
   const [autoCheck, setAutoCheck] = useAtom(settingAtom('ai.autoCheckModels'));
   const { statuses, loaded: statusesLoaded, reload: reloadStatuses } = useModelSourceStatuses();
 
-  // Which providers are on. A page that opens reads it once.
+  // Which providers are on, and which extension agents run. The page reads this when it
+  // opens, and again after each check, so a provider that turns on while the page is open
+  // gets its row. A read that fails keeps what the page shows. The first read that fails
+  // leaves the page with no providers, and ends the wait for that read.
   const [providerList, setProviderList] = useState<ProviderList | null>(null);
+  const [reloadProviders] = useState(() =>
+    createCoalescedReload(async () => {
+      const [offered, agentStatus] = await Promise.all([readOfferedProviders(), readAgentStatuses()]);
+      setProviderList((last) => ({
+        enabled: offered?.enabled ?? last?.enabled ?? {},
+        extensionNames: offered?.extensionNames ?? last?.extensionNames ?? {},
+        agentStatus: agentStatus ?? last?.agentStatus ?? {},
+      }));
+    }),
+  );
   useEffect(() => {
-    void (async () => {
-      let next: ProviderList | undefined;
-      try {
-        const reply = (await window.electronAPI.aiGetModels()) as {
-          success?: boolean;
-          providers?: Record<string, { enabled?: boolean }>;
-          providerLabels?: Record<string, string>;
-        };
-        if (reply?.success) next = { enabled: reply.providers ?? {}, extensionNames: reply.providerLabels ?? {} };
-      } catch (error) {
-        console.error('Failed to read which providers are on:', error);
-      }
-      // A failed read keeps the last list, and ends the wait for the first read.
-      setProviderList((last) => next ?? last ?? { enabled: {}, extensionNames: {} });
-    })();
-  }, []);
+    void reloadProviders();
+  }, [reloadProviders]);
 
   // How many models each provider lists. One read runs at a time, so a slow read
   // never overwrites a newer one. The read takes what main holds and clears nothing
@@ -281,9 +328,9 @@ export function AllModelsPanel({ onNavigateToCategory }: AllModelsPanelProps) {
     } catch (error) {
       console.error(`Failed to check ${provider ?? 'every source'} for models:`, error);
     } finally {
-      // A cold read of the registry announces nothing, so read the counts and the
-      // statuses again, whether the check worked or not. The line ends after them.
-      await Promise.all([reloadCounts(), reloadStatuses()]);
+      // A cold read of the registry announces nothing, so read the counts, the statuses and
+      // the providers again, whether the check worked or not. The line ends after them.
+      await Promise.all([reloadCounts(), reloadStatuses(), reloadProviders()]);
       setAsking(null);
     }
   }

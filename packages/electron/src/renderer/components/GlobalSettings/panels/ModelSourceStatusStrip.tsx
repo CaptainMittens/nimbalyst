@@ -25,7 +25,7 @@ export interface SourceLine {
 
 const modelCountText = (count: number) => `${count} ${count === 1 ? 'model' : 'models'}`;
 const ago = (timestamp: number) => getRelativeTimeString(timestamp).toLowerCase();
-const shortDate = (timestamp: number) =>
+export const shortDate = (timestamp: number) =>
   new Date(timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
 /** Which list the page shows while the source cannot answer. */
@@ -182,7 +182,8 @@ export function NewModelsBanner({ provider, newModelIds, names, onHide, onDismis
   );
 }
 
-const MODEL_PILL = `${PILL_BASE} normal-case shrink-0 px-2 py-px rounded-full text-[10px]`;
+/** The look of a small tag after a model name. The session picker uses it too. */
+export const MODEL_PILL = `${PILL_BASE} normal-case shrink-0 px-2 py-px rounded-full text-[10px]`;
 
 /** Marks a model that the tool listed for the first time a short while ago. */
 export function NewModelPill() {

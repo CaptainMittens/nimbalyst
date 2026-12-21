@@ -108,16 +108,21 @@ describe('settings route registry', () => {
   });
 
   // The All models page lists every model source, so it opens the provider
-  // group, ahead of the saved API keys. It needs no chat-provider switch.
-  it('shows the All models route to every install, ahead of the saved API keys', () => {
-    const ids = getSettingsRoutesForScope('application', {
+  // group, directly ahead of the saved API keys. It needs no chat-provider
+  // switch. The sidebar lists the routes of one group in this order, so the group
+  // and the place both count: a route in another group fails here, even when it
+  // comes before the saved API keys in the whole list.
+  it('shows the All models route to every install, in the Agent Providers group directly ahead of the saved API keys', () => {
+    const agentProviders = getSettingsRoutesForScope('application', {
       developerMode: false,
       showDirectChatProviders: false,
       teamsConfigured: false,
-    }).map((route) => route.id);
+    })
+      .filter((route) => route.group === 'Agent Providers')
+      .map((route) => route.id);
 
-    expect(ids).toContain('all-models');
-    expect(ids.indexOf('all-models')).toBeLessThan(ids.indexOf('provider-credentials'));
+    expect(agentProviders).toContain('all-models');
+    expect(agentProviders[agentProviders.indexOf('all-models') + 1]).toBe('provider-credentials');
     expect(normalizeSettingsDestination({ category: 'all-models' })).toEqual({
       scope: 'application',
       category: 'all-models',

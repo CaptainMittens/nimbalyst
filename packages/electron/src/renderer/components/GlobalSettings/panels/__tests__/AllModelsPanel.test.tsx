@@ -45,47 +45,98 @@ function listedRows(provider: string, count: number, unavailable = 0) {
 /** Every built-in provider that `ai:getModels` reports on or off. The deprecated ACP one is never on. */
 const OFFERABLE_IDS = AI_PROVIDER_TYPES.filter((id) => id !== 'openai-codex-acp');
 
+/** The reads of the page that a test can hold open. */
+type Read = 'statuses' | 'counts' | 'providers';
+
 interface World {
   /** The built-in providers that are on. */
   on: string[];
   /** The extension agents that main lists, by contribution id and label. */
   extensions: Record<string, string>;
+  /** The registry status of each extension agent. An agent that is not named here is `registered`. */
+  registry: Record<string, string>;
   statuses: ModelSourceStatus[];
   /** The rows that `ai:getAllModels` returns, by provider. */
   listed: Record<string, ReturnType<typeof listedRows>>;
+  /** A read waits while its gate is open. */
+  gates: Partial<Record<Read, Promise<void>>>;
+  /** The read of the registry fails. */
+  failAgentRead: boolean;
 }
 
 function installApi(initial: Partial<World> = {}) {
-  const world: World = { on: ['claude-code'], extensions: {}, statuses: [], listed: {}, ...initial };
-  const invoke = vi.fn(async (channel: string) =>
-    channel === 'ai:getModelSourceStatuses' ? { success: true, statuses: world.statuses } : undefined,
-  );
-  const aiGetModels = vi.fn(async () => ({
-    success: true,
-    models: [],
-    grouped: {},
-    providers: Object.fromEntries(AI_PROVIDER_TYPES.map((id) => [id, { enabled: world.on.includes(id) }])),
-    providerLabels: world.extensions,
-    providerIcons: {},
-  }));
-  const aiGetAllModels = vi.fn(async (_options?: { fresh?: boolean }) => ({
-    success: true,
-    models: [],
-    grouped: world.listed,
-  }));
+  const world: World = {
+    on: ['claude-code'],
+    extensions: {},
+    registry: {},
+    statuses: [],
+    listed: {},
+    gates: {},
+    failAgentRead: false,
+    ...initial,
+  };
+  const invoke = vi.fn(async (channel: string) => {
+    if (channel === 'ai:getModelSourceStatuses') {
+      await world.gates.statuses;
+      return { success: true, statuses: world.statuses };
+    }
+    if (channel === 'agent-providers:list') {
+      if (world.failAgentRead) throw new Error('main did not answer');
+      return {
+        success: true,
+        data: Object.entries(world.extensions).map(([id, name]) => ({
+          id,
+          extensionId: `com.example.${id}`,
+          name,
+          status: world.registry[id] ?? 'registered',
+          models: [],
+        })),
+      };
+    }
+    return undefined;
+  });
+  const aiGetModels = vi.fn(async () => {
+    await world.gates.providers;
+    return {
+      success: true,
+      models: [],
+      grouped: {},
+      providers: Object.fromEntries(AI_PROVIDER_TYPES.map((id) => [id, { enabled: world.on.includes(id) }])),
+      providerLabels: world.extensions,
+      providerIcons: {},
+    };
+  });
+  const aiGetAllModels = vi.fn(async (_options?: { fresh?: boolean }) => {
+    await world.gates.counts;
+    return { success: true, models: [], grouped: world.listed };
+  });
   const aiClearModelCache = vi.fn<(options?: { provider?: string }) => Promise<{ success: boolean }>>(
     async () => ({ success: true }),
   );
   const settingsSet = vi.fn(async () => {});
   (window as any).electronAPI = { invoke, aiGetModels, aiGetAllModels, aiClearModelCache, settingsSet };
+  const readsOf = (channel: string) => invoke.mock.calls.filter(([name]) => name === channel).length;
   return {
     world,
     aiGetModels,
     aiGetAllModels,
     aiClearModelCache,
     settingsSet,
-    statusReads: () => invoke.mock.calls.filter(([channel]) => channel === 'ai:getModelSourceStatuses').length,
+    statusReads: () => readsOf('ai:getModelSourceStatuses'),
+    agentReads: () => readsOf('agent-providers:list'),
   };
+}
+
+/** Keep the next check open until the returned function lets it end. */
+function holdCheck(api: ReturnType<typeof installApi>): () => void {
+  let finish!: () => void;
+  api.aiClearModelCache.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve({ success: true });
+      }),
+  );
+  return () => finish();
 }
 
 function renderPanel(options: { store?: ReturnType<typeof createStore> } = {}) {
@@ -213,6 +264,30 @@ describe('AllModelsPanel: the setting and the buttons', () => {
     expect(rowCheckButton('claude-code')!.disabled).toBe(true);
     expect(rowCheckButton('openai-codex')!.disabled).toBe(false);
   });
+
+  it('Check all now marks each row that has a check button as asking, and no other row', async () => {
+    const api = installApi({
+      on: ['claude-code', 'copilot-cli', 'openai'],
+      statuses: [status('claude-code'), status('copilot-cli'), status('openai')],
+    });
+    const finish = holdCheck(api);
+    renderPanel();
+    await tableReady();
+
+    fireEvent.click(checkAllButton());
+
+    expect(rowOf('claude-code').textContent).toContain('Asking Claude Code for its models');
+    expect(rowOf('openai').textContent).toContain('Asking OpenAI for its models');
+    // Copilot has no check of its own, so nothing asks it, and its row keeps its status.
+    expect(rowOf('copilot-cli').textContent).not.toContain('Asking');
+    expect(rowOf('copilot-cli').textContent).toContain('Up to date');
+
+    await act(async () => {
+      finish();
+    });
+    await waitFor(() => expect(checkAllButton().disabled).toBe(false));
+    expect(rowOf('claude-code').textContent).not.toContain('Asking');
+  });
 });
 
 describe('AllModelsPanel: the summary and the rows', () => {
@@ -252,6 +327,7 @@ describe('AllModelsPanel: the summary and the rows', () => {
     installApi({
       on: ['claude-code', 'copilot-cli', 'claude'],
       extensions: { 'static-agent': 'Static Agent', 'acme-agent': 'Acme Agent' },
+      registry: { 'acme-agent': 'active' },
       statuses: [
         status('claude-code'),
         // Copilot lists its models from session replies, so a status gives it no check button.
@@ -325,15 +401,10 @@ describe('AllModelsPanel: the summary and the rows', () => {
     const api = installApi({
       on: [],
       extensions: { 'acme-agent': 'Acme Agent', 'static-agent': 'Static Agent' },
+      registry: { 'acme-agent': 'active' },
       statuses: [status('acme-agent')],
     });
-    let finish!: () => void;
-    api.aiClearModelCache.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          finish = () => resolve({ success: true });
-        }),
-    );
+    const finish = holdCheck(api);
     renderPanel();
     await tableReady();
 
@@ -345,6 +416,39 @@ describe('AllModelsPanel: the summary and the rows', () => {
     expect(rowOf('static-agent').textContent).toContain('Built-in list.');
     fireEvent.click(rowCheckButton('acme-agent')!);
     expect(rowOf('acme-agent').textContent).toContain('Asking Acme Agent for its models');
+
+    await act(async () => {
+      finish();
+    });
+    await waitFor(() => expect(checkAllButton().disabled).toBe(false));
+  });
+
+  it('an extension agent gets a check button, and an asking mark, only while the registry says that it runs', async () => {
+    const api = installApi({
+      on: [],
+      extensions: { 'acme-agent': 'Acme Agent', 'idle-agent': 'Idle Agent', 'static-agent': 'Static Agent' },
+      registry: { 'acme-agent': 'active', 'idle-agent': 'registered', 'static-agent': 'active' },
+      statuses: [
+        status('acme-agent'),
+        // After a restart this agent has the list that main saved. It has not started, so no check reaches it.
+        status('idle-agent', { state: 'saved-list', origin: 'saved', checkedAt: null }),
+      ],
+    });
+    const finish = holdCheck(api);
+    renderPanel();
+    await tableReady();
+
+    expect(rowCheckButton('acme-agent')).not.toBeNull();
+    expect(rowCheckButton('idle-agent')).toBeNull();
+    expect(rowOf('idle-agent').textContent).toContain('Saved list');
+    // An agent that runs but lists no models of its own has no status, so nothing checks it either.
+    expect(rowCheckButton('static-agent')).toBeNull();
+
+    fireEvent.click(checkAllButton());
+
+    expect(rowOf('acme-agent').textContent).toContain('Asking Acme Agent for its models');
+    expect(rowOf('idle-agent').textContent).not.toContain('Asking');
+    expect(rowOf('static-agent').textContent).not.toContain('Asking');
 
     await act(async () => {
       finish();
@@ -417,29 +521,108 @@ describe('AllModelsPanel: reading the rows again', () => {
     for (const call of api.aiGetAllModels.mock.calls) expect(call).toEqual([{ fresh: false }]);
   });
 
+  // The check is over only when the reads are over, so the page does not offer a new
+  // check while it still shows the numbers of the old one.
+  it.each([
+    ['statuses', 'statuses'],
+    ['model counts', 'counts'],
+    ['providers', 'providers'],
+  ] as const)('keeps the checking state on until the %s have been read again', async (_name, read) => {
+    const api = installApi({ on: ['claude-code'], statuses: [status('claude-code')] });
+    renderPanel();
+    await tableReady();
+    const readsOf = {
+      statuses: api.statusReads,
+      counts: () => api.aiGetAllModels.mock.calls.length,
+      providers: () => api.aiGetModels.mock.calls.length,
+    }[read];
+    const readsBefore = readsOf();
+
+    // Hold the next read of this kind open, and click.
+    let release!: () => void;
+    api.world.gates[read] = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fireEvent.click(checkAllButton());
+    await waitFor(() => expect(readsOf()).toBeGreaterThan(readsBefore));
+    await act(async () => {});
+
+    // The click and the other reads are over. This read is still open, so the check is not over.
+    expect(checkAllButton().disabled).toBe(true);
+    expect(rowOf('claude-code').textContent).toContain('Asking Claude Code for its models');
+
+    await act(async () => {
+      release();
+    });
+    await waitFor(() => expect(checkAllButton().disabled).toBe(false));
+    expect(rowOf('claude-code').textContent).not.toContain('Asking');
+  });
+
+  it('after Check all now, reads which providers are on and which extension agents run, so a new row and a new check button show', async () => {
+    const api = installApi({
+      on: ['claude-code'],
+      extensions: { 'acme-agent': 'Acme Agent' },
+      registry: { 'acme-agent': 'registered' },
+      statuses: [status('claude-code'), status('acme-agent', { state: 'saved-list', origin: 'saved' })],
+    });
+    renderPanel();
+    await tableReady();
+    expect(rowIds('Agents')).toEqual(['claude-code', 'acme-agent']);
+    expect(rowCheckButton('acme-agent')).toBeNull();
+
+    // While the page is open, the user signs in to Cursor, and the Acme agent starts.
+    api.aiClearModelCache.mockImplementation(async () => {
+      api.world.on = ['claude-code', 'cursor-agent'];
+      api.world.registry['acme-agent'] = 'active';
+      api.world.statuses = [status('claude-code'), status('cursor-agent'), status('acme-agent')];
+      return { success: true };
+    });
+    fireEvent.click(checkAllButton());
+
+    await waitFor(() => expect(rowIds('Agents')).toEqual(['claude-code', 'cursor-agent', 'acme-agent']));
+    expect(rowCheckButton('cursor-agent')).not.toBeNull();
+    expect(rowCheckButton('acme-agent')).not.toBeNull();
+  });
+
   it.each([
     ['the click fails', 'click'],
     ['the read of the model counts fails', 'counts'],
-  ])('the checking state ends when %s, and the last counts stay', async (_name, failing) => {
+    ['the read of the providers fails', 'providers'],
+    ['the read of the extension agents fails', 'agents'],
+  ] as const)('the checking state ends when %s, and what the page shows stays', async (_name, failing) => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const api = installApi({
       on: ['claude-code'],
-      statuses: [status('claude-code')],
+      extensions: { 'acme-agent': 'Acme Agent' },
+      registry: { 'acme-agent': 'active' },
+      statuses: [status('claude-code'), status('acme-agent')],
       listed: { 'claude-code': listedRows('claude-code', 6) },
     });
     renderPanel();
     await tableReady();
-    const statusReadsBefore = api.statusReads();
+    const before = {
+      statuses: api.statusReads(),
+      providers: api.aiGetModels.mock.calls.length,
+      agents: api.agentReads(),
+    };
     if (failing === 'click') api.aiClearModelCache.mockRejectedValue(new Error('main did not answer'));
-    else api.aiGetAllModels.mockRejectedValue(new Error('main did not answer'));
+    else if (failing === 'counts') api.aiGetAllModels.mockRejectedValue(new Error('main did not answer'));
+    else if (failing === 'providers') api.aiGetModels.mockRejectedValue(new Error('main did not answer'));
+    else api.world.failAgentRead = true;
 
     fireEvent.click(checkAllButton());
 
     await waitFor(() => expect(checkAllButton().disabled).toBe(false));
     expect(api.aiClearModelCache).toHaveBeenCalledTimes(1);
-    expect(api.statusReads()).toBeGreaterThan(statusReadsBefore);
+    // Every read goes again, whether the check worked or not.
+    expect(api.statusReads()).toBeGreaterThan(before.statuses);
+    expect(api.aiGetModels.mock.calls.length).toBeGreaterThan(before.providers);
+    expect(api.agentReads()).toBeGreaterThan(before.agents);
+    // A read that fails leaves the page as it was: the rows, the counts and the check buttons.
+    expect(rowIds('Agents')).toEqual(['claude-code', 'acme-agent']);
     expect(rowOf('claude-code').textContent).not.toContain('Asking');
     expect(countOf('claude-code')).toBe('6');
+    expect(rowCheckButton('acme-agent')).not.toBeNull();
     expect(errors).toHaveBeenCalled();
   });
 

@@ -27,11 +27,11 @@ import { agentReadinessByIdAtom, readinessIdForProvider } from '../../store/atom
 import { modelCatalogChangeAtom } from '../../store/atoms/modelCatalogAtoms';
 import { sessionStoreAtom } from '../../store/atoms/sessions';
 import type { SettingsCategory } from '../Settings/SettingsSidebar';
-import { AlphaBadge, PILL_BASE } from '../common/AlphaBadge';
+import { AlphaBadge } from '../common/AlphaBadge';
 import { filterModelsByText } from '../GlobalSettings/panels/ModelFilterBar';
-import { NewModelPill, UnavailableModelPill } from '../GlobalSettings/panels/ModelSourceStatusStrip';
+import { MODEL_PILL, NewModelPill, UnavailableModelPill, shortDate } from '../GlobalSettings/panels/ModelSourceStatusStrip';
 import { HelpTooltip } from '../../help';
-import { isDirectChatProvider, isProviderVisible } from '../../utils/chatProviderVisibility';
+import { isDirectChatProvider, isOfferedProvider, isProviderVisible } from '../../utils/chatProviderVisibility';
 import { useMenuTypeahead } from '../../hooks/useMenuTypeahead';
 import { useModelSourceStatuses } from '../../hooks/useModelSourceStatuses';
 
@@ -493,11 +493,10 @@ export function ModelSelector({
 
   // A provider whose check runs and that has no rows yet gets a "Checking for
   // models…" row under its header. The provider must be on and visible, as for rows.
-  const isOffered = (provider: string) => enabledProviders[provider]?.enabled === true || provider in providerLabels;
   const checkingProviders = Object.values(statuses)
     .filter(status => status.checking
       && !visibleModels[status.provider]?.length
-      && isOffered(status.provider)
+      && isOfferedProvider(status.provider, enabledProviders, providerLabels)
       && isProviderVisible(status.provider, visibility))
     .map(status => status.provider);
 
@@ -784,14 +783,12 @@ function ProviderReadinessBadge({ provider }: { provider: string }): React.React
   );
 }
 
-const PICKER_PILL = `${PILL_BASE} shrink-0 px-2 py-px rounded-full text-[10px]`;
-
 /**
  * OpenCode marks a model unavailable when the provider of that model is not
  * connected. Its Settings page words it the same way.
  */
 function ProviderNotConnectedPill() {
-  return <span className={`${PICKER_PILL} text-[var(--nim-warning)]`}>provider not connected</span>;
+  return <span className={`${MODEL_PILL} text-[var(--nim-warning)]`}>provider not connected</span>;
 }
 
 /**
@@ -836,13 +833,11 @@ function SavedListBadge({ provider, status }: { provider: string; status: ModelS
   if (!status || status.origin !== 'saved') return null;
   const fallbackCause = FAILURE_CAUSE[status.state];
   if (!fallbackCause) return null;
-  const savedOn = status.refreshedAt === null
-    ? null
-    : new Date(status.refreshedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const savedOn = status.refreshedAt === null ? null : shortDate(status.refreshedAt);
   const title = `${status.message || fallbackCause}\n${savedOn ? `Showing the list saved on ${savedOn}.` : 'Showing the saved list.'}`;
   return (
     <span
-      className={`${PICKER_PILL} normal-case text-[var(--nim-warning)]`}
+      className={`${MODEL_PILL} text-[var(--nim-warning)]`}
       title={title}
       data-testid={`model-picker-saved-list-${provider}`}
     >

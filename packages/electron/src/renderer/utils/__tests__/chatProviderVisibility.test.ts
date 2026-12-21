@@ -5,6 +5,7 @@ import {
   DEFAULT_LM_STUDIO_BASE_URL,
   hasConfiguredDirectChatProvider,
   isDirectChatProviderMeaningfullyConfigured,
+  isOfferedProvider,
   isProviderVisible,
   shouldShowDirectChatProviderSettings,
   type ChatProviderSettingsSnapshot,
@@ -62,5 +63,28 @@ describe('chat provider visibility policy', () => {
     })).toBe(true);
     expect(isProviderVisible('claude', { revealAll: true, settings: snapshot })).toBe(true);
     expect(isProviderVisible('claude-code', { revealAll: false, settings: snapshot })).toBe(true);
+  });
+});
+
+// The session picker and the All models page read the same two maps from
+// `ai:getModels`, and both ask this rule which providers the app offers.
+describe('which providers the app offers', () => {
+  const cases: Array<[string, Record<string, { enabled?: boolean }>, Record<string, string>, string, boolean]> = [
+    ['a built-in provider that main resolves as on', { 'claude-code': { enabled: true } }, {}, 'claude-code', true],
+    ['a built-in provider that main resolves as off', { 'claude-code': { enabled: false } }, {}, 'claude-code', false],
+    ['a built-in provider that main does not name', {}, {}, 'claude-code', false],
+    ['an extension agent that main lists, with no flag', {}, { 'acme-agent': 'Acme Agent' }, 'acme-agent', true],
+    [
+      'an extension agent that main lists, whatever its flag says',
+      { 'acme-agent': { enabled: false } },
+      { 'acme-agent': 'Acme Agent' },
+      'acme-agent',
+      true,
+    ],
+    ['an extension agent that main does not list', {}, { 'other-agent': 'Other Agent' }, 'acme-agent', false],
+  ];
+
+  it.each(cases)('%s', (_label, providers, providerLabels, providerId, offered) => {
+    expect(isOfferedProvider(providerId, providers, providerLabels)).toBe(offered);
   });
 });
