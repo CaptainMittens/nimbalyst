@@ -417,8 +417,11 @@ export function AnimationEditor({ host }: AnimationEditorProps) {
   );
 
   // Registered once, reading the document through refs: re-registering on every
-  // document change would rebuild the host's menu on each edit.
+  // document change would rebuild the host's menu on each edit. Not before the
+  // load: until then the document is an empty placeholder, and an export would
+  // write that placeholder over the real one.
   useEffect(() => {
+    if (!loaded) return;
     if (!host.registerMenuItems || !host.fs) return;
     if (!hostSupports(host, "menuItems")) return;
 
@@ -446,7 +449,7 @@ export function AnimationEditor({ host }: AnimationEditorProps) {
       },
     ]);
     return () => host.registerMenuItems?.([]);
-  }, [host, exportHtml, exportRecording]);
+  }, [host, loaded, exportHtml, exportRecording]);
 
   // Clear the notice on a timer so it reads as a confirmation, not as state.
   useEffect(() => {

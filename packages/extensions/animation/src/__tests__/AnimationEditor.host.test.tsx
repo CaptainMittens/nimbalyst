@@ -253,13 +253,9 @@ describe("export menu item", () => {
     // export of the same animation succeed, and nothing on screen would show
     // that it had regressed.
     const harness = hostHarness({ existingExport: { sha256: "abc123" } });
-    const view = render(<AnimationEditor host={harness.host} />);
+    render(<AnimationEditor host={harness.host} />);
 
-    // The menu is registered before the file loads; export only after the document shows.
-    await waitFor(() => {
-      expect(harness.menuItems.length).toBeGreaterThan(0);
-      expect(view.container.querySelector(".anim-track")).not.toBeNull();
-    });
+    await waitFor(() => expect(harness.menuItems.length).toBeGreaterThan(0));
     clickMenuItem(harness.menuItems, "Export as HTML…");
 
     await waitFor(() => expect(harness.fsWrite).toHaveBeenCalledTimes(1));
@@ -268,6 +264,33 @@ describe("export menu item", () => {
       actor: "user",
       changes: [{ path: "/workspace/example.html", expectedSha256: "abc123" }],
     });
+    expect(harness.fsWrite.mock.calls[0][0].changes[0].content).toContain(
+      'data-part="box"'
+    );
+  });
+
+  it("offers export only once the file has loaded", async () => {
+    // Until the load finishes, the editor holds an empty placeholder document.
+    // An export from then would write that placeholder over a good export.
+    let finishLoad: (text: string) => void = () => undefined;
+    const harness = hostHarness({ existingExport: { sha256: "abc123" } });
+    harness.host.loadContent.mockReturnValue(
+      new Promise<string>((resolve) => {
+        finishLoad = resolve;
+      })
+    );
+    render(<AnimationEditor host={harness.host} />);
+
+    await waitFor(() => expect(harness.host.registerEditorAPI).toHaveBeenCalled());
+    expect(harness.menuItems).toEqual([]);
+
+    await act(async () => {
+      finishLoad(VALID_DOCUMENT);
+    });
+    await waitFor(() => expect(harness.menuItems.length).toBeGreaterThan(0));
+    clickMenuItem(harness.menuItems, "Export as HTML…");
+
+    await waitFor(() => expect(harness.fsWrite).toHaveBeenCalledTimes(1));
     expect(harness.fsWrite.mock.calls[0][0].changes[0].content).toContain(
       'data-part="box"'
     );
@@ -286,9 +309,11 @@ describe("export menu item", () => {
 
   it("registers nothing on a host that cannot honour it", async () => {
     // A menu entry that throws when clicked is worse than no menu entry.
+    // The menu waits for the load, so check after it: context items are
+    // published once the file has loaded, in an effect after the menu's.
     const noFs = hostHarness({ withFs: false });
     render(<AnimationEditor host={noFs.host} />);
-    await waitFor(() => expect(noFs.host.registerEditorAPI).toHaveBeenCalled());
+    await waitFor(() => expect(noFs.host.setEditorContextItems).toHaveBeenCalled());
     expect(noFs.host.registerMenuItems).not.toHaveBeenCalled();
 
     const noCapability = hostHarness({
@@ -296,7 +321,7 @@ describe("export menu item", () => {
     });
     render(<AnimationEditor host={noCapability.host} />);
     await waitFor(() =>
-      expect(noCapability.host.registerEditorAPI).toHaveBeenCalled()
+      expect(noCapability.host.setEditorContextItems).toHaveBeenCalled()
     );
     expect(noCapability.host.registerMenuItems).not.toHaveBeenCalled();
   });
