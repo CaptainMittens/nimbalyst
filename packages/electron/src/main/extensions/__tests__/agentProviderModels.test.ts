@@ -30,6 +30,7 @@ const host = vi.hoisted(() => ({
   request: vi.fn(),
   startModule: vi.fn(),
   getState: vi.fn(),
+  list: vi.fn(),
 }));
 vi.mock('../PrivilegedExtensionHost', () => ({ getPrivilegedExtensionHost: () => host }));
 vi.mock('../../utils/logger', () => ({
@@ -43,11 +44,51 @@ let autoCheck = true;
 const saveList = vi.fn();
 const onListChanged = vi.fn();
 
+/**
+ * The copies of the module that the fake host holds, one for each workspace, in the order of its
+ * list. The real host keeps a copy that it stopped, with the state `stopped`, and refuses a call for
+ * a copy that does not run. A test that puts an agent in the registry without a start gets one
+ * running copy, in the workspace of the focused window.
+ */
+let copies: { workspacePath: string; status: 'running' | 'stopped' }[] = [];
+
+const runs = (workspacePath: string) =>
+  copies.some((copy) => copy.workspacePath === workspacePath && copy.status === 'running');
+
+function moduleHandle({ workspacePath, status }: (typeof copies)[number]) {
+  return {
+    extensionId: EXTENSION,
+    moduleId: 'acme-server',
+    workspacePath,
+    state: status === 'running' ? { status, startedAt: 0, methods: [] as string[] } : { status, stoppedAt: 0 },
+  };
+}
+
+/** The host starts the module in a workspace, or starts again the copy that it stopped there. */
+function startCopy(workspacePath: string) {
+  const copy = copies.find((candidate) => candidate.workspacePath === workspacePath);
+  if (copy) copy.status = 'running';
+  else copies.push({ workspacePath, status: 'running' });
+  return moduleHandle({ workspacePath, status: 'running' });
+}
+
+/** The host stops the copy of a project when the user closes the project, and tells nobody. */
+function stopCopy(workspacePath: string) {
+  for (const copy of copies) if (copy.workspacePath === workspacePath) copy.status = 'stopped';
+}
+
 beforeEach(() => {
   autoCheck = true;
+  copies = [{ workspacePath: '/workspace', status: 'running' }];
   host.request.mockReset();
   host.startModule.mockReset();
   host.getState.mockReset();
+  host.getState.mockImplementation((_extensionId: string, _moduleId: string, workspacePath: string) => {
+    const copy = copies.find((candidate) => candidate.workspacePath === workspacePath);
+    return copy && moduleHandle(copy).state;
+  });
+  host.list.mockReset();
+  host.list.mockImplementation(() => copies.map(moduleHandle));
   saveList.mockReset();
   onListChanged.mockReset();
   resetDetectedModelCatalogForTests();
@@ -100,11 +141,17 @@ function registerAgent(
   return getAgentProviderRegistry().get(EXTENSION, PROVIDER)!;
 }
 
-/** The extension answers `listModels` with these models, and every other call with nothing. */
+/**
+ * The extension answers `listModels` with these models, and every other call with nothing. The host
+ * refuses a call for a workspace where no copy of the module runs, with its own text.
+ */
 function extensionLists(...models: unknown[]): void {
-  host.request.mockImplementation(async ({ method }: { method: string }) =>
-    method === 'listModels' ? models : undefined
-  );
+  host.request.mockImplementation(async ({ method, workspacePath }: { method: string; workspacePath: string }) => {
+    if (!runs(workspacePath)) {
+      throw new Error(`[PrivilegedExtensionHost] module not running: ${EXTENSION}/acme-server`);
+    }
+    return method === 'listModels' ? models : undefined;
+  });
 }
 
 /** Wait until a check that started in the background has ended. */
@@ -321,6 +368,7 @@ describe('the model source of a dynamic agent', () => {
     extensionLists(
       { id: '', name: 'No id' },
       { id: 'acme-agent:', name: 'Prefix only' },
+      { id: 'acme-agent:  ', name: 'Prefix and spaces' },
       { id: '  ', name: 'Spaces only' },
       alpha
     );
@@ -450,7 +498,11 @@ describe('when an extension agent becomes active', () => {
     });
 
   beforeEach(() => {
-    host.startModule.mockResolvedValue({ state: { status: 'running' } });
+    // The host runs a copy of the module in each workspace that it starts, and in no other.
+    copies = [];
+    host.startModule.mockImplementation(async ({ workspacePath }: { workspacePath: string }) =>
+      startCopy(workspacePath)
+    );
   });
 
   it('starts a model check for a dynamic agent', async () => {
@@ -497,14 +549,108 @@ describe('when an extension agent becomes active', () => {
     );
   });
 
+  describe('and the host stops a copy of its module', () => {
+    let focused: string | null = null;
+    const startIn = async (workspacePath: string) => {
+      focused = workspacePath;
+      await initialize();
+    };
+    const checkNow = () => {
+      host.request.mockClear();
+      return checkProvider(PROVIDER);
+    };
+    const asksOnly = (workspacePath: string) => {
+      expect(host.request).toHaveBeenCalledTimes(1);
+      expect(host.request).toHaveBeenCalledWith(expect.objectContaining({ method: 'listModels', workspacePath }));
+    };
+
+    beforeEach(() => {
+      focused = null;
+      // Only the checks of the test ask the host. A check at each start would add requests.
+      autoCheck = false;
+      installExtensionAgentBridge({ resolveActiveWorkspacePath: () => focused });
+      registerAgent('registered');
+      extensionLists(alpha);
+    });
+
+    it('asks the copy that runs, when the module was reused and the project of its last start closed', async () => {
+      await startIn('/workspace-a');
+      await startIn('/workspace-b');
+      // The user goes back to project A. A copy runs there, so the bridge reuses it and starts nothing.
+      await startIn('/workspace-a');
+      stopCopy('/workspace-b');
+
+      const result = await checkNow();
+
+      asksOnly('/workspace-a');
+      expect(result.state.status.state).not.toBe('check-failed');
+      expect(getCatalogState(PROVIDER).models).toEqual([
+        { rowId: 'acme-agent:alpha', model: 'alpha', displayName: 'Alpha' },
+      ]);
+    });
+
+    it('asks the copy that runs, when the project of the last start closed and no window is open', async () => {
+      await startIn('/workspace-a');
+      await startIn('/workspace-b');
+      stopCopy('/workspace-b');
+      focused = null;
+
+      const result = await checkNow();
+
+      asksOnly('/workspace-a');
+      expect(result.state.status.state).not.toBe('check-failed');
+      expect(getCatalogState(PROVIDER).models).toEqual([
+        { rowId: 'acme-agent:alpha', model: 'alpha', displayName: 'Alpha' },
+      ]);
+    });
+
+    it('asks the copy of the focused window before another copy, when the project of the last start closed', async () => {
+      await startIn('/workspace-a');
+      await startIn('/workspace-b');
+      await startIn('/workspace-c');
+      stopCopy('/workspace-c');
+      // Copy A is first in the list of the host. The window of project B has the focus.
+      focused = '/workspace-b';
+
+      await checkNow();
+
+      asksOnly('/workspace-b');
+    });
+
+    it('asks the copy of the last start while it runs, whatever copy the focused window shows', async () => {
+      await startIn('/workspace-a');
+      await startIn('/workspace-b');
+      // Copy A runs too. It is first in the list of the host, and its window has the focus.
+      focused = '/workspace-a';
+
+      await checkNow();
+
+      asksOnly('/workspace-b');
+    });
+
+    it('fails the check and asks the host nothing, when no copy runs', async () => {
+      await startIn('/workspace-a');
+      stopCopy('/workspace-a');
+
+      const result = await checkNow();
+
+      expect(host.request).not.toHaveBeenCalled();
+      expect(result.state.status).toMatchObject({ state: 'check-failed', message: 'The extension is not running' });
+    });
+  });
+
   it.each([
     ['a start that the user declined', { status: 'denied', reason: 'declined' }, 'denied'],
     ['a start that waits for trust in the workspace', { status: 'awaiting-trust' }, 'registered'],
     ['a start that waits for consent', { status: 'awaiting-consent' }, 'registered'],
     ['a start that crashes', { status: 'crashed', exitCode: 1 }, 'registered'],
+    ['a start that ends in a state the bridge does not expect', { status: 'starting' }, 'registered'],
+    // The host refuses the start itself, for example when it cannot spawn the process.
+    ['a start that the host refuses', new Error('spawn failed'), 'registered'],
   ])('starts no check and registers no source for %s', async (_label, state, status) => {
     registerAgent('registered');
-    host.startModule.mockResolvedValue({ state });
+    if (state instanceof Error) host.startModule.mockRejectedValue(state);
+    else host.startModule.mockResolvedValue({ state });
 
     await expect(initialize()).rejects.toThrow();
     await settle();
