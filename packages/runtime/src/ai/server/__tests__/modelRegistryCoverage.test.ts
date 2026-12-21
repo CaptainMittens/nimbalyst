@@ -9,10 +9,19 @@
  * logged anywhere. It is now driven off `AI_PROVIDER_TYPES`, and this pins that
  * so a future provider cannot be added to the union and forgotten here.
  */
+import os from 'os';
 import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest';
 
 import { getAvailableEffortLevels, getRegisteredEffortLevels, resetModelEffortLevelsForTests } from '../effortLevels';
 import { ModelRegistry } from '../ModelRegistry';
+import {
+  configureDetectedModelCatalog,
+  getCatalogState,
+  recordReportedList,
+  resetDetectedModelCatalogForTests,
+} from '../modelCatalog/detectedModelCatalog';
+import type { FirstSeenRecord, SavedModelList } from '../modelCatalog/types';
+import { BaseAgentProvider } from '../providers/BaseAgentProvider';
 import { LMStudioProvider } from '../providers/LMStudioProvider';
 import { AI_PROVIDER_TYPES, type AIModel, type AIProviderType } from '../types';
 
@@ -357,5 +366,167 @@ describe('Gemini catalog', () => {
     vi.spyOn(GeminiCodingAgentProvider, 'cliPath').mockReturnValue(null);
 
     expect(await GeminiCodingAgentProvider.getModels()).toEqual([]);
+  });
+});
+
+describe('Copilot catalog', () => {
+  const COPILOT_PATH = '/opt/homebrew/bin/copilot';
+  const MODEL_SELECT = {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    currentValue: 'gpt-6',
+    options: [
+      { value: 'gpt-6', name: 'GPT-6' },
+      { value: 'claude-opus-5-5', name: 'Claude Opus 5.5', description: 'Anthropic' },
+    ],
+  };
+  // What a `session/new` reply carries when Copilot lists its models.
+  const REPLY = { sessionId: 's1', configOptions: [MODEL_SELECT] };
+  const ids = (rows: AIModel[]) => rows.map((row) => row.id);
+  const loadProvider = async () => (await import('../providers/CopilotCLIProvider')).CopilotCLIProvider;
+
+  // The catalog comes from the host. A test host has none, so this gives it an in-memory store.
+  function useCatalog() {
+    const persistence = {
+      loadAll: vi.fn(() => ({ lists: [] as SavedModelList[], firstSeen: [] as FirstSeenRecord[] })),
+      saveList: vi.fn<(record: SavedModelList) => void>(),
+      saveFirstSeen: vi.fn<(record: FirstSeenRecord) => void>(),
+    };
+    resetDetectedModelCatalogForTests();
+    configureDetectedModelCatalog({
+      persistence,
+      getRetainedModelIds: () => [],
+      isAutoCheckEnabled: () => false,
+      onNewModels: () => undefined,
+      onListChanged: () => undefined,
+      onStatusChanged: () => undefined,
+    });
+    return persistence;
+  }
+
+  afterEach(() => {
+    resetDetectedModelCatalogForTests();
+  });
+
+  it('lists a reported Copilot model after the default row', async () => {
+    useCatalog();
+    recordReportedList(
+      'copilot-cli',
+      [{ rowId: 'copilot-cli:gpt-6', model: 'gpt-6', displayName: 'GPT-6' }],
+      { cacheKey: COPILOT_PATH, persist: false },
+    );
+
+    const rows = await ModelRegistry.getModelsForProvider('copilot-cli', undefined);
+
+    expect(ids(rows)).toEqual(['copilot-cli:default', 'copilot-cli:gpt-6']);
+    expect(rows[1]).toMatchObject({ name: 'GPT-6', provider: 'copilot-cli' });
+  });
+
+  it('lists only the default row until a session has reported', async () => {
+    useCatalog();
+
+    expect(ids(await ModelRegistry.getModelsForProvider('copilot-cli', undefined))).toEqual(['copilot-cli:default']);
+  });
+
+  it('lists the default row once when the reported list carries it too', async () => {
+    useCatalog();
+    recordReportedList('copilot-cli', [
+      { rowId: 'copilot-cli:default', model: 'default', displayName: 'Default' },
+      { rowId: 'copilot-cli:gpt-6', model: 'gpt-6', displayName: 'GPT-6' },
+    ], { cacheKey: COPILOT_PATH, persist: false });
+
+    const rows = await ModelRegistry.getModelsForProvider('copilot-cli', undefined);
+
+    expect(ids(rows)).toEqual(['copilot-cli:default', 'copilot-cli:gpt-6']);
+    expect(rows[0].name).toBe('Copilot (default)');
+  });
+
+  it('saves the models of a session reply under the Copilot path and reports a change once', async () => {
+    const persistence = useCatalog();
+    const CopilotCLIProvider = await loadProvider();
+
+    expect(CopilotCLIProvider.recordReportedModels(REPLY, COPILOT_PATH)).toBe(true);
+
+    expect(persistence.saveList).toHaveBeenCalledWith(expect.objectContaining({
+      provider: 'copilot-cli',
+      cacheKey: COPILOT_PATH,
+      models: [
+        { rowId: 'copilot-cli:gpt-6', model: 'gpt-6', displayName: 'GPT-6' },
+        { rowId: 'copilot-cli:claude-opus-5-5', model: 'claude-opus-5-5', displayName: 'Claude Opus 5.5', description: 'Anthropic' },
+      ],
+    }));
+    expect(CopilotCLIProvider.recordReportedModels(REPLY, COPILOT_PATH)).toBe(false);
+  });
+
+  it('records nothing for a reply without a model list', async () => {
+    const persistence = useCatalog();
+    const CopilotCLIProvider = await loadProvider();
+
+    expect(CopilotCLIProvider.recordReportedModels({ sessionId: 's1' }, COPILOT_PATH)).toBe(false);
+    expect(CopilotCLIProvider.recordReportedModels(undefined, COPILOT_PATH)).toBe(false);
+
+    expect(persistence.saveList).not.toHaveBeenCalled();
+    expect(getCatalogState('copilot-cli').status).toMatchObject({ state: 'built-in', checkedAt: null });
+  });
+
+  it('counts a reply that lists no models as a failed report and keeps the list in use', async () => {
+    useCatalog();
+    const CopilotCLIProvider = await loadProvider();
+    CopilotCLIProvider.recordReportedModels(REPLY, COPILOT_PATH);
+    const noModels = { sessionId: 's2', configOptions: [{ ...MODEL_SELECT, options: [] }] };
+
+    expect(CopilotCLIProvider.recordReportedModels(noModels, COPILOT_PATH)).toBe(false);
+
+    const { models, status } = getCatalogState('copilot-cli');
+    expect(models?.map((record) => record.rowId)).toEqual(['copilot-cli:gpt-6', 'copilot-cli:claude-opus-5-5']);
+    expect(status.state).toBe('check-failed');
+  });
+
+  it('turns the reply of a new session into menu rows and tells the open menus', async () => {
+    const persistence = useCatalog();
+    const CopilotCLIProvider = await loadProvider();
+    const protocol = {
+      setCopilotPath: vi.fn(),
+      setProcessEnv: vi.fn(),
+      createSession: vi.fn().mockResolvedValue({ id: 's1', platform: 'copilot-acp', raw: { result: REPLY } }),
+      sendMessage: async function* () {
+        yield { type: 'complete', content: 'done', usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 } };
+      },
+      destroy: vi.fn(),
+    };
+    vi.spyOn(CopilotCLIProvider as unknown as { isCopilotInstalled: () => boolean }, 'isCopilotInstalled').mockReturnValue(true);
+    CopilotCLIProvider.setCopilotPathLoader(() => COPILOT_PATH);
+    // Copilot runs only in a project that allows edits. The test setup resets this before each test.
+    BaseAgentProvider.setTrustChecker(() => ({ trusted: true, mode: 'allow-all' }));
+    const seen: string[] = [];
+    const stopListening = ModelRegistry.onCatalogChanged((provider) => seen.push(provider));
+    try {
+      // A menu read before any session caches the default row alone.
+      expect(ids(await ModelRegistry.getModelsForProvider('copilot-cli', undefined))).toEqual(['copilot-cli:default']);
+
+      const provider = new CopilotCLIProvider({ protocol: protocol as never });
+      const chunks = [];
+      for await (const chunk of provider.sendMessage('hello', undefined, undefined, [], os.tmpdir())) {
+        chunks.push(chunk);
+      }
+      // The turn ran to its end: a start-up error would end it before the session exists.
+      expect(chunks).toEqual([expect.objectContaining({ type: 'complete' })]);
+
+      await vi.waitFor(() => expect(seen).toEqual(['copilot-cli']));
+      // The list is saved under the path that the protocol spawns.
+      expect(protocol.setCopilotPath).toHaveBeenCalledWith(COPILOT_PATH);
+      expect(persistence.saveList).toHaveBeenCalledWith(expect.objectContaining({ provider: 'copilot-cli', cacheKey: COPILOT_PATH }));
+      // The announcement dropped the cached default row, so the next read has the models.
+      expect(ids(await ModelRegistry.getModelsForProvider('copilot-cli', undefined))).toEqual([
+        'copilot-cli:default',
+        'copilot-cli:gpt-6',
+        'copilot-cli:claude-opus-5-5',
+      ]);
+    } finally {
+      stopListening();
+      CopilotCLIProvider.setCopilotPathLoader(null);
+    }
   });
 });

@@ -31,7 +31,9 @@ import {
   AIProviderType,
   ChatAttachment,
 } from '../types';
-import { CopilotACPProtocol } from '../protocols/CopilotACPProtocol';
+import { getCatalogState, recordReportedList } from '../modelCatalog/detectedModelCatalog';
+import type { DetectedModelRecord } from '../modelCatalog/types';
+import { CopilotACPProtocol, readCopilotModelOptions } from '../protocols/CopilotACPProtocol';
 import { ProtocolEvent, ProtocolSession } from '../protocols/ProtocolInterface';
 import { McpConfigService } from '../services/McpConfigService';
 import { getMcpConfigService, isInternalMcpServerEnabled, areTrackerToolsEnabled, resolveTrackersWorkspacePath } from '../services/mcpServerConfig';
@@ -178,14 +180,47 @@ export class CopilotCLIProvider extends BaseAgentProvider {
 
   // --- Model discovery ---
 
+  /**
+   * The default row, then the models that Copilot listed in the reply of a
+   * session. Copilot runs no check of its own. Each session that starts brings
+   * a list (`recordReportedModels`), and the saved list serves until then.
+   */
   static async getModels(): Promise<AIModel[]> {
+    const defaultRow: AIModel = {
+      id: 'copilot-cli:default',
+      name: 'Copilot (default)',
+      provider: 'copilot-cli' as AIProviderType,
+    };
+    const reported = getCatalogState('copilot-cli').models ?? [];
     return [
-      {
-        id: 'copilot-cli:default',
-        name: 'Copilot (default)',
-        provider: 'copilot-cli' as AIProviderType,
-      },
+      defaultRow,
+      ...reported
+        .filter((record) => record.rowId !== defaultRow.id)
+        .map((record): AIModel => ({
+          id: record.rowId,
+          name: record.displayName,
+          provider: 'copilot-cli' as AIProviderType,
+        })),
     ];
+  }
+
+  /**
+   * Record the models that the reply of `session/new` or `session/load` lists.
+   * `cacheKey` is the path of the Copilot program that answered. A reply with
+   * no model list records nothing. A reply with an empty list counts as a
+   * failed report, and the list in use stays (the catalog decides that).
+   * Returns true when the list in use changed. The caller then tells the menus.
+   */
+  static recordReportedModels(reply: unknown, cacheKey: string): boolean {
+    const reported = readCopilotModelOptions(reply);
+    if (!reported) return false;
+    const records: DetectedModelRecord[] = reported.models.map((model) => ({
+      rowId: `copilot-cli:${model.value}`,
+      model: model.value,
+      displayName: model.name,
+      ...(model.description ? { description: model.description } : {}),
+    }));
+    return recordReportedList('copilot-cli', records, { cacheKey, persist: true }).changed;
   }
 
   static getDefaultModel(): string {
@@ -284,7 +319,7 @@ export class CopilotCLIProvider extends BaseAgentProvider {
         profile: 'standard',
       });
 
-      this.configureProtocol();
+      const copilotPath = this.configureProtocol();
 
       const copilotAvailable = CopilotCLIProvider.isCopilotInstalled();
       if (!copilotAvailable) {
@@ -312,6 +347,12 @@ export class CopilotCLIProvider extends BaseAgentProvider {
       const session = isResumedSession
         ? await this.protocol.resumeSession(existingSessionId, sessionOptions)
         : await this.protocol.createSession(sessionOptions);
+      // The protocol already switched the session to the picked model. Here the
+      // provider keeps the model list that the reply gave.
+      if (CopilotCLIProvider.recordReportedModels((session.raw as { result?: unknown } | undefined)?.result, copilotPath)) {
+        // The registry caches the old rows, so notify (clear, then announce) and do not only announce.
+        void import('../ModelRegistry').then(({ ModelRegistry }) => ModelRegistry.notifyCatalogChanged('copilot-cli'));
+      }
 
       this._initData = {
         model: resolvedModel,
@@ -484,7 +525,8 @@ export class CopilotCLIProvider extends BaseAgentProvider {
     }
   }
 
-  private configureProtocol(): void {
+  /** Point the protocol at the Copilot program and its environment. Returns the program that the protocol spawns. */
+  private configureProtocol(): string {
     const resolvedPath = CopilotCLIProvider.resolveCopilotExecutableForRuntime(
       CopilotCLIProvider.enhancedPathLoader?.() || process.env.PATH
     );
@@ -497,6 +539,7 @@ export class CopilotCLIProvider extends BaseAgentProvider {
     if (env) {
       this.protocol.setProcessEnv(env);
     }
+    return resolvedPath ?? 'copilot';
   }
 
   private static buildCopilotEnvironment(): Record<string, string> | null {

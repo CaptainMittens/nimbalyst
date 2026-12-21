@@ -5,8 +5,8 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import type { ChildProcess } from 'child_process';
-import { describe, expect, it, vi } from 'vitest';
-import { CopilotACPProtocol } from '../CopilotACPProtocol';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CopilotACPProtocol, readCopilotModelOptions } from '../CopilotACPProtocol';
 
 function mockAgentPath(): string {
   return fileURLToPath(new URL('./fixtures/mockCopilotAcpAgent.mjs', import.meta.url));
@@ -97,4 +97,274 @@ describe('CopilotACPProtocol', () => {
       log.mockRestore();
     }
   }, 15000);
+});
+
+// The two shapes in which Copilot's `session/new` and `session/load` replies list the models.
+const MODEL_SELECT = {
+  id: 'model',
+  name: 'Model',
+  category: 'model',
+  type: 'select',
+  currentValue: 'gpt-6',
+  options: [
+    { value: 'gpt-6', name: 'GPT-6' },
+    { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+  ],
+};
+const MODELS_FIELD = {
+  currentModelId: 'gpt-6',
+  availableModels: [
+    { modelId: 'gpt-6', name: 'GPT-6' },
+    { modelId: 'claude-opus-5-5', name: 'Claude Opus 5.5', description: 'Anthropic' },
+  ],
+};
+
+describe('readCopilotModelOptions', () => {
+  it('reads models from a configOptions model select', () => {
+    expect(readCopilotModelOptions({ sessionId: 's1', configOptions: [MODEL_SELECT] })).toStrictEqual({
+      configId: 'model',
+      currentValue: 'gpt-6',
+      models: [
+        { value: 'gpt-6', name: 'GPT-6' },
+        { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+      ],
+    });
+  });
+
+  it('falls back to the models field', () => {
+    expect(readCopilotModelOptions({ sessionId: 's1', models: MODELS_FIELD })).toStrictEqual({
+      configId: null,
+      currentValue: 'gpt-6',
+      models: [
+        { value: 'gpt-6', name: 'GPT-6' },
+        { value: 'claude-opus-5-5', name: 'Claude Opus 5.5', description: 'Anthropic' },
+      ],
+    });
+  });
+
+  it('reads configOptions first when the reply carries both fields', () => {
+    const reply = readCopilotModelOptions({ sessionId: 's1', configOptions: [MODEL_SELECT], models: MODELS_FIELD });
+
+    expect(reply?.configId).toBe('model');
+  });
+
+  it('returns null when the reply has neither', () => {
+    expect(readCopilotModelOptions({ sessionId: 's1' })).toBeNull();
+  });
+
+  it.each([
+    ['no reply', undefined],
+    ['a reply that is not an object', 'text'],
+    ['an empty config list', { sessionId: 's1', configOptions: [] }],
+    ['only a mode select', {
+      sessionId: 's1',
+      configOptions: [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'agent', options: [{ value: 'agent', name: 'Agent' }] }],
+    }],
+    ['a models field without a list', { sessionId: 's1', models: { currentModelId: 'gpt-6' } }],
+  ])('returns null for %s', (_label, reply) => {
+    expect(readCopilotModelOptions(reply)).toBeNull();
+  });
+
+  it('takes the select with category model first, then the select with id model', () => {
+    const picker = { id: 'picker', name: 'Picker', category: 'model', type: 'select', currentValue: 'b', options: [{ value: 'b', name: 'B' }] };
+    const byId = { id: 'model', name: 'Model', type: 'select', currentValue: 'a', options: [{ value: 'a', name: 'A' }] };
+
+    expect(readCopilotModelOptions({ configOptions: [byId, picker] })?.configId).toBe('picker');
+    expect(readCopilotModelOptions({ configOptions: [byId] })?.configId).toBe('model');
+  });
+
+  it('flattens grouped options, keeps descriptions, and lists a value once', () => {
+    const grouped = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: 'gpt-6',
+      options: [
+        { group: 'openai', name: 'OpenAI', options: [{ value: 'gpt-6', name: 'GPT-6', description: 'Fast' }] },
+        {
+          group: 'anthropic',
+          name: 'Anthropic',
+          options: [{ value: 'claude-opus-5-5', name: 'Claude Opus 5.5' }, { value: 'gpt-6', name: 'GPT-6 again' }],
+        },
+      ],
+    };
+
+    expect(readCopilotModelOptions({ configOptions: [grouped] })?.models).toStrictEqual([
+      { value: 'gpt-6', name: 'GPT-6', description: 'Fast' },
+      { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+    ]);
+  });
+
+  it('ignores a config entry that is not a select', () => {
+    const toggle = { id: 'model', name: 'Model', category: 'model', type: 'boolean', currentValue: true };
+
+    expect(readCopilotModelOptions({ configOptions: [toggle], models: MODELS_FIELD })?.configId).toBeNull();
+  });
+
+  it('skips entries that are not usable options and never throws on a malformed reply', () => {
+    const messy = {
+      id: 'model',
+      category: 'model',
+      type: 'select',
+      currentValue: 42,
+      options: [null, 'gpt-6', { name: 'no value' }, { value: 3 }, { value: '', name: 'empty' }, { value: 'gpt-6' }],
+    };
+
+    expect(readCopilotModelOptions({ configOptions: [null, 7, messy] })).toStrictEqual({
+      configId: 'model',
+      currentValue: null,
+      models: [{ value: 'gpt-6', name: 'gpt-6' }],
+    });
+  });
+});
+
+describe('CopilotACPProtocol model pick', () => {
+  type Internals = {
+    ensureInitialized: () => Promise<void>;
+    sendRequest: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+  };
+  const NEW_SESSION = { sessionId: 's1', configOptions: [MODEL_SELECT] };
+  const OPUS = { workspacePath: '/work', model: 'copilot-cli:claude-opus-5-5' };
+
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** A protocol with no child process. Each request goes to `reply` (an Error is thrown); the test reads back what was sent. */
+  function protocolWith(reply: (method: string, params: Record<string, unknown> | undefined) => unknown) {
+    const protocol = new CopilotACPProtocol();
+    const internals = protocol as unknown as Internals;
+    vi.spyOn(internals, 'ensureInitialized').mockResolvedValue(undefined);
+    const sendRequest = vi.spyOn(internals, 'sendRequest').mockImplementation(async (method, params) => {
+      const answer = reply(method, params);
+      if (answer instanceof Error) throw answer;
+      return answer;
+    });
+    const picks = () => sendRequest.mock.calls.filter(
+      ([method]) => method === 'session/set_config_option' || method === 'session/set_model',
+    );
+    return { protocol, sendRequest, picks };
+  }
+
+  it('sends set_config_option for a picked model that the option lists', async () => {
+    const { protocol, sendRequest, picks } = protocolWith((method) => (method === 'session/new' ? NEW_SESSION : {}));
+
+    const session = await protocol.createSession(OPUS);
+
+    expect(session.id).toBe('s1');
+    expect(picks()).toEqual([
+      ['session/set_config_option', { sessionId: 's1', configId: 'model', value: 'claude-opus-5-5' }],
+    ]);
+    // The pick is sent before the session returns, so before the first prompt.
+    expect(sendRequest.mock.calls.map(([method]) => method)).toEqual(['session/new', 'session/set_config_option']);
+  });
+
+  it.each([
+    ['the default row', 'copilot-cli:default'],
+    ['the bare default', 'default'],
+    ['an empty model', ''],
+    ['no model', undefined],
+    ['the model that the session already runs', 'copilot-cli:gpt-6'],
+  ])('sends nothing for %s', async (_label, model) => {
+    const { protocol, picks } = protocolWith((method) => (method === 'session/new' ? NEW_SESSION : {}));
+
+    await protocol.createSession({ workspacePath: '/work', model });
+
+    expect(picks()).toEqual([]);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it('sends set_model when the reply has only the models field', async () => {
+    const { protocol, picks } = protocolWith((method) => (
+      method === 'session/new' ? { sessionId: 's1', models: MODELS_FIELD } : {}
+    ));
+
+    await protocol.createSession(OPUS);
+
+    expect(picks()).toEqual([['session/set_model', { sessionId: 's1', modelId: 'claude-opus-5-5' }]]);
+  });
+
+  it('warns and sends nothing for a model that the reply does not list', async () => {
+    const { protocol, picks } = protocolWith((method) => (method === 'session/new' ? NEW_SESSION : {}));
+
+    const session = await protocol.createSession({ workspacePath: '/work', model: 'copilot-cli:gpt-5' });
+
+    expect(session.id).toBe('s1');
+    expect(picks()).toEqual([]);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('gpt-5'));
+  });
+
+  it('warns and goes on with the default model when the request fails, even when the error reads like a login failure', async () => {
+    const { protocol, picks } = protocolWith((method) => (
+      method === 'session/new' ? NEW_SESSION : new Error('Forbidden: this model is not enabled for your plan')
+    ));
+
+    // A pick that fails must never read as "Copilot is not logged in".
+    const session = await protocol.createSession(OPUS);
+
+    expect(session.id).toBe('s1');
+    expect(picks()).toHaveLength(1);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('claude-opus-5-5'), expect.any(Error));
+  });
+
+  it('applies the pick when a session is loaded again', async () => {
+    const loadReply = { configOptions: [MODEL_SELECT] };
+    const { protocol, picks } = protocolWith((method) => (method === 'session/load' ? loadReply : {}));
+
+    const session = await protocol.resumeSession('s1', OPUS);
+
+    expect(session.raw).toEqual({ result: loadReply });
+    expect(picks()).toEqual([
+      ['session/set_config_option', { sessionId: 's1', configId: 'model', value: 'claude-opus-5-5' }],
+    ]);
+  });
+
+  describe('a session that Copilot already holds in memory', () => {
+    it.each([
+      ['the new options', (value: unknown) => ({ configOptions: [{ ...MODEL_SELECT, currentValue: value }] })],
+      ['an empty answer', () => ({})],
+    ])('follows a model switch between turns when Copilot sends %s', async (_label, answerToPick) => {
+      const { protocol, picks } = protocolWith((method, params) => {
+        if (method === 'session/new') return NEW_SESSION;
+        // The normal answer for the second turn of a session in one app run.
+        if (method === 'session/load') return new Error('Session s1 is already loaded');
+        return answerToPick(params?.value);
+      });
+      const turn = (model: string) => protocol.resumeSession('s1', { workspacePath: '/work', model });
+      const picked = () => picks().map(([, params]) => params?.value);
+
+      await protocol.createSession({ workspacePath: '/work', model: 'copilot-cli:gpt-6' });
+      expect(picked()).toEqual([]);
+
+      const second = await turn('copilot-cli:claude-opus-5-5');
+      expect(second.raw).toEqual({ alreadyLoaded: true });
+      expect(picked()).toEqual(['claude-opus-5-5']);
+
+      // The session runs Opus now: a switch back must be sent, and a repeat must not.
+      await turn('copilot-cli:gpt-6');
+      await turn('copilot-cli:gpt-6');
+      expect(picked()).toEqual(['claude-opus-5-5', 'gpt-6']);
+    });
+
+    it('sends nothing, and says so, when the session never reported a model list', async () => {
+      const { protocol, picks } = protocolWith((method) => {
+        if (method === 'session/new') return { sessionId: 's1' };
+        if (method === 'session/load') return new Error('Session s1 is already loaded');
+        return {};
+      });
+
+      await protocol.createSession(OPUS);
+      vi.mocked(console.warn).mockClear();
+      await protocol.resumeSession('s1', OPUS);
+
+      expect(picks()).toEqual([]);
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('claude-opus-5-5'));
+    });
+  });
 });
