@@ -28,7 +28,7 @@ import {
     findWindowByWorkspace,
     getMostRecentlyFocusedWorkspaceWindow,
 } from './window/WindowManager';
-import { beginStartupActivation, finishStartupWindowCreation } from './window/StartupActivation';
+import { beginStartupActivation, finishStartupWindowCreation, onStartupActivated } from './window/StartupActivation';
 import { loadFileIntoWindow, loadFileIntoWorkspaceWindow, reloadIntoWindowWithFile } from './file/FileOperations';
 import { createApplicationMenu } from './menu/ApplicationMenu';
 import { updateNativeTheme, updateWindowTitleBars } from './theme/ThemeManager';
@@ -3229,6 +3229,11 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     // Every window launch intends to open has been requested. Nimbalyst comes
     // to the front once, as soon as the last of them has painted.
     finishStartupWindowCreation();
+
+    // Provider model checks: one pass over the enabled providers once the first
+    // windows have painted, so the checks never delay the first paint. Later
+    // checks start when a login or a setting changes what a check reads.
+    onStartupActivated(() => aiService?.startModelChecks());
 
     // Community popup fallback for passive users:
     // show on launch 5+ if success-moment trigger (3 tool sessions) has not fired.

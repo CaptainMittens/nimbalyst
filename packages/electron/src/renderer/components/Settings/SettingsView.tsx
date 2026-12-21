@@ -635,7 +635,7 @@ export function SettingsView({
 
   // Perform the actual save
   // NOTE: Most settings are now auto-saved via Jotai atom setters.
-  // This function now primarily handles model cache clearing and feedback.
+  // This function now primarily handles save feedback and the background model refresh.
   const performSave = useCallback(async () => {
     if (!pendingSaveRef.current) return;
     pendingSaveRef.current = false;
@@ -648,11 +648,6 @@ export function SettingsView({
       // NOTE: AI provider settings (providers, apiKeys) are saved automatically via Jotai atoms (Phase 5b)
       // Notification settings (Phase 2), Advanced settings (Phase 3), Sync settings (Phase 4),
       // AI debug settings (Phase 5), and Voice mode settings are all saved via atom setters
-
-      if (shouldRefreshModels) {
-        // Clear the model cache to force refresh with new API keys
-        await window.electronAPI.aiClearModelCache?.();
-      }
 
       setSaveStatus('saved');
 
@@ -821,7 +816,7 @@ export function SettingsView({
           }));
 
           if (result.success) {
-            await window.electronAPI.aiClearModelCache?.();
+            await window.electronAPI.aiClearModelCache?.({ provider: selectedCategory });
             await fetchModels(selectedCategory);
           }
         } catch (error) {

@@ -7,6 +7,7 @@ import { safeSend } from '.././aiServiceUtils';
 import { claudeCliSessionSupportsPlugins } from '.././claudeCliLauncherSingleton';
 import { resolveProviderEnabled } from '.././modelEnablementFilter';
 import { listEnabledModels } from '../enabledModelCatalog';
+import { checkNow } from '../modelChecks';
 import { installModelCatalogBroadcast } from '../modelMenuDiscovery';
 import { type AIServiceContext } from './AIServiceContext';
 import { ProviderFactory } from '@nimbalyst/runtime/ai/server';
@@ -130,10 +131,16 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
     };
   });
 
-  // Clear model cache
-  safeHandle('ai:clearModelCache', async () => {
-    ModelRegistry.clearCache();
-    return { success: true };
+  // A click on "Check now", or a successful "Test connection". Clear the cache,
+  // then check the named provider, or every enabled provider when none is named.
+  // The answer carries the status of every source. The registry types only the
+  // built-in provider ids; an extension id is valid here and has no cache entry
+  // to clear.
+  safeHandle('ai:clearModelCache', async (_event, options?: { provider?: string }) => {
+    const provider = typeof options?.provider === 'string' && options.provider ? options.provider : undefined;
+    ModelRegistry.clearCache(provider as AIProviderType | undefined);
+    const statuses = await checkNow(ctx.getModelChecksDeps(), provider);
+    return { success: true, statuses };
   });
 
   safeHandle('ai:refreshSessionProvider', async (_event, sessionId: string) => {

@@ -570,7 +570,10 @@ interface ElectronAPI {
   aiTestConnection: (provider: string, workspacePath?: string) => Promise<any>;
   aiGetModels: () => Promise<{ success: boolean; models: any[]; grouped: Record<string, any[]> }>;
   aiGetAllModels: () => Promise<any>;
-  aiClearModelCache: () => Promise<void>;
+  aiClearModelCache: (options?: { provider?: string }) => Promise<{
+    success: boolean;
+    statuses?: import('@nimbalyst/runtime/ai/server/modelCatalog/types').ModelSourceStatus[];
+  }>;
   aiRefreshSessionProvider: (sessionId: string) => Promise<void>;
   openCodeModelCatalogGet: (
     request: import('../shared/openCodeModelCatalog').OpenCodeModelCatalogRequest

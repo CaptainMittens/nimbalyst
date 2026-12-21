@@ -113,12 +113,14 @@ import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
 import {
   configureDetectedModelCatalog,
   getCatalogState,
+  registerDetectionSource,
   resetDetectedModelCatalogForTests,
 } from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
 import { ModelDetectionError, type FirstSeenRecord, type SavedModelList } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
 import type { AIModel } from '@nimbalyst/runtime/ai/server/types';
 import type { ProviderConfig } from '../../../../shared/settings/keys';
 import { createModelCatalogSettingsHooks } from '../modelCatalogSettings';
+import type { ModelChecksDeps } from '../modelChecks';
 import { windows, windowStates } from '../../../window/windowState';
 import type { AIServiceContext } from '../ipc/AIServiceContext';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
@@ -365,7 +367,12 @@ describe('model catalog handlers', () => {
   // What the catalog asks for the models that the user uses. Most tests give it the
   // fixed answer above. The tests about the settings rules put the real hooks here.
   let retainedIds: (provider: string) => string[];
-  const ctx = { getNormalizedProviderSettings: () => providerSettings } as unknown as AIServiceContext;
+  // What `ai:clearModelCache` uses to decide which providers to check.
+  let checksDeps: ModelChecksDeps;
+  const ctx = {
+    getNormalizedProviderSettings: () => providerSettings,
+    getModelChecksDeps: () => checksDeps,
+  } as unknown as AIServiceContext;
 
   function useRealSettingsHooks(defaultModel: string) {
     retainedIds = createModelCatalogSettingsHooks({
@@ -541,6 +548,40 @@ describe('model catalog handlers', () => {
     } finally {
       stopListening();
     }
+  });
+
+  // A click checks the provider whatever "Check for new models automatically" says
+  // (this setup turns it off), and the answer carries the fresh statuses.
+  it('ai:clearModelCache checks the named provider only and returns the statuses', async () => {
+    const clearCache = vi.spyOn(ModelRegistry, 'clearCache').mockImplementation(() => undefined);
+    const refreshRegistryProvider = vi.fn(async () => {});
+    checksDeps = { enabledProviders: () => ['claude-code', 'opencode'], isAutoCheckEnabled: () => false, refreshRegistryProvider };
+    registerDetectionSource('claude-code', () => ({
+      provider: 'claude-code',
+      getCacheKey: () => 'claude 2.2.0 subscription',
+      detect: async () => [{ rowId: 'claude-code:opus', model: 'opus', displayName: 'Opus' }],
+    }));
+
+    const response = await handlers.get('ai:clearModelCache')!({}, { provider: 'claude-code' });
+
+    expect(response.success).toBe(true);
+    expect(clearCache).toHaveBeenCalledExactlyOnceWith('claude-code');
+    expect(refreshRegistryProvider).not.toHaveBeenCalled();
+    expect(response.statuses).toContainEqual(expect.objectContaining({ provider: 'claude-code', origin: 'fresh', checking: false }));
+  });
+
+  // With no argument it covers the whole cache and every enabled provider. Settings passes one provider after a connection test.
+  it('ai:clearModelCache with no argument clears the whole cache and checks every enabled provider', async () => {
+    const clearCache = vi.spyOn(ModelRegistry, 'clearCache').mockImplementation(() => undefined);
+    const refreshRegistryProvider = vi.fn(async (_provider: string) => {});
+    checksDeps = { enabledProviders: () => ['opencode', 'lmstudio'], isAutoCheckEnabled: () => false, refreshRegistryProvider };
+
+    const response = await handlers.get('ai:clearModelCache')!({});
+
+    expect(response).toMatchObject({ success: true, statuses: expect.any(Array) });
+    expect(clearCache).toHaveBeenCalledTimes(1);
+    expect(clearCache.mock.calls[0][0]).toBeUndefined();
+    expect(refreshRegistryProvider.mock.calls.map(([provider]) => provider)).toEqual(['opencode', 'lmstudio']);
   });
 });
 

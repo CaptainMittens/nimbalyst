@@ -45,7 +45,7 @@ import { ToolExecutor, toolRegistry, BUILT_IN_TOOLS } from './tools';
 import { getTerminalSessionManager } from '../TerminalSessionManager';
 import { flushNextClaudeCliQueuedPromptForSession } from './claudeCliQueueFlushSingleton';
 import { logger } from '../../utils/logger';
-import { getSettingsService } from '../SettingsService';
+import { getSettingsService, isSettingKey } from '../SettingsService';
 import { subscribeProviderSettingsInvalidation } from './providerSettingsCacheInvalidation';
 import { findWindowByWorkspace, isAppQuitting } from '../../window/WindowManager';
 import { openProjectWindow } from '../../window/EmptyWindow';
@@ -120,6 +120,14 @@ import {
   resolveProviderWorkflowCatalog,
   type ProviderWorkflowCatalog,
 } from './providerWorkflowCatalog';
+import { getAgentReadinessService } from './agentReadinessRuntime';
+import { registerClaudeDetectionSources } from './claudeDetectionSources';
+import {
+  createModelChecksDeps,
+  installModelCheckTriggers,
+  runStartupChecks,
+  type ModelChecksDeps,
+} from './modelChecks';
 
 const execFileAsync = promisify(execFile);
 
@@ -285,6 +293,16 @@ export class AIService {
         return projectOverride;
       }
       return (this.getSettingsStore().get('customClaudeCodePath', '') as string) || '';
+    });
+
+    // How the model check of each Claude provider runs. It reads these settings
+    // again at every check, so a change applies to the next check. There is no
+    // workspace here, so only the global path setting counts.
+    registerClaudeDetectionSources({
+      getApiKey: (provider) => (provider === 'claude-code' ? this.getApiKeyForProvider('claude-code') : undefined),
+      getAuthMethod: (provider) =>
+        provider === 'claude-code' && this.getProviderSetting('claude-code', 'authMethod') === 'api-key' ? 'api-key' : 'login',
+      getCliPathSetting: () => (this.getSettingsStore().get('customClaudeCodePath', '') as string) || undefined,
     });
 
     // Read fresh each query so the Agent Features toggle applies on the next turn.
@@ -1521,6 +1539,41 @@ export class AIService {
     }
   }
 
+  /** What a provider model check needs from the running app (see modelChecks.ts). */
+  getModelChecksDeps(): ModelChecksDeps {
+    return createModelChecksDeps({
+      getProviderSettings: () => this.getNormalizedProviderSettings(),
+      getApiKeys: () => getProviderCredentials().availableKeys(),
+      isAutoCheckEnabled: () => getSettingsService().get('ai.autoCheckModels'),
+    });
+  }
+
+  /**
+   * Start the provider model checks: one pass over the enabled providers, and
+   * a new check when a login or a setting changes what a check reads. Main
+   * calls this once, after the first windows have painted.
+   */
+  startModelChecks(): void {
+    const settings = getSettingsService();
+    const deps = this.getModelChecksDeps();
+    installModelCheckTriggers(
+      deps,
+      (keys, onWrite) =>
+        settings.subscribe((key) => {
+          if (keys.includes(key)) onWrite();
+        }),
+      {
+        // The settings service reads an API key as the saved-key marker, so a key is read from the vault.
+        readSetting: (key) => {
+          if (key.startsWith('ai.apiKey.')) return getProviderCredentials().availableKeys()[key.slice('ai.apiKey.'.length)];
+          return isSettingKey(key) ? settings.get(key) : undefined;
+        },
+        onSignedIn: (listener) => getAgentReadinessService()?.onSignedIn(listener) ?? (() => {}),
+      },
+    );
+    void runStartupChecks(deps);
+  }
+
   /**
    * The seam the `ipc/register*Handlers` modules bind to. Built as an object
    * literal (not a cast) so TypeScript checks it for completeness — a member
@@ -1554,6 +1607,7 @@ export class AIService {
       getProviderWorkflowCatalog: (request) => this.getProviderWorkflowCatalog(request),
       maskApiKey: (key) => this.maskApiKey(key),
       maskApiKeys: (keys) => this.maskApiKeys(keys),
+      getModelChecksDeps: () => this.getModelChecksDeps(),
 
       publishQueueStateToSync: (sessionId) => this.publishQueueStateToSync(sessionId),
       driveQueuedPrompts: (sessionId, workspacePath, reason) => this.driveQueuedPrompts(sessionId, workspacePath, reason),

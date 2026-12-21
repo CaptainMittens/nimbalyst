@@ -1,0 +1,412 @@
+// @vitest-environment node
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
+import {
+  configureDetectedModelCatalog,
+  recordReportedList,
+  registerDetectionSource,
+  resetDetectedModelCatalogForTests,
+  runDetection,
+} from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
+import type { DetectedModelRecord, DetectionSource } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
+import {
+  checkNow,
+  createModelChecksDeps,
+  installModelCheckTriggers,
+  runStartupChecks,
+  type ModelChecksDeps,
+} from '../modelChecks';
+
+/**
+ * These tests run the real catalog. A fake vendor stands behind each provider,
+ * so a test sees whether a check reached the vendor, which is what a user cares
+ * about. A provider with a source is checked by the catalog. A provider without
+ * one is checked through the registry, so its fake `refreshRegistryProvider`
+ * does what a provider's model lookup does: it asks the catalog to run a check.
+ */
+
+let autoCheck = true;
+
+beforeEach(() => {
+  autoCheck = true;
+  resetDetectedModelCatalogForTests();
+  configureDetectedModelCatalog({
+    persistence: { loadAll: () => ({ lists: [], firstSeen: [] }), saveList: vi.fn(), saveFirstSeen: vi.fn() },
+    getRetainedModelIds: () => [],
+    isAutoCheckEnabled: () => autoCheck,
+    onNewModels: vi.fn(),
+    onListChanged: vi.fn(),
+    onStatusChanged: vi.fn(),
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  resetDetectedModelCatalogForTests();
+});
+
+// The code under test starts no timers, so one macrotask lets every pending promise step finish.
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+type FakeVendor = DetectionSource & { detect: ReturnType<typeof vi.fn> };
+
+function fakeVendor(provider: string): FakeVendor {
+  const models: DetectedModelRecord[] = [{ rowId: `${provider}:m1`, model: 'm1', displayName: 'M1' }];
+  return { provider, getCacheKey: () => 'key', detect: vi.fn(async () => models) };
+}
+
+/** Give a provider a source, as Claude Code does. */
+function withSource(provider: string): FakeVendor {
+  const vendor = fakeVendor(provider);
+  registerDetectionSource(provider, () => vendor);
+  return vendor;
+}
+
+function makeDeps(enabled: string[]) {
+  const vendors = new Map<string, FakeVendor>();
+  const vendorOf = (provider: string) => {
+    if (!vendors.has(provider)) vendors.set(provider, fakeVendor(provider));
+    return vendors.get(provider)!;
+  };
+  const deps = {
+    enabledProviders: () => enabled,
+    isAutoCheckEnabled: () => autoCheck,
+    refreshRegistryProvider: vi.fn(async (provider: string) => {
+      await runDetection(vendorOf(provider));
+    }),
+  } satisfies ModelChecksDeps;
+  return { deps, vendorOf };
+}
+
+const refreshed = (deps: { refreshRegistryProvider: { mock: { calls: unknown[][] } } }) =>
+  deps.refreshRegistryProvider.mock.calls.map(([provider]) => provider);
+
+describe('runStartupChecks', () => {
+  it('runs start-up checks one after another', async () => {
+    const finishers: Array<() => void> = [];
+    const started: string[] = [];
+    const deps: ModelChecksDeps = {
+      enabledProviders: () => ['openai', 'lmstudio', 'opencode'],
+      isAutoCheckEnabled: () => true,
+      refreshRegistryProvider: (provider) => {
+        started.push(provider);
+        return new Promise<void>((resolve) => finishers.push(resolve));
+      },
+    };
+
+    const done = runStartupChecks(deps);
+    await settle();
+    expect(started).toEqual(['openai']);
+
+    finishers[0]();
+    await settle();
+    expect(started).toEqual(['openai', 'lmstudio']);
+
+    finishers[1]();
+    await settle();
+    finishers[2]();
+    await done;
+    expect(started).toEqual(['openai', 'lmstudio', 'opencode']);
+  });
+
+  it('skips start-up checks when auto-check is off', async () => {
+    autoCheck = false;
+    const claude = withSource('claude-code');
+    const { deps, vendorOf } = makeDeps(['claude-code', 'openai']);
+
+    await runStartupChecks(deps);
+
+    expect(claude.detect).not.toHaveBeenCalled();
+    expect(deps.refreshRegistryProvider).not.toHaveBeenCalled();
+    expect(vendorOf('openai').detect).not.toHaveBeenCalled();
+  });
+
+  it('stops when auto-check is switched off while the loop runs', async () => {
+    const { deps } = makeDeps(['openai', 'lmstudio']);
+    deps.refreshRegistryProvider.mockImplementationOnce(async () => {
+      autoCheck = false;
+    });
+
+    await runStartupChecks(deps);
+
+    expect(refreshed(deps)).toEqual(['openai']);
+  });
+
+  it('checks a provider with a source through the catalog only, and a provider without one through the registry only', async () => {
+    const claude = withSource('claude-code');
+    const { deps, vendorOf } = makeDeps(['claude-code', 'openai']);
+
+    await runStartupChecks(deps);
+
+    expect(claude.detect).toHaveBeenCalledTimes(1);
+    expect(refreshed(deps)).toEqual(['openai']);
+    expect(vendorOf('openai').detect).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives a provider that a menu load already checked no second check', async () => {
+    recordReportedList('openai', [{ rowId: 'openai:m1', model: 'm1', displayName: 'M1' }], {
+      cacheKey: 'key',
+      persist: false,
+    });
+    const { deps } = makeDeps(['openai', 'lmstudio']);
+
+    await runStartupChecks(deps);
+
+    expect(refreshed(deps)).toEqual(['lmstudio']);
+  });
+
+  it('runs no check of its own for copilot-cli', async () => {
+    const { deps } = makeDeps(['copilot-cli', 'openai']);
+
+    await runStartupChecks(deps);
+    await checkNow(deps, 'copilot-cli');
+
+    expect(refreshed(deps)).toEqual(['openai']);
+  });
+
+  it('checks an extension provider only while it has a source', async () => {
+    const { deps } = makeDeps(['acme.agent']);
+    await runStartupChecks(deps);
+    expect(deps.refreshRegistryProvider).not.toHaveBeenCalled();
+
+    const extension = withSource('acme.agent');
+    await runStartupChecks(deps);
+
+    expect(extension.detect).toHaveBeenCalledTimes(1);
+    expect(deps.refreshRegistryProvider).not.toHaveBeenCalled();
+  });
+});
+
+describe('checkNow', () => {
+  it('checks on a click even when auto-check is off, and returns statuses', async () => {
+    autoCheck = false;
+    const { deps, vendorOf } = makeDeps([]);
+
+    const statuses = await checkNow(deps, 'openai');
+
+    expect(vendorOf('openai').detect).toHaveBeenCalledTimes(1);
+    expect(statuses).toContainEqual(expect.objectContaining({ provider: 'openai', origin: 'fresh', checking: false }));
+  });
+
+  it('checks a provider with a source through the catalog, even when auto-check is off', async () => {
+    autoCheck = false;
+    const claude = withSource('claude-code');
+    const { deps } = makeDeps([]);
+
+    const statuses = await checkNow(deps, 'claude-code');
+
+    expect(claude.detect).toHaveBeenCalledTimes(1);
+    expect(deps.refreshRegistryProvider).not.toHaveBeenCalled();
+    expect(statuses).toContainEqual(expect.objectContaining({ provider: 'claude-code', origin: 'fresh' }));
+  });
+
+  it('checks every enabled provider when no provider is named', async () => {
+    autoCheck = false;
+    const claude = withSource('claude-code');
+    const { deps, vendorOf } = makeDeps(['claude-code', 'openai']);
+
+    await checkNow(deps);
+
+    expect(claude.detect).toHaveBeenCalledTimes(1);
+    expect(vendorOf('openai').detect).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('installModelCheckTriggers', () => {
+  /**
+   * The settings service tells a watcher about every write to a key, changed or
+   * not. `write` does the same: it stores the value, then calls every active
+   * watcher of that key.
+   */
+  function harness(initial: Record<string, unknown> = {}) {
+    const values: Record<string, unknown> = { ...initial };
+    const watchers: Array<{ keys: string[]; onWrite: () => void; active: boolean }> = [];
+    const signInListeners: Array<(agentId: string) => void> = [];
+    return {
+      watch: (keys: string[], onWrite: () => void) => {
+        const watcher = { keys, onWrite, active: true };
+        watchers.push(watcher);
+        return () => {
+          watcher.active = false;
+        };
+      },
+      inputs: {
+        readSetting: (key: string) => values[key],
+        onSignedIn: (listener: (agentId: string) => void) => {
+          signInListeners.push(listener);
+          return () => {
+            signInListeners.splice(signInListeners.indexOf(listener), 1);
+          };
+        },
+      },
+      write: (key: string, ...value: [] | [unknown]) => {
+        if (value.length > 0) values[key] = value[0];
+        for (const watcher of watchers) if (watcher.active && watcher.keys.includes(key)) watcher.onWrite();
+      },
+      signIn: (agentId: string) => signInListeners.forEach((listener) => listener(agentId)),
+    };
+  }
+
+  it('checks only the Claude source when its CLI path changes', async () => {
+    const claude = withSource('claude-code');
+    const claudeCli = withSource('claude-code-cli');
+    const { deps, vendorOf } = makeDeps(['claude-code', 'openai']);
+    const bus = harness({ 'ai.customClaudeCodePath': '/old/claude' });
+    installModelCheckTriggers(deps, bus.watch, bus.inputs);
+
+    bus.write('ai.customClaudeCodePath', '/new/claude');
+    await settle();
+
+    expect(claude.detect).toHaveBeenCalledTimes(1);
+    expect(claudeCli.detect).not.toHaveBeenCalled();
+    expect(vendorOf('openai').detect).not.toHaveBeenCalled();
+    expect(deps.refreshRegistryProvider).not.toHaveBeenCalled();
+  });
+
+  it('checks both Claude sources when both are enabled, because they share one path setting', async () => {
+    const claude = withSource('claude-code');
+    const claudeCli = withSource('claude-code-cli');
+    const { deps } = makeDeps(['claude-code', 'claude-code-cli']);
+    const bus = harness({ 'ai.customClaudeCodePath': '' });
+    installModelCheckTriggers(deps, bus.watch, bus.inputs);
+
+    bus.write('ai.customClaudeCodePath', '/new/claude');
+    await settle();
+
+    expect(claude.detect).toHaveBeenCalledTimes(1);
+    expect(claudeCli.detect).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a write that leaves the value as it was, and a provider write that keeps the auth method', async () => {
+    const claude = withSource('claude-code');
+    const { deps } = makeDeps(['claude-code']);
+    const bus = harness({ 'ai.customClaudeCodePath': '/same/claude', 'ai.provider.claude-code': { enabled: true } });
+    installModelCheckTriggers(deps, bus.watch, bus.inputs);
+
+    bus.write('ai.customClaudeCodePath');
+    bus.write('ai.provider.claude-code', { enabled: true, hiddenModels: ['claude-code:opus'] });
+    bus.write('ai.provider.claude-code', { enabled: true, authMethod: 'login' });
+    await settle();
+    expect(claude.detect).not.toHaveBeenCalled();
+
+    bus.write('ai.provider.claude-code', { enabled: true, authMethod: 'api-key' });
+    await settle();
+    expect(claude.detect).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks nothing while auto-check is off, and skips a source that is not enabled', async () => {
+    const claude = withSource('claude-code');
+    const claudeCli = withSource('claude-code-cli');
+    const { deps } = makeDeps(['claude-code']);
+    const bus = harness({ 'ai.customClaudeCodePath': '' });
+    installModelCheckTriggers(deps, bus.watch, bus.inputs);
+
+    autoCheck = false;
+    bus.write('ai.customClaudeCodePath', '/a/claude');
+    await settle();
+    expect(claude.detect).not.toHaveBeenCalled();
+
+    autoCheck = true;
+    bus.write('ai.customClaudeCodePath', '/b/claude');
+    await settle();
+    expect(claude.detect).toHaveBeenCalledTimes(1);
+    expect(claudeCli.detect).not.toHaveBeenCalled();
+  });
+
+  it('checks the sources that use a key when the key changes', async () => {
+    const claudeCode = withSource('claude-code');
+    const { deps } = makeDeps(['claude', 'claude-code', 'openai', 'openai-codex']);
+    const bus = harness({
+      'ai.apiKey.anthropic': 'old-a',
+      'ai.apiKey.claude-code': 'old-c',
+      'ai.apiKey.openai': 'old-o',
+    });
+    installModelCheckTriggers(deps, bus.watch, bus.inputs);
+
+    bus.write('ai.apiKey.anthropic', 'new-a');
+    await settle();
+    expect(refreshed(deps)).toEqual(['claude']);
+
+    bus.write('ai.apiKey.claude-code', 'new-c');
+    await settle();
+    expect(claudeCode.detect).toHaveBeenCalledTimes(1);
+
+    bus.write('ai.apiKey.openai', 'new-o');
+    await settle();
+    expect(refreshed(deps).sort()).toEqual(['claude', 'openai', 'openai-codex']);
+  });
+
+  it('checks the Claude sources when Claude signs in, and no other agent', async () => {
+    const claude = withSource('claude-code');
+    const claudeCli = withSource('claude-code-cli');
+    const { deps } = makeDeps(['claude-code', 'claude-code-cli', 'openai-codex']);
+    const bus = harness();
+    installModelCheckTriggers(deps, bus.watch, bus.inputs);
+
+    bus.signIn('openai-codex');
+    await settle();
+    expect(claude.detect).not.toHaveBeenCalled();
+    expect(deps.refreshRegistryProvider).not.toHaveBeenCalled();
+
+    bus.signIn('claude-code');
+    await settle();
+    expect(claude.detect).toHaveBeenCalledTimes(1);
+    expect(claudeCli.detect).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops listening when it is removed', async () => {
+    const claude = withSource('claude-code');
+    const { deps } = makeDeps(['claude-code']);
+    const bus = harness({ 'ai.customClaudeCodePath': '' });
+    const remove = installModelCheckTriggers(deps, bus.watch, bus.inputs);
+
+    remove();
+    bus.write('ai.customClaudeCodePath', '/new/claude');
+    bus.signIn('claude-code');
+    await settle();
+
+    expect(claude.detect).not.toHaveBeenCalled();
+  });
+});
+
+describe('createModelChecksDeps', () => {
+  it('lists the providers that settings and keys enable', () => {
+    const deps = createModelChecksDeps({
+      getProviderSettings: () => ({
+        'claude-code': { enabled: true },
+        // On, but with no key it is not offered, as in the pickers.
+        openai: { enabled: true },
+        'openai-codex': { enabled: true },
+        lmstudio: { enabled: false },
+      }),
+      getApiKeys: () => ({}),
+      isAutoCheckEnabled: () => true,
+    });
+
+    const enabled = deps.enabledProviders();
+
+    expect(enabled).toEqual(expect.arrayContaining(['claude-code', 'openai-codex']));
+    expect(enabled).not.toContain('openai');
+    expect(enabled).not.toContain('lmstudio');
+  });
+
+  it('reads one provider again from scratch, with its key and the LM Studio address, and with no project', async () => {
+    const clear = vi.spyOn(ModelRegistry, 'clearCache').mockImplementation(() => undefined);
+    const read = vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([]);
+    const deps = createModelChecksDeps({
+      getProviderSettings: () => ({ lmstudio: { baseUrl: 'http://lm.test:1' } }),
+      getApiKeys: () => ({ openai: 'key-for-test' }),
+      isAutoCheckEnabled: () => true,
+    });
+
+    await deps.refreshRegistryProvider('openai-codex');
+
+    expect(clear).toHaveBeenCalledWith('openai-codex');
+    expect(read).toHaveBeenCalledWith(
+      { openai: 'key-for-test', lmstudio_url: 'http://lm.test:1' },
+      undefined,
+      new Set(['openai-codex'])
+    );
+    expect(clear.mock.invocationCallOrder[0]).toBeLessThan(read.mock.invocationCallOrder[0]);
+  });
+});

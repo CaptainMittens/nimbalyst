@@ -206,4 +206,58 @@ describe('AgentReadinessService', () => {
     await service.refresh();
     expect(deps.events).toContainEqual({ name: 'agent_sign_in_completed', props: { provider: 'openai-codex', surface: 'start_page' } });
   });
+
+  // The model checks listen here: a Claude list that was empty for lack of a login comes back after one.
+  describe('onSignedIn', () => {
+    const SIGNED_IN_JSON = JSON.stringify({ loggedIn: true, apiProvider: 'firstParty' });
+
+    function claudeProbeService(initial: string) {
+      let stdout = initial;
+      const deps = makeDeps({
+        runClaudeAuthStatus: vi.fn(async (): Promise<ClaudeAuthStatusRun> => ({ stdout, exitCode: 0, timedOut: false })),
+      });
+      const service = new AgentReadinessService(deps);
+      const signedIn: string[] = [];
+      const stop = service.onSignedIn((agentId) => signedIn.push(agentId));
+      return { deps, service, signedIn, stop, answer: (next: string) => { stdout = next; } };
+    }
+
+    it('tells a listener when an agent goes from signed out to signed in, once', async () => {
+      const { deps, service, signedIn, answer } = claudeProbeService(SIGNED_OUT_JSON);
+      service.start();
+      deps.openWindow();
+      await flush();
+      expect(claudeOf(service).signedIn).toBe(false);
+      expect(signedIn).toEqual([]);
+
+      answer(SIGNED_IN_JSON);
+      await service.refresh({ force: true });
+      await service.refresh({ force: true });
+
+      expect(signedIn).toEqual(['claude-code']);
+    });
+
+    it('does not count the first answer of a run as a sign-in', async () => {
+      const { deps, service, signedIn } = claudeProbeService(SIGNED_IN_JSON);
+      service.start();
+      deps.openWindow();
+      await flush();
+
+      expect(claudeOf(service).signedIn).toBe(true);
+      expect(signedIn).toEqual([]);
+    });
+
+    it('stops telling a listener that was removed', async () => {
+      const { deps, service, signedIn, stop, answer } = claudeProbeService(SIGNED_OUT_JSON);
+      service.start();
+      deps.openWindow();
+      await flush();
+
+      stop();
+      answer(SIGNED_IN_JSON);
+      await service.refresh({ force: true });
+
+      expect(signedIn).toEqual([]);
+    });
+  });
 });
