@@ -119,9 +119,9 @@ export class CursorAgentProvider extends HeadlessCliAgentProvider {
   /**
    * Cursor's catalog comes from `cursor-agent --list-models`, which reflects
    * the signed-in account's entitlements. Never hand-maintain this list — the
-   * account-specific rows would be wrong for most users and would go stale
-   * (NIM-1486). The catalog keeps the last list that the CLI printed. With no
-   * saved list and no answer from the CLI, the picker gets the Auto row.
+   * account-specific rows would be wrong for most users and would go stale.
+   * The catalog keeps the last list that the CLI printed. With no saved list
+   * and no answer from the CLI, the picker gets the Auto row.
    *
    * The rows come in the order of their ids, whatever order the CLI prints, so
    * that the same models at the next check read as no change.
@@ -132,8 +132,8 @@ export class CursorAgentProvider extends HeadlessCliAgentProvider {
       provider: DESCRIPTOR.providerName,
       getCacheKey: () => command,
       detect: async () => {
-        const output = await runHeadlessModelList(command, ['--list-models'], MODEL_LIST_CLI, CursorAgentProvider.loaders());
-        return inRowIdOrder(parseCursorModelList(output).map(({ id, name }) => ({ rowId: `cursor-agent:${id}`, model: id, displayName: name })));
+        const models = await runHeadlessModelList(command, ['--list-models'], MODEL_LIST_CLI, CursorAgentProvider.loaders(), parseCursorModelList);
+        return inRowIdOrder(models.map(({ id, name }) => ({ rowId: `cursor-agent:${id}`, model: id, displayName: name })));
       },
     });
     const toRow = (id: string, name: string): AIModel => ({ id, name, provider: 'cursor-agent' as AIProviderType });

@@ -104,35 +104,49 @@ export function explainHeadlessModelListFailure(
     const seconds = cli.timeoutMs / 1000;
     return new ModelDetectionError('check-failed', `${cli.executableName} did not answer within ${seconds} seconds`);
   }
-  if (NOT_LOGGED_IN_PATTERN.test(`${stderr}\n${error.message}`)) {
-    return new ModelDetectionError('needs-sign-in', `Sign in to ${cli.displayName} to see its models`);
-  }
+  if (NOT_LOGGED_IN_PATTERN.test(`${stderr}\n${error.message}`)) return signedOutFailure(cli);
   const firstLine = (text: string) => text.split('\n').map(line => line.trim()).find(line => line.length > 0);
   return new ModelDetectionError('check-failed', firstLine(stderr) ?? firstLine(error.message) ?? 'The command failed');
 }
 
+/** The failure of a model list that the CLI cannot give because its login is missing. */
+function signedOutFailure(cli: HeadlessModelListCli): ModelDetectionError {
+  return new ModelDetectionError('needs-sign-in', `Sign in to ${cli.displayName} to see its models`);
+}
+
 /**
- * Run a CLI's model-list command and return what it printed. The environment is
- * the one a turn uses, scrubbed of keys. A failure is thrown as the
- * `ModelDetectionError` that `explainHeadlessModelListFailure` builds.
+ * Run a CLI's model-list command and return the models that `parse` finds in what
+ * it printed. The environment is the one a turn uses, scrubbed of keys. A failure
+ * is thrown as the `ModelDetectionError` that `explainHeadlessModelListFailure` builds.
+ *
+ * A signed-out CLI can exit 0 and print its complaint where the list should be
+ * (`grok models` does). When `parse` finds no model and the text of stdout or stderr
+ * says that the login is missing, the failure is `needs-sign-in`. An output with no
+ * model and no such text gives an empty list, which the catalog counts as a failed check.
  */
-export async function runHeadlessModelList(
+export async function runHeadlessModelList<T>(
   command: string,
   args: string[],
   cli: HeadlessModelListCli,
-  loaders: HeadlessCliEnvironmentLoaders
-): Promise<string> {
+  loaders: HeadlessCliEnvironmentLoaders,
+  parse: (output: string) => T[]
+): Promise<T[]> {
   const { execFile } = await import('child_process');
-  return new Promise<string>((resolve, reject) => {
+  const printed = await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
     execFile(command, args, {
       timeout: cli.timeoutMs,
       encoding: 'utf8',
       env: buildHeadlessChildEnvironment(loaders),
     }, (error, stdout, stderr) => {
       if (error) reject(explainHeadlessModelListFailure(error, stderr, cli));
-      else resolve(stdout);
+      else resolve({ stdout, stderr });
     });
   });
+  const models = parse(printed.stdout);
+  if (models.length === 0 && NOT_LOGGED_IN_PATTERN.test(`${printed.stdout}\n${printed.stderr}`)) {
+    throw signedOutFailure(cli);
+  }
+  return models;
 }
 
 export interface HeadlessCliAgentDescriptor {

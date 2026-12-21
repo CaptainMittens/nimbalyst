@@ -153,11 +153,17 @@ const sources = [
   },
 ];
 
-/** What the CLI prints, or the error that `execFile` reports together with what the CLI printed to stderr. */
-function cliAnswers(answer: string | { error: Error & { code?: unknown; killed?: boolean }; stderr?: string }) {
+/**
+ * What the CLI prints when it exits 0 (to stdout, and to stderr when `printedToStderr` is given),
+ * or the error that `execFile` reports together with what the CLI printed to stderr.
+ */
+function cliAnswers(
+  answer: string | { error: Error & { code?: unknown; killed?: boolean }; stderr?: string },
+  printedToStderr = ''
+) {
   childProcessMocks.execFile.mockImplementation((_command, _args, _options, callback) => {
     queueMicrotask(() => (typeof answer === 'string'
-      ? callback(null, answer, '')
+      ? callback(null, answer, printedToStderr)
       : callback(answer.error, '', answer.stderr ?? '')));
   });
 }
@@ -238,6 +244,40 @@ describe.each(sources)('$label model list through the catalog', (source) => {
 
     expect(getCatalogState(source.id).status).toMatchObject({ state: 'check-failed', message: 'The tool listed no models' });
     expect(saveList).not.toHaveBeenCalled();
+  });
+
+  // A CLI that is signed out can exit 0 and print its complaint where the list should be.
+  it.each([
+    ['stdout', 'You are not authenticated.\n\nDefault model: grok-4.6', ''],
+    ['stderr', '', ' Not logged in'],
+  ])('names a signed-out CLI that exits 0 and prints its complaint to %s', async (_label, stdout, stderr) => {
+    configureCatalog({ lists: [savedList(['model-saved'])] });
+    cliAnswers(stdout, stderr);
+
+    expect(await source.provider.getModels()).toEqual([source.row('model-saved')]);
+
+    expect(getCatalogState(source.id).status).toMatchObject({
+      state: 'needs-sign-in',
+      message: `Sign in to ${source.product} to see its models`,
+    });
+    expect(saveList).not.toHaveBeenCalled();
+  });
+
+  it('still says the tool listed no models when the CLI exits 0 with no list and no sign-in text', async () => {
+    configureCatalog({ lists: [savedList(['model-saved'])] });
+    cliAnswers('Available models:\n', 'A new version is available');
+
+    expect(await source.provider.getModels()).toEqual([source.row('model-saved')]);
+
+    expect(getCatalogState(source.id).status).toMatchObject({ state: 'check-failed', message: 'The tool listed no models' });
+  });
+
+  it('lists the models of a CLI that prints a sign-in word to stderr and also lists models', async () => {
+    cliAnswers(source.listing(['model-a']), 'warning: the proxy answered unauthorized, so the direct route was used');
+
+    expect(await source.provider.getModels()).toEqual([source.row('model-a')]);
+
+    expect(getCatalogState(source.id).status).toMatchObject({ state: 'up-to-date', modelCount: 1 });
   });
 
   it('does not serve a list that another CLI path saved after a failed check', async () => {

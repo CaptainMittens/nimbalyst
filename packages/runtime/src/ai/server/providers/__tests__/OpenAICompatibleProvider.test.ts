@@ -253,13 +253,101 @@ describe('OpenAICompatibleProvider', () => {
       expect(getCatalogState('openai-compatible').status).toMatchObject({ state: 'cannot-reach', origin: 'built-in' });
     });
 
-    it('takes the answer of the endpoints that answer, and keeps the manual ids of one that does not', async () => {
+    it('takes the answer of the endpoints that answer, reports the one that does not, and keeps its manual ids', async () => {
       answerWith({ [ROUTER_URL]: ['alpha'], [LOCAL_URL]: connectionRefused() });
 
       const rows = await OpenAICompatibleProvider.getModels();
 
       expect(ids(rows)).toEqual(['openai-compatible:ep_keyed/alpha', 'openai-compatible:ep_open/manual-model']);
-      expect(getCatalogState('openai-compatible').status.state).toBe('up-to-date');
+      expect(getCatalogState('openai-compatible').status).toMatchObject({ state: 'cannot-reach', message: 'Cannot reach Local vLLM' });
+    });
+
+    it('keeps the saved models of an endpoint that is down, saves them with the new list, and tags only the new ones', async () => {
+      answerWith({ [ROUTER_URL]: ['alpha'], [LOCAL_URL]: ['qwen'] });
+      await OpenAICompatibleProvider.getModels();
+      saveList.mockClear();
+      answerWith({ [ROUTER_URL]: ['alpha', 'beta'], [LOCAL_URL]: connectionRefused() });
+
+      const rows = await OpenAICompatibleProvider.getModels();
+
+      expect(ids(rows)).toEqual([
+        'openai-compatible:ep_keyed/alpha',
+        'openai-compatible:ep_keyed/beta',
+        'openai-compatible:ep_open/qwen',
+        'openai-compatible:ep_open/manual-model',
+      ]);
+      expect(saveList).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        cacheKey: CACHE_KEY,
+        models: [
+          record('ep_keyed', 'alpha', 'Router / alpha'),
+          record('ep_keyed', 'beta', 'Router / beta'),
+          record('ep_open', 'qwen', 'Local vLLM / qwen'),
+        ],
+      }));
+      const { status } = getCatalogState('openai-compatible');
+      expect(status).toMatchObject({ state: 'cannot-reach', message: 'Cannot reach Local vLLM', modelCount: 3 });
+      // Only beta is new. The kept model of the endpoint that is down is not.
+      expect(status.newModelIds).toEqual(['openai-compatible:ep_keyed/beta']);
+    });
+
+    it('shows a key that one endpoint rejects as a sign-in problem, and keeps the saved models of that endpoint', async () => {
+      configureCatalog({ lists: [savedList([record('ep_keyed', 'gpt-saved', 'Router / gpt-saved')])] });
+      answerWith({ [ROUTER_URL]: 401, [LOCAL_URL]: ['qwen'] });
+
+      const rows = await OpenAICompatibleProvider.getModels();
+
+      expect(ids(rows)).toEqual([
+        'openai-compatible:ep_keyed/gpt-saved',
+        'openai-compatible:ep_open/qwen',
+        'openai-compatible:ep_open/manual-model',
+      ]);
+      expect(getCatalogState('openai-compatible').status).toMatchObject({
+        state: 'needs-sign-in',
+        message: 'Router returned 401 Refused for https://router.example/api/v1/models',
+      });
+    });
+
+    it('does not keep the saved models of an endpoint that is down when the saved list is for other URLs', async () => {
+      configureCatalog({ lists: [savedList([record('ep_keyed', 'gpt-old')], 'https://old.example/v1')] });
+      answerWith({ [ROUTER_URL]: connectionRefused(), [LOCAL_URL]: ['qwen'] });
+
+      const rows = await OpenAICompatibleProvider.getModels();
+
+      expect(ids(rows)).toEqual(['openai-compatible:ep_open/qwen', 'openai-compatible:ep_open/manual-model']);
+      expect(saveList).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        cacheKey: CACHE_KEY,
+        models: [record('ep_open', 'qwen', 'Local vLLM / qwen')],
+      }));
+      expect(getCatalogState('openai-compatible').status).toMatchObject({ state: 'cannot-reach', message: 'Cannot reach Router' });
+    });
+
+    it('reports several endpoints that are down in one status', async () => {
+      endpoints.ep_third = { id: 'ep_third', name: 'Third', baseUrl: 'http://10.0.0.9:9000/v1' };
+      answerWith({ [ROUTER_URL]: ['alpha'], [LOCAL_URL]: connectionRefused(), 'http://10.0.0.9:9000/v1/models': 403 });
+
+      await OpenAICompatibleProvider.getModels();
+
+      expect(getCatalogState('openai-compatible').status).toMatchObject({
+        state: 'check-failed',
+        message: 'Cannot reach Local vLLM; Third returned 403 Refused for http://10.0.0.9:9000/v1/models',
+      });
+    });
+
+    it('gives two reads that share one check the same rows when an endpoint is down', async () => {
+      configureCatalog({ lists: [savedList([record('ep_open', 'qwen', 'Local vLLM / qwen')])] });
+      answerWith({ [ROUTER_URL]: ['alpha'], [LOCAL_URL]: connectionRefused() });
+
+      const [first, second] = await Promise.all([OpenAICompatibleProvider.getModels(), OpenAICompatibleProvider.getModels()]);
+
+      const expected = [
+        'openai-compatible:ep_keyed/alpha',
+        'openai-compatible:ep_open/qwen',
+        'openai-compatible:ep_open/manual-model',
+      ];
+      expect(ids(first)).toEqual(expected);
+      expect(ids(second)).toEqual(expected);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(saveList).toHaveBeenCalledOnce();
     });
 
     it('builds each row from the endpoints as they are now, so a rename shows and a removed endpoint does not', async () => {
@@ -307,6 +395,18 @@ describe('OpenAICompatibleProvider', () => {
       const [saved] = saveList.mock.calls[0];
       expect(saved.cacheKey).toBe(CACHE_KEY);
       expect(JSON.stringify(saved)).not.toContain('secret-token');
+    });
+
+    it('leaves a login and a query in an endpoint URL out of the failure text', async () => {
+      endpoints.ep_keyed = { ...endpoints.ep_keyed, baseUrl: 'https://user:secret-pass@router.example/api/v1?key=secret-token' };
+      delete endpoints.ep_open;
+      fetchMock.mockImplementation(async () => new Response('no', { status: 404, statusText: 'Not Found' }));
+
+      await OpenAICompatibleProvider.getModels();
+
+      const { message } = getCatalogState('openai-compatible').status;
+      expect(message).toBe('Router returned 404 Not Found for https://router.example/api/v1/models');
+      expect(message).not.toMatch(/secret/);
     });
 
     it('counts the same models in another order as no change', async () => {

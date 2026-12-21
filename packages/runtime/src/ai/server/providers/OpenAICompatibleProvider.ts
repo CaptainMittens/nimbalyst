@@ -16,7 +16,7 @@
 import { LMStudioProvider, explainModelListFetchError } from './LMStudioProvider';
 import { AgentCapabilities, BUILTIN_AGENT_CAPABILITIES } from '../agentCapabilities';
 import type { AIModel, AIProviderType, DocumentContext, ProviderConfig, StreamChunk } from '../types';
-import { runDetection } from '../modelCatalog/detectedModelCatalog';
+import { getCatalogState, recordCheckFailure, recordReportedList, runDetection } from '../modelCatalog/detectedModelCatalog';
 import { inRowIdOrder } from '../modelCatalog/recordOrder';
 import { ModelDetectionError, type DetectedModelRecord } from '../modelCatalog/types';
 import {
@@ -38,12 +38,40 @@ export interface OpenAICompatibleEndpointSource {
 const MODEL_LIST_TIMEOUT_MS = 5000;
 
 /**
- * Every endpoint failed. The failure has each message, one after the other. It keeps
+ * The API root of a base URL as a text or a key may show it: without a login, a query
+ * and a fragment, because a user can put a key in any of them. Null when the base URL
+ * is not a URL. The saved key and every status text use this form, never the typed URL.
+ */
+function publicApiRoot(baseUrl: string): string | null {
+  try {
+    const url = new URL(resolveApiRoot(baseUrl));
+    url.username = '';
+    url.password = '';
+    url.search = '';
+    url.hash = '';
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Some endpoints failed. The failure has each message, one after the other. It keeps
  * the reason that all of them share, and counts as a plain failed check when they differ.
  */
 function combineFailures(failures: ModelDetectionError[]): ModelDetectionError {
   const reason = new Set(failures.map((failure) => failure.reason)).size === 1 ? failures[0].reason : 'check-failed';
   return new ModelDetectionError(reason, failures.map((failure) => failure.message).join('; '));
+}
+
+/** What a check leaves behind when some endpoints answered and the others did not. */
+interface PartialCheck {
+  /** What the endpoints that answered report, in the catalog's order. */
+  records: DetectedModelRecord[];
+  /** The endpoints that did not answer. */
+  failedEndpointIds: Set<string>;
+  /** Why they did not answer: one failure for all of them. */
+  failure: ModelDetectionError;
 }
 
 export class OpenAICompatibleProvider extends LMStudioProvider {
@@ -149,7 +177,10 @@ export class OpenAICompatibleProvider extends LMStudioProvider {
     if (!response.ok) {
       // A key that the endpoint rejects is the one failure that a user fixes in Settings.
       const reason = response.status === 401 || response.status === 403 ? 'needs-sign-in' : 'check-failed';
-      throw new ModelDetectionError(reason, `${endpoint.name} returned ${response.status} ${response.statusText} for ${apiRoot}/models`);
+      // Settings shows this text, so it names the root without its login and query.
+      const root = publicApiRoot(endpoint.baseUrl);
+      const where = root ? ` for ${root}/models` : '';
+      throw new ModelDetectionError(reason, `${endpoint.name} returned ${response.status} ${response.statusText}${where}`);
     }
     const body = await response.json();
     const data = Array.isArray(body?.data) ? body.data : [];
@@ -193,20 +224,26 @@ export class OpenAICompatibleProvider extends LMStudioProvider {
   /**
    * Every endpoint's models for the picker. The catalog keeps the last list that
    * the endpoints reported, under their URLs. An endpoint that cannot be reached
-   * leaves that list in use. The rows come from the endpoints as they are now:
-   * a renamed endpoint shows its new name, a removed one shows nothing, and the
-   * user's manual ids always show. The saved list holds only what the servers listed.
+   * leaves its own saved models in use, and the status says which endpoint failed
+   * and why; the other endpoints show what they report now (`recordPartialCheck`).
+   * The rows come from the endpoints as they are now: a renamed endpoint shows its
+   * new name, a removed one shows nothing, and the user's manual ids always show.
+   * The saved list holds only what the servers listed.
    */
   static async getModels(): Promise<AIModel[]> {
     const endpoints = (await OpenAICompatibleProvider.endpointSource?.list()) ?? [];
     // With no endpoint there is nothing to check, so no check is recorded.
     if (endpoints.length === 0) return [];
-    const { state } = await runDetection({
+    const cacheKey = OpenAICompatibleProvider.endpointsCacheKey(endpoints);
+    // Only the caller whose run it is gets a partial check. A caller that shares the run reads the result below.
+    const run: { partial?: PartialCheck } = {};
+    await runDetection({
       provider: OPENAI_COMPATIBLE_PROVIDER,
-      getCacheKey: () => OpenAICompatibleProvider.endpointsCacheKey(endpoints),
-      detect: () => OpenAICompatibleProvider.detectEndpointModels(endpoints),
+      getCacheKey: () => cacheKey,
+      detect: () => OpenAICompatibleProvider.detectEndpointModels(endpoints, (partial) => { run.partial = partial; }),
     });
-    const saved = (state.models ?? []).map((record) => parseOpenAICompatibleModelId(record.rowId));
+    if (run.partial) OpenAICompatibleProvider.recordPartialCheck(cacheKey, run.partial);
+    const saved = (getCatalogState(OPENAI_COMPATIBLE_PROVIDER).models ?? []).map((record) => parseOpenAICompatibleModelId(record.rowId));
     return endpoints.flatMap((endpoint) => OpenAICompatibleProvider.rowsForEndpoint(
       endpoint,
       saved.flatMap((entry) => (entry?.endpointId === endpoint.id ? [entry.modelId] : [])),
@@ -219,37 +256,31 @@ export class OpenAICompatibleProvider extends LMStudioProvider {
    * stay out, so the key never holds a secret.
    */
   private static endpointsCacheKey(endpoints: ResolvedOpenAICompatibleEndpoint[]): string {
-    const roots = endpoints.flatMap((endpoint) => {
-      try {
-        const url = new URL(resolveApiRoot(endpoint.baseUrl));
-        url.username = '';
-        url.password = '';
-        url.search = '';
-        url.hash = '';
-        return [url.toString()];
-      } catch {
-        // Not a URL. The check of this endpoint fails by itself.
-        return [];
-      }
-    });
-    return roots.sort().join('|');
+    // An endpoint whose base URL is not a URL adds nothing. Its check fails by itself.
+    return endpoints.flatMap((endpoint) => publicApiRoot(endpoint.baseUrl) ?? []).sort().join('|');
   }
 
   /**
-   * Ask every endpoint for its models. An endpoint that answers counts, and one that
-   * fails does not stop the others: the list is what the endpoints that answered
-   * report. The check fails only when no endpoint answers.
+   * Ask every endpoint for its models. One that fails does not stop the others. The
+   * check succeeds when every endpoint answers. When one does not, the check fails
+   * with the failure of each (`combineFailures`), and when others answered, `onPartial`
+   * first gets what they reported.
    */
-  private static async detectEndpointModels(endpoints: ResolvedOpenAICompatibleEndpoint[]): Promise<DetectedModelRecord[]> {
+  private static async detectEndpointModels(
+    endpoints: ResolvedOpenAICompatibleEndpoint[],
+    onPartial: (partial: PartialCheck) => void,
+  ): Promise<DetectedModelRecord[]> {
     const answers = await Promise.allSettled(
       endpoints.map((endpoint) => OpenAICompatibleProvider.fetchEndpointModelIds(endpoint)),
     );
     const failures: ModelDetectionError[] = [];
+    const failedEndpointIds = new Set<string>();
     const records: DetectedModelRecord[] = [];
     answers.forEach((answer, index) => {
       const endpoint = endpoints[index];
       if (answer.status === 'rejected') {
         failures.push(explainModelListFetchError(answer.reason, endpoint.name, MODEL_LIST_TIMEOUT_MS));
+        failedEndpointIds.add(endpoint.id);
         return;
       }
       for (const modelId of new Set(answer.value)) {
@@ -260,8 +291,28 @@ export class OpenAICompatibleProvider extends LMStudioProvider {
         });
       }
     });
-    if (failures.length === endpoints.length) throw combineFailures(failures);
-    return inRowIdOrder(records);
+    if (failures.length === 0) return inRowIdOrder(records);
+    const failure = combineFailures(failures);
+    if (failures.length < endpoints.length) onPartial({ records: inRowIdOrder(records), failedEndpointIds, failure });
+    throw failure;
+  }
+
+  /**
+   * Some endpoints answered and the others did not. The catalog has recorded that
+   * check as failed, and in doing so it compared the key of the saved list with the
+   * current key: `getCatalogState` serves the saved list only when they match. This
+   * puts the list in use as what the endpoints that answered report plus the saved
+   * models of the endpoints that did not, so a model of an endpoint that is only
+   * offline stays in the picker and in the saved list. A kept model was in the list
+   * before, so it never gets the New tag. The failure is recorded again after the
+   * list, so the status still says which endpoint failed and why.
+   */
+  private static recordPartialCheck(cacheKey: string, partial: PartialCheck): void {
+    const kept = (getCatalogState(OPENAI_COMPATIBLE_PROVIDER).models ?? []).filter((record) =>
+      partial.failedEndpointIds.has(parseOpenAICompatibleModelId(record.rowId)?.endpointId ?? ''),
+    );
+    recordReportedList(OPENAI_COMPATIBLE_PROVIDER, inRowIdOrder([...partial.records, ...kept]), { cacheKey, persist: true });
+    recordCheckFailure(OPENAI_COMPATIBLE_PROVIDER, partial.failure);
   }
 
   /** No built-in default: the user picks a model from one of their endpoints. */

@@ -181,9 +181,9 @@ export class GrokBuildProvider extends HeadlessCliAgentProvider {
    * Grok exposes its catalog via `grok models`, which works without auth.
    *
    * The list is deliberately not hand-curated here: a static list is exactly
-   * the drift that hid newly released models (NIM-1486). The catalog keeps the
-   * last list that the CLI printed. If the CLI cannot be reached and no list is
-   * saved, return only the default so the picker is never empty.
+   * the drift that hid newly released models. The catalog keeps the last list
+   * that the CLI printed. If the CLI cannot be reached and no list is saved,
+   * return only the default so the picker is never empty.
    *
    * The rows come in the order of their ids, whatever order the CLI prints, so
    * that the same models at the next check read as no change.
@@ -194,8 +194,8 @@ export class GrokBuildProvider extends HeadlessCliAgentProvider {
       provider: DESCRIPTOR.providerName,
       getCacheKey: () => command,
       detect: async () => {
-        const output = await runHeadlessModelList(command, ['models'], MODEL_LIST_CLI, GrokBuildProvider.loaders());
-        return inRowIdOrder(parseGrokModelList(output).map((id) => ({ rowId: `grok-build:${id}`, model: id, displayName: id })));
+        const ids = await runHeadlessModelList(command, ['models'], MODEL_LIST_CLI, GrokBuildProvider.loaders(), parseGrokModelList);
+        return inRowIdOrder(ids.map((id) => ({ rowId: `grok-build:${id}`, model: id, displayName: id })));
       },
     });
     const toRow = (id: string, name: string): AIModel => ({ id, name, provider: 'grok-build' as AIProviderType });
