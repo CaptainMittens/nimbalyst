@@ -8,7 +8,7 @@ import { SettingsSidebar } from '../../Settings/SettingsSidebar';
 import { OpenCodeModelsSection } from '../../GlobalSettings/panels/OpenCodeModelsSection';
 import { AIInputControls } from '../AIInputControls';
 import { isOpenModelPickerShortcut } from '../AIInput';
-import { advancedSettingsAtom, availableModelsAtom } from '../../../store/atoms/appSettings';
+import { advancedSettingsAtom, availableModelsAtom, setAIProviderSettingsAtom } from '../../../store/atoms/appSettings';
 import { settingAtom } from '../../../store/atoms/settingAtomFamily';
 import { modelCatalogChangeAtom } from '../../../store/atoms/modelCatalogAtoms';
 import { store } from '@nimbalyst/runtime/store';
@@ -576,6 +576,37 @@ describe('model picker catalog freshness (#1895)', () => {
     expect(aiGetAllModels).toHaveBeenCalledTimes(1);
   });
 
+  it('counts new Settings models even when the chat allow-list stays unchanged', async () => {
+    const first = { provider: 'claude', id: 'claude:claude-mythos-a', name: 'Mythos A' };
+    const second = { provider: 'claude', id: 'claude:claude-mythos-b', name: 'Mythos B' };
+    const testStore = createStore();
+    testStore.set(setAIProviderSettingsAtom, { availableModels: { claude: [first] } });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true, value: {
+        aiGetModels: async () => ({ success: true, grouped: { claude: [first] } }),
+        aiGetAllModels: async () => ({ success: true, grouped: { claude: [first, second] } }),
+      },
+    });
+    renderModelSelector(settings(), true, testStore);
+    fireEvent.click(screen.getByRole('button', { name: 'Detect & Add AI Models' }));
+    await screen.findByText('Added 1 model · 1 available in chat');
+    expect(testStore.get(availableModelsAtom).claude).toEqual([first, second]);
+  });
+
+  it('requests live discovery and identifies providers that fell back to cached results', async () => {
+    const aiGetAllModels = vi.fn().mockResolvedValue({
+      ...catalog('Existing'), scanWarnings: ['Claude Agent', 'Codex'],
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true, value: { aiGetModels: vi.fn().mockResolvedValue(catalog('Existing')), aiGetAllModels },
+    });
+    renderModelSelector(settings('application', '/project'));
+    fireEvent.click(screen.getByRole('button', { name: 'Detect & Add AI Models' }));
+    await waitFor(() => expect(aiGetAllModels).toHaveBeenCalledWith({ discover: true }));
+    await screen.findByText(/Claude Agent, Codex/);
+    expect(screen.getByRole('status').textContent).not.toContain('No new models');
+  });
+
   it('updates Settings and the mounted picker without switching the session or exposing hidden choices in chat', async () => {
     const before = catalog('Original');
     const after = catalog('New model');
@@ -605,7 +636,7 @@ describe('model picker catalog freshness (#1895)', () => {
     expect(screen.queryByRole('button', { name: 'Original' })).toBeNull();
     expect(onModelChange).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Detect & Add AI Models' }));
-    await screen.findByText('No new models · 1 available');
+    await screen.findByText('No new models · 1 available in chat');
   });
 
   it('counts distinct models across providers after OpenCode discovery, excluding aliases and unavailable rows', async () => {

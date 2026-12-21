@@ -574,7 +574,7 @@ interface ElectronAPI {
     grouped: Record<string, any[]>;
     providers?: Record<string, { enabled: boolean }>;
   }>;
-  aiGetAllModels: () => Promise<any>;
+  aiGetAllModels: (options?: { discover?: boolean }) => Promise<any>;
   aiClearModelCache: () => Promise<void>;
   aiRefreshSessionProvider: (sessionId: string) => Promise<void>;
   openCodeModelCatalogGet: (

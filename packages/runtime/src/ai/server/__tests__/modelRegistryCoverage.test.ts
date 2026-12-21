@@ -95,6 +95,54 @@ describe('ModelRegistry catalog cache', () => {
     provider,
   });
 
+  it('scans only on request, keeps custom names and isolates live models by project and API key', async () => {
+    const user = model('claude-code', 'custom/claude-mythos-5-2');
+    const next = model('claude-code', 'custom/claude-mythos-next');
+    const api = model('claude', 'claude-mythos-api');
+    vi.spyOn(registryInternals, 'fetchFreshModels').mockImplementation(async provider =>
+      provider === 'claude-code' ? [user, model(provider, 'opus')] : [model(provider, 'claude-opus')]);
+    const discoverClaude = vi.fn(async (provider: AIProviderType) =>
+      provider === 'claude' ? [api] : [{ ...user, name: 'SDK label' }, next, next]);
+    const enabled = new Set<AIProviderType>(['claude', 'claude-code']);
+    const read = () => ModelRegistry.getAllModels({ anthropic: 'first' }, '/a', enabled);
+    expect(await read()).not.toContainEqual(next);
+    const scanned = await ModelRegistry.getAllModels({ anthropic: 'first' }, '/a', enabled, { discoverClaude });
+    expect(scanned.filter(m => m.id.includes('mythos'))).toEqual(expect.arrayContaining([user, next, api]));
+    expect(scanned.filter(m => m.id.includes('mythos'))).toHaveLength(3);
+    expect(await read()).toEqual(scanned);
+    expect(discoverClaude).toHaveBeenCalledTimes(2);
+    expect(await ModelRegistry.getModelsForProvider('claude-code', '/b')).not.toContainEqual(next);
+    const onFallback = vi.fn();
+    const retry = await ModelRegistry.getAllModels({ anthropic: 'first' }, '/a', enabled, {
+      discoverClaude: vi.fn().mockRejectedValue(new Error('offline')), onFallback,
+    });
+    expect(retry).toEqual(scanned);
+    expect(onFallback).toHaveBeenCalledWith('claude');
+    expect(onFallback).toHaveBeenCalledWith('claude-code');
+    expect(await ModelRegistry.getModelsForProvider('claude', '/a', 'second')).not.toContainEqual(api);
+  });
+
+  it('forces a fresh Codex catalog on scan and keeps the last live rows on fallback', async () => {
+    const { OpenAICodexProvider } = await import('../providers/OpenAICodexProvider');
+    const live = [model('openai-codex', 'gpt-new')];
+    const fetch = vi.spyOn(OpenAICodexProvider, 'getModels')
+      .mockResolvedValueOnce([model('openai-codex', 'old')])
+      .mockResolvedValueOnce(live)
+      .mockImplementationOnce(async (_, deps) => {
+        deps?.onCatalogUnavailable?.();
+        return [model('openai-codex', 'fallback')];
+      });
+    const onFallback = vi.fn();
+    await ModelRegistry.getModelsForProvider('openai-codex', undefined);
+    const scan = () => ModelRegistry.getAllModels({}, undefined, new Set(['openai-codex']), {
+      forceRefresh: true, onFallback,
+    });
+    expect(await scan()).toEqual(live);
+    expect(await scan()).toEqual(live);
+    expect(onFallback).toHaveBeenCalledWith('openai-codex');
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it('serves an expired catalog immediately while one refresh updates the next read', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-08-28T12:00:00Z'));

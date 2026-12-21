@@ -1,24 +1,27 @@
 import React, { useState } from 'react';
-import { useAtom, useSetAtom } from 'jotai';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import Button from '@nimbalyst/runtime/editor/ui/Button';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
-import { setAIProviderSettingsAtom } from '../../store/atoms/appSettings';
+import { availableModelsAtom, setAIProviderSettingsAtom } from '../../store/atoms/appSettings';
 import { modelCatalogChangeAtom, modelDiscoveryPendingAtom } from '../../store/atoms/modelCatalogAtoms';
 
-// Use the picker's filtered catalog. "Latest" aliases point to actual models
-// and shouldn't inflate the number discovered.
-async function readPickerCatalog() {
-  const result = await window.electronAPI.aiGetModels();
-  if (!result.success || !result.grouped) throw new Error('Model catalog unavailable');
-  const ids = new Set(Object.entries(result.grouped).flatMap(([provider, models]) =>
+// "Latest" aliases point to actual models and shouldn't inflate the count.
+function catalogIds(grouped: Record<string, { id: string; resolvedModelId?: string; unavailable?: boolean }[]>) {
+  return new Set(Object.entries(grouped).flatMap(([provider, models]) =>
     models.filter(model => !model.resolvedModelId && !model.unavailable)
       .map(model => JSON.stringify([provider, model.id])),
   ));
-  return { ids, openCodeEnabled: result.providers?.opencode?.enabled };
+}
+
+async function readPickerCatalog() {
+  const result = await window.electronAPI.aiGetModels();
+  if (!result.success || !result.grouped) throw new Error('Model catalog unavailable');
+  return { ids: catalogIds(result.grouped), openCodeEnabled: result.providers?.opencode?.enabled };
 }
 
 export function ModelDiscoveryButton({ workspacePath }: { workspacePath?: string }) {
   const [pending, setPending] = useAtom(modelDiscoveryPendingAtom);
+  const availableModels = useAtomValue(availableModelsAtom);
   const updateSettings = useSetAtom(setAIProviderSettingsAtom);
   const notifyPickers = useSetAtom(modelCatalogChangeAtom);
   const [message, setMessage] = useState('');
@@ -35,15 +38,25 @@ export function ModelDiscoveryButton({ workspacePath }: { workspacePath?: string
         if (!result?.success || result.catalog.error) warning = 'OpenCode could not refresh.';
       }
       // The Settings read refreshes the cache and includes models hidden from chat.
-      const settings = await window.electronAPI.aiGetAllModels();
+      const settings = await window.electronAPI.aiGetAllModels({ discover: true });
       if (!settings?.success || !settings.grouped) throw new Error('Settings catalog unavailable');
+      if (settings.scanWarnings?.length) {
+        warning += ` Could not refresh ${settings.scanWarnings.join(', ')}.`;
+      }
       updateSettings({ availableModels: settings.grouped });
       const { ids } = await readPickerCatalog();
       notifyPickers(prev => ({ version: (prev?.version ?? 0) + 1, provider: '' }));
-      const added = [...ids].filter(id => !before.ids.has(id)).length;
-      const summary = added ? `Added ${added} model${added === 1 ? '' : 's'}` : 'No new models';
-      const result = ids.size ? `${summary} · ${ids.size} available` : 'No models found. Check your enabled providers.';
-      setMessage(warning ? `${result} · ${warning}` : result);
+      // Settings can contain unselected models that chat intentionally omits.
+      // While the initial Settings read is pending, compare like-for-like picker snapshots.
+      const hasBaseline = Object.keys(availableModels).length > 0;
+      const previous = hasBaseline ? catalogIds(availableModels) : before.ids;
+      const current = hasBaseline ? catalogIds(settings.grouped) : ids;
+      const added = [...current].filter(id => !previous.has(id)).length;
+      const summary = added ? `Added ${added} model${added === 1 ? '' : 's'}` : warning ? 'Partial scan' : 'No new models';
+      const result = current.size || ids.size
+        ? `${summary} · ${ids.size} available${current.size !== ids.size ? ' in chat' : ''}`
+        : 'No models found. Check your enabled providers.';
+      setMessage(warning ? `${result} · ${warning.trim()}` : result);
     } catch {
       setMessage('Could not detect models. Check your providers and try again.');
     } finally {

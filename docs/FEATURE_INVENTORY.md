@@ -55,7 +55,7 @@ Maintain this when notable capabilities are added, significantly expanded, or re
 
 Thirteen built-in provider lanes, plus any agent an extension contributes. Every lane runs on keys the user entered in Nimbalyst settings or on a CLI the user already logged into — no provider is read from the environment, and no lane is required for another to work.
 
-**Settings → Application → Agent Providers → Detect & Add AI Models** refreshes enabled providers, including project-specific OpenCode models, and updates the model picker while preserving hidden models and the current selection.
+**Settings → Application → Agent Providers → Detect & Add AI Models** checks Claude API and Claude Agent separately, refreshes the installed Codex catalog and project-specific OpenCode models, and updates Settings and chat without switching models or unhiding choices. The scan reports partial failures and retains the last successful results for the current app session.
 
 **Chat**
 

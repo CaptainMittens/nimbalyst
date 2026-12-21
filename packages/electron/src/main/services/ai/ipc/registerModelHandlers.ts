@@ -7,9 +7,11 @@ import { safeSend } from '.././aiServiceUtils';
 import { claudeCliSessionSupportsPlugins } from '.././claudeCliLauncherSingleton';
 import { resolveProviderEnabled } from '.././modelEnablementFilter';
 import { listEnabledModels } from '../enabledModelCatalog';
+import { discoverClaudeModels } from '../claudeModelDiscovery';
 import { installModelCatalogBroadcast } from '../modelMenuDiscovery';
 import { type AIServiceContext } from './AIServiceContext';
-import { ModelRegistry, ProviderFactory } from '@nimbalyst/runtime/ai/server';
+import { ProviderFactory } from '@nimbalyst/runtime/ai/server';
+import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
 import { type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
 import { BrowserWindow } from 'electron';
 
@@ -23,10 +25,7 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
   installModelCatalogBroadcast();
 
   // Get ALL available models for configuration UI.
-  safeHandle('ai:getAllModels', async (event) => {
-    // Clear cache to get fresh models
-    ModelRegistry.clearCache();
-
+  safeHandle('ai:getAllModels', async (event, options?: { discover?: boolean }) => {
     // Settings lists OpenCode's discovered models as checkboxes, so this read
     // is scoped to the sending window's project too -- see ai:getModels.
     const workspacePath = resolveActiveWorkspacePathForWindowId(
@@ -61,7 +60,15 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
       ...apiKeys,
       lmstudio_url: providerSettings['lmstudio']?.baseUrl || 'http://127.0.0.1:8234'
     };
-    const allModels = await ModelRegistry.getAllModels(modelsConfig, workspacePath, enabledSet);
+    const scanWarnings = new Set<string>();
+    const allModels = await ModelRegistry.getAllModels(modelsConfig, workspacePath, enabledSet, {
+      forceRefresh: true,
+      discoverClaude: options?.discover === true ? discoverClaudeModels : undefined,
+      onFallback: provider => scanWarnings.add(
+        provider === 'claude-code' ? 'Claude Agent' : provider === 'claude' ? 'Claude API'
+          : provider === 'openai-codex' ? 'Codex' : provider
+      ),
+    });
 
     // Append extension-contributed agent provider models (see ai:getModels).
     for (const agentEntry of getAgentProviderRegistry().list()) {
@@ -87,6 +94,7 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
     return {
       success: true,
       models: allModels,
+      scanWarnings: [...scanWarnings],
       grouped
     };
   });
