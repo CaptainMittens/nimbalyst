@@ -26,7 +26,7 @@
 - No new dependency. Each task has a Libraries line.
 - No new confirmation step, and no restriction that the spec does not name.
 - Each behavior change has a test that fails first. A step says so when a test only pins behavior that exists today.
-- Run one test file with `pnpm exec vitest --run <path>` from the repository root. Do not run the full suite. Task 10 runs the gate one time.
+- Run test files with `pnpm exec vitest --run <path>` from the repository root. One step may name 2 or 3 test files in one command. Never run the full suite. Task 10 runs the gate one time.
 - Tests live in `__tests__`. A test with no DOM starts with `// @vitest-environment node`. Extend the test file that the task names. Mock the narrowest module. Never mock or import the `@nimbalyst/runtime` barrel.
 - Each new or edited function, method, interface, type and constant gets the comment layout in `docs/TSDOC_ARGS_LAYOUT.md`. A test gets the summary line only.
 - Code comments and log text name GitHub issues as `#123`. Do not write a tracker key in code or in a commit message.
@@ -56,6 +56,7 @@ The spec leaves these points to the builder. The plan decides them. The owner ca
 7. A phone or parent answer starts its turn through the project window. With no window, the answer goes through the message queue with the drive reason `send-now`.
 8. The setting has one help sentence below its title.
 9. One limit stays as today: a parent session cannot answer a `PromptForUserInput` form.
+10. A parent-session late answer applies only to `claude-code` sessions (spec rule 1).
 
 ## File Structure
 
@@ -89,16 +90,16 @@ Task order:
 | 6 Late answers, desktop | 3 |
 | 7 Late answers, phone and parent | 6 |
 | 8 Stop and Cancel | 3, 7 |
-| 9 Setting and wiring | 2, 3 |
+| 9 Setting and wiring | 2, 3, 7 |
 | 10 Records, gate, live check | All |
 
 Until Task 9, no timer starts in the app, because nothing calls the wiring.
 
 ## Before Task 1
 
-- [ ] Create the branch `feat/session-wait-memory` in a new worktree from the current local `main`, with the `superpowers:using-git-worktrees` skill.
-- [ ] Bring the design and this plan into the branch: `git cherry-pick 0f58c2312`, then `git cherry-pick` the commit that `git log --format=%h -1 -- docs/superpowers/specs/2026-12-20-session-wait-memory-plan.md` prints on `feature/session-harness-dropdown`.
-- [ ] Run `pnpm install` in the worktree. Call `get_environment_info` before the first code change.
+- [x] Create the branch `feat/session-wait-memory` in a new worktree from the current local `main`, with the `superpowers:using-git-worktrees` skill. Done: the worktree `nimbalyst-wait-release` is on `feat/session-wait-memory`.
+- [x] Bring the design and this plan into the branch. Done: the worktree `nimbalyst-wait-release` on `feat/session-wait-memory` already holds the docs commits, so no cherry-pick is needed.
+- [x] Run `pnpm install` in the worktree. Call `get_environment_info` before the first code change. Done.
 
 ---
 
@@ -242,7 +243,19 @@ it('reports a tool call in flight to the wait-release check until its result com
 });
 ```
 
-In the same file, copy the test `'emits a bare complete when the turn is aborted mid-stream'` (line 837) as `'emits a bare complete and no error when a wait release closes the turn mid-stream'`. Replace its `provider.abort()` call with `provider.releaseWaitingTurn()` and keep its expectations.
+In the same file, turn the test `'emits a bare complete when the turn is aborted mid-stream'` (line 837) into an `it.each` over the two calls `abort` and `releaseWaitingTurn`. It runs the existing test body once for each call. Only the expectation about the stop count differs: `abort` counts one Stop, and `releaseWaitingTurn` counts none.
+
+```ts
+it.each([
+  ['abort', 1],
+  ['releaseWaitingTurn', 0],
+] as const)('emits a bare complete and no error when %s closes the turn mid-stream', async (call, stops) => {
+  // ...the existing body of the test, with `provider[call]()` in place of `provider.abort()`...
+  expect(provider.getStopCount()).toBe(stopsBefore + stops);
+});
+```
+
+Keep every other expectation of the existing body as it is. Read `stopsBefore` with `provider.getStopCount()` before the call.
 
 In `ClaudeCodeProvider.overlappingTurns.test.ts`, add this test after `'counts a Stop, but not the reset Send now does on a session with no turn'` (line 304):
 
@@ -342,8 +355,8 @@ const base = { minutes: 5, facts: QUIET, waitToolUseIds: ['q1'], livePromptCount
 describe('waitReleaseBlocker', () => {
   it('allows a turn that waits on nothing but its questions', () => {
     expect(waitReleaseBlocker(base)).toBeNull();
-    // Rule 4: a question call that Claude Code moved to the background is a running task with the id of the question. It is no longer a call in flight.
-    expect(waitReleaseBlocker({ ...base, facts: { ...QUIET, toolCallsInFlight: 0, runningTaskToolUseIds: ['q1'] } })).toBeNull();
+    // Rule 4: a question call that Claude Code moved to the background is a running task with the id of the question. The provider still counts that call as outstanding, so `toolCallsInFlight` stays 1.
+    expect(waitReleaseBlocker({ ...base, facts: { ...QUIET, toolCallsInFlight: 1, runningTaskToolUseIds: ['q1'] } })).toBeNull();
   });
 
   it.each([
@@ -356,7 +369,7 @@ describe('waitReleaseBlocker', () => {
     ['background work lives in the process', { facts: { ...QUIET, runningTaskToolUseIds: ['toolu_bash'] } }, true],
     ['a task with no tool-use id runs', { facts: { ...QUIET, runningTaskToolUseIds: [undefined] } }, true],
     ['another tool call runs', { facts: { ...QUIET, toolCallsInFlight: 2 } }, true],
-    ['a tool call runs beside a question that moved to the background', { facts: { ...QUIET, toolCallsInFlight: 1, runningTaskToolUseIds: ['q1'] } }, true],
+    ['a tool call runs beside a question that moved to the background', { facts: { ...QUIET, toolCallsInFlight: 2, runningTaskToolUseIds: ['q1'] } }, true],
     ['a newer question has not waited the full time', { youngestWaitMs: 4 * MIN }, true],
   ])('blocks when %s', (_name, change, retry) => {
     expect(waitReleaseBlocker({ ...base, ...change })).toEqual({ reason: expect.any(String), retry });
@@ -546,8 +559,10 @@ Expected: FAIL, the module `../waitRelease` does not exist.
 | 5 | `facts.pendingUserInteraction` | `true` |
 | 6 | `facts.teammateWork` | `true` |
 | 7 | An entry of `facts.runningTaskToolUseIds` is not in `waitToolUseIds` | `true` |
-| 8 | `facts.toolCallsInFlight` differs from the number of ids in `waitToolUseIds` that are not in `facts.runningTaskToolUseIds` | `true` |
+| 8 | `facts.toolCallsInFlight` differs from the length of `waitToolUseIds` (all question waits) | `true` |
 | 9 | `youngestWaitMs` is below `minutes * 60_000` | `true` |
+
+Rule 8 counts all question waits, also a question that Claude Code moved to the background. The provider keeps such a call counted as outstanding: `ClaudeCodeProvider.ts:1703` `if (isBackgroundAck) break;` runs before the decrement of `outstandingToolCalls`. Rule 7 stays: a running task blocks the release when its tool-use id is not in `waitToolUseIds`.
 
 The rest of the module:
 
@@ -594,7 +609,7 @@ it('leaves a released question answerable', () => {
 });
 ```
 
-A new `describe('wait release of an SDK question')` in the same file. Import `handleRequestUserInput` from `'../tools/interactiveToolHandlers'` and the three functions from `'../../services/ai/waitRelease'`. No test drives `handleRequestUserInput` today, so the file needs two more mocks for it:
+A new `describe('wait release of an SDK question')` in the same file. Import `handleRequestUserInput` from `'../tools/interactiveToolHandlers'`, `countPendingInteractiveWaiters` from `'../tools/interactivePromptFallback'` and the three functions from `'../../services/ai/waitRelease'`. No test drives `handleRequestUserInput` today, so the file needs two more mocks for it:
 
 - Add `resolveRequestUserInputPromptTargets: (id: string) => ({ promptId: id, waiterPromptIds: [id] })` to the `'../tools/codexToolCallResolver'` mock of the file.
 - Add `vi.mock('../../services/NotificationService', () => ({ notificationService: { showBlockedNotification: vi.fn() } }));`.
@@ -634,6 +649,8 @@ it.each([
     expect(isWaitReleased(sessionId)).toBe(true);
     expect(countLiveInteractivePrompts(sessionId)).toBe(0);
     expect(ipc.listenerCount(`${channel}:${sessionId}:q1`)).toBe(0);
+    // Only the form tool counts a pending waiter (`notePendingInteractiveWaiter`). The count must be back to 0.
+    if (channel === 'request-user-input-response') expect(countPendingInteractiveWaiters(sessionId)).toBe(0);
     // Review Focus 1: the process ends, and the tool server then reports the call as left.
     controller.abort();
     await tick();
@@ -703,7 +720,7 @@ Expected: the two release tests FAIL at `expect(isWaitReleased(sessionId)).toBe(
 
 - `interactivePromptAbandonment.ts`: add `'wait-released'` to `InteractivePromptSettleReason`. Leave `shouldTerminalizePrompt` as it is: it returns `false` for this reason on both question kinds.
 - In each of the two handlers, inside the promise and after `settle` exists: when `sessionId` is set and the session is not a CLI session, call `registerReleasableWait(sessionId, <the tool-use id of the call>, () => { void settle({ cancelled: true }, 'wait-release', 'wait-released'); })` and keep the function that it returns. The id is `questionId` in `askUserQuestionHandler.ts` and `promptId` in `interactiveToolHandlers.ts`.
-- In each `settle`: call the kept function for every reason. For the reason `'wait-released'`, do the teardown of the waiter (the keepalive detach, the turn unregistration, the liveness clear, the IPC listeners, the poll timer) and then return. Do not call `setSessionPendingPrompt(sessionId, false)`, do not send `ai:askUserQuestionAnswered` or `ai:requestUserInputResolved`, do not call `applyInteractivePromptSettleTurnState`, and do not call `resolve`.
+- In each `settle`: call the kept function for every reason. For the reason `'wait-released'`, do the teardown of the waiter (the keepalive detach, `clearPendingInteractiveWaiter(sessionKey)`, the turn unregistration, the liveness clear, the IPC listeners, the poll timer) and then return. In the form tool, the `wait-released` path returns only after `detachCall?.()` and `clearPendingInteractiveWaiter(sessionKey)` have run: they sit at the top of `settle` today (`interactiveToolHandlers.ts:1523-1524`). It returns before the marker writes and before `resolve`. The form tool has no turn unregistration. Do not call `setSessionPendingPrompt(sessionId, false)`, do not send `ai:askUserQuestionAnswered` or `ai:requestUserInputResolved`, do not call `applyInteractivePromptSettleTurnState`, and do not call `resolve`.
 - The form tool's `settle` writes these markers for each other reason today, also for `client-abandoned`. Do not change that. Only `wait-released` skips them.
 
 - [ ] **Step 4: Run the test to verify that it passes**
@@ -993,7 +1010,7 @@ Expected: the second new test FAILS at `expect(h.queued.size).toBe(0)`, because 
   3. Take the turn event: the `event` argument, or a stand-in from the project window of the configured lookup: `{ sender: window.webContents, senderFrame: window.webContents.mainFrame }`, as `queuedPromptDispatcher.ts:213` builds one. A destroyed window and a missing `workspacePath` count as no window.
   4. With an event: start the turn through the configured resume function inside `setImmediate`, and write an error to the log when it rejects, as the code does today.
   5. With no event: call `queueAnswerUntilTurnEnds` with the drive reason `send-now`.
-- `resumeWithLateAskUserQuestionAnswer` holds the steps of `registerAskUserQuestionAnswerHandler.ts:195-284` in the same order: return `'already-answered'` when `hasTerminalResult` is true; save the terminal result with `cancelled: false`; return `'saved'` for the provider `claude-code-cli`; build `[Resuming after answering a question]\n\n` plus one `question: answer` line for each answer; call `startLateAnswerTurn`; return `'resumed'`. Keep each log line and each comment of the moved code.
+- `resumeWithLateAskUserQuestionAnswer` holds the steps of `registerAskUserQuestionAnswerHandler.ts:195-284` in the same order: return `'already-answered'` when `hasTerminalResult` is true; save the terminal result with `cancelled: false`; return `'saved'` for the provider `claude-code-cli`; build `[Resuming after answering a question]\n\n` plus one `question: answer` line for each answer; call `startLateAnswerTurn`; return `'resumed'`. Keep each log line and each comment of the moved code. Moved code keeps its existing comments and log text verbatim, including old tracker keys. The Global Constraint against tracker keys binds new text only.
 - In `registerAskUserQuestionAnswerHandler.ts`, the branch becomes one call with the handler's `event`. Return `{ success: false, alreadyAnswered: true, error: "Question already answered" }` for `'already-answered'`, and `{ success: true }` for the other two results. The branch condition no longer needs `ctx.sendMessageHandler`.
 - In `settleOrphanedRequestUserInput`, replace the part after the `claude-code-cli` check (lines 181 to 213) with one `startLateAnswerTurn` call that passes `buildRequestUserInputResumeMessage(answers)` and the optional `event`.
 - In `registerInteractivePromptHandlers.ts:41`, pass the reason through: `(sessionId, workspacePath, reason = 'session-idle') => ctx.driveQueuedPrompts(sessionId, workspacePath, reason)`.
@@ -1034,7 +1051,7 @@ In `questionAnswerRouting.test.ts`: import `deliverMobilePromptResponse` from `'
 describe('a late answer from the phone', () => {
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   const projectWindow = { isDestroyed: () => false, webContents: { mainFrame: {} } };
-  const resume = vi.fn(async () => undefined);
+  const resume = vi.fn(async (_args: { message: string }) => undefined);
   const fromPhone = (promptType: 'ask_user_question' | 'request_user_input', ipcPayload: Record<string, unknown>) =>
     deliverMobilePromptResponse({
       promptType, sessionId: sid, waiterIds: ['toolu_q'],
@@ -1129,13 +1146,19 @@ describe('respondToInteractivePrompt and a question with no live waiter', () => 
     lateAnswer.mockResolvedValueOnce('already-answered');
     expect(await answer()).toEqual({ success: false, error: 'Question already answered' });
   });
+
+  it('starts no late-answer turn for a session of another provider', async () => { // spec rule 1
+    getSession.mockResolvedValue({ id: SESSION_ID, provider: 'openai-codex', workspacePath: '/ws' });
+    await answer();
+    expect(lateAnswer).not.toHaveBeenCalled();
+  });
 });
 ```
 
 - [ ] **Step 3: Run the tests to verify that they fail**
 
 Run: `pnpm exec vitest --run packages/electron/src/main/services/ai/__tests__/questionAnswerRouting.test.ts`, then the same command for `AIService.harnessAsk.test.ts`.
-Expected: the first three phone tests FAIL, because no turn starts and no row is queued. The fourth phone test passes. The first parent test FAILS with `{ success: false, error: 'Question not found' }`.
+Expected: the first three phone tests FAIL, because no turn starts and no row is queued. The fourth phone test passes. The first parent test FAILS with `{ success: false, error: 'Question not found' }`. The parent test for another provider passes before the change: it pins behavior that exists today.
 
 - [ ] **Step 4: Implement**
 
@@ -1146,7 +1169,7 @@ Expected: the first three phone tests FAIL, because no turn starts and no row is
   4. `ask_user_question`: call `resumeWithLateAskUserQuestionAnswer` with `questionId` and `answers` from the payload, and with no event.
   5. `request_user_input`: return when `hasTerminalResult(sessionId, promptId)` is true. Else call `settleOrphanedRequestUserInput` with `cancelled: false`, `respondedBy: 'mobile'` and no event.
   A throw from the late step goes to the log with `log.warn` and does not stop stage 4.
-- In `respondToInteractivePrompt`, in the question branch, before the final `return`: when `resolved`, `hasAskUserQuestionWaiter` and `hasSessionFallbackWaiter` are all `false` and the response is not cancelled, call `resumeWithLateAskUserQuestionAnswer({ sessionId, questionId: promptId, answers: response.answers || response, session })`. Return `{ success: false, error: 'Question already answered' }` for `'already-answered'`, and `{ success: true }` for the other two results.
+- In `respondToInteractivePrompt`, in the question branch, before the final `return`: when `resolved`, `hasAskUserQuestionWaiter` and `hasSessionFallbackWaiter` are all `false`, the response is not cancelled and the provider of the session is `claude-code`, call `resumeWithLateAskUserQuestionAnswer({ sessionId, questionId: promptId, answers: response.answers || response, session })`. Return `{ success: false, error: 'Question already answered' }` for `'already-answered'`, and `{ success: true }` for the other two results. For a session of another provider, the late-answer call does not run, and the branch keeps its behavior of today.
 - In the `AIService` constructor, next to `subscribeProviderSettingsInvalidation(...)` (line 255), call `configureLateAnswerWindow((workspacePath) => findWindowByWorkspace(workspacePath))`. The arrow reads the import only at the time of use, so a test that builds `AIService` with a partial `WindowManager` mock needs no change.
 
 - [ ] **Step 5: Run the tests to verify that they pass**
@@ -1289,7 +1312,7 @@ it('holds the wait release time: 5 by default, and the four values only', async 
 });
 ```
 
-In `ExternalSessionFollowSetting.test.tsx`, add these lines before the `} finally {` of the test in that file:
+In `ExternalSessionFollowSetting.test.tsx`, add a new `it('persists the wait release minutes in Agent Features', ...)` in that file. Do not append to the existing test. Reuse the setup and the cleanup (the `try` and `} finally {` layout) of the existing test in that file. The new `it` holds these assertions:
 
 ```ts
 // Wait release: the control writes the minutes as a number, and 0 means Never.
@@ -1487,7 +1510,7 @@ Report the gate result, the live check result and each step that did not pass. S
 
 ## Known risks
 
-1. Claude Code can move a long tool call to the background. The spec leaves open what Claude Code does with a question call after 120 seconds, and the author did not observe that step. The check in Task 3 allows such a call only when its task carries the tool-use id of the question, and only when the provider no longer counts the call as a call in flight. If Claude Code acts in another way, the check blocks each release. That result is safe, and the feature then frees no memory. Task 1 records what Claude Code does.
+1. Claude Code can move a long tool call to the background. The spike (Task 1, "Spike result" block) observed that Claude Code left the call in flight past 120 seconds. The move to the background was not observed. If it happens, the provider still counts the call as outstanding (`ClaudeCodeProvider.ts:1703`), so rule 8 of the check in Task 3 passes, and rule 7 allows the task only when it carries the tool-use id of the question. If Claude Code acts in another way, the check blocks each release. That result is safe, and the feature then frees no memory.
 2. The spike in Task 1 runs against the SDK, not against the provider class. The live check in Task 10 is the first run of the full path. Its wait of 5 minutes is longer than 120 seconds, so the live check also covers a release after the model's turn ended.
 3. A user who sends a message in the short time while a released turn unwinds starts a turn that overlaps the old one. The plan adds no guard for that case: the provider already handles a new turn over an old turn.
 4. A phone answer for a project with no open window goes through the message queue. A paused queue holds that answer until the queue runs again.
