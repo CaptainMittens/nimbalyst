@@ -88,3 +88,34 @@ describe('ClaudeCodeProvider background task reaping', () => {
     expect(state.activeTasks.get('done')?.status).toBe('completed');
   });
 });
+
+describe('ClaudeCodeProvider wait release facts', () => {
+  type WaitInternals = {
+    leadQuery: unknown;
+    liveTurnState: { outstandingToolCalls: number } | null;
+    activeTasks: Map<string, { taskId: string; description: string; status: string; toolUseId?: string }>;
+    launchedShellsAwaitingStart: Set<string>;
+  };
+
+  // Reports no facts when no process lives
+  it('reports no facts when no process lives', () => {
+    expect(new ClaudeCodeProvider().getWaitReleaseFacts()).toBeNull();
+  });
+
+  // Reports the tool calls in flight and the tool-use id of each running task
+  it('reports the tool calls in flight and the tool-use id of each running task', () => {
+    const provider = new ClaudeCodeProvider();
+    const state = provider as unknown as WaitInternals;
+    state.leadQuery = {};
+    state.liveTurnState = { outstandingToolCalls: 2 };
+    state.activeTasks.set('t1', { taskId: 't1', description: 'question', status: 'running', toolUseId: 'toolu_q' });
+    state.activeTasks.set('t2', { taskId: 't2', description: 'done', status: 'completed', toolUseId: 'toolu_x' });
+    state.launchedShellsAwaitingStart.add('b7launched');
+    expect(provider.getWaitReleaseFacts()).toEqual({
+      toolCallsInFlight: 2,
+      runningTaskToolUseIds: ['toolu_q', undefined],
+      pendingUserInteraction: false,
+      teammateWork: false,
+    });
+  });
+});

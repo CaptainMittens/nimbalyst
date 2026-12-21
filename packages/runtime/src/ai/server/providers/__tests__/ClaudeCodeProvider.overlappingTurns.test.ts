@@ -310,6 +310,16 @@ describe('overlapping ClaudeCodeProvider turns', () => {
     expect(provider.getStopCount()).toBe(before + 1);
   });
 
+  // Closes a waiting turn for a wait release without a Stop count
+  it('closes a waiting turn for a wait release without a Stop count', async () => {
+    const provider = await makeProvider();
+    const before = provider.getStopCount();
+    provider.releaseWaitingTurn();
+    expect(provider.getStopCount()).toBe(before);
+    provider.abort();
+    expect(provider.getStopCount()).toBe(before + 1);
+  });
+
   it('hard Stop stays responsive when an SDK interrupt acknowledgement is pending', async () => {
     const provider = await makeProvider();
     let acknowledge!: () => void;

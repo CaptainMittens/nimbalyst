@@ -219,6 +219,28 @@ interface CanUseToolContext {
 /** How long the SDK may take to pick up a steered message before it is withdrawn (#1978). */
 const STEER_DELIVERY_TIMEOUT_MS = 2_000;
 
+/**
+ * Holds what the wait-release check needs to know about the live process
+ *
+ * Attributes:
+ *     toolCallsInFlight::number
+ *         The tool calls of the live turn that have no result yet. A call that
+ *         the harness moved to the background still counts.
+ *     runningTaskToolUseIds::Array<string | undefined>
+ *         One entry for each running task, and one `undefined` for each shell
+ *         that was launched and has not reported its start.
+ *     pendingUserInteraction::boolean
+ *         True while a question, a permission or a plan confirmation waits.
+ *     teammateWork::boolean
+ *         True while a teammate works or a teammate message waits.
+ */
+export interface WaitReleaseFacts {
+  toolCallsInFlight: number;
+  runningTaskToolUseIds: Array<string | undefined>;
+  pendingUserInteraction: boolean;
+  teammateWork: boolean;
+}
+
 export class ClaudeCodeProvider extends BaseAgentProvider {
   private currentMode?: 'planning' | 'agent' | 'auto'; // Track session mode for prompt customization and tool filtering
   // The mode the UI asked for, before the bypass-all -> auto classifier upgrade.
@@ -348,6 +370,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   // so closing it would kill them (V1-20).
   private launchedShellsAwaitingStart = new Set<string>();
   private abortIsTurnlessInterrupt = false;
+  // The state of the turn that runs now, for getWaitReleaseFacts. Null between turns.
+  private liveTurnState: { outstandingToolCalls: number } | null = null;
   // The live CLI's own report of whether it is working (session_state_changed,
   // emitted because sdkOptionsBuilder sets CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS).
   // `seen` stays false for a CLI that does not send it. `afterNotification` is
@@ -833,6 +857,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     // reference (see turnState.ts). `state.originalMessage` is the caller's
     // message before the rewrites below; the crash-retry path replays it (#1361).
     const state = createTurnState({ startTime, hideMessages, originalMessage: message });
+    this.liveTurnState = state;
 
     // Session mode (incl. the trust-level upgrade) and the worktree-aware paths.
     // Track session mode for MCP server configuration and tool filtering.
@@ -2155,6 +2180,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         return;
       }
     } finally {
+      if (this.liveTurnState === state) this.liveTurnState = null;
       const handingOff = this.drainExitCause === 'handoff' && this.drainHandoff && !this.drainHandoff.cancelled;
       if (!handingOff && mcpAppCapture) {
         if (turnController?.signal.aborted || this.drainExitCause === 'aborted' || this.drainExitCause === 'iterator-error' ||
@@ -2299,6 +2325,42 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
    */
   public getStopCount(): number {
     return this.stopCount;
+  }
+
+  /**
+   * Reads what the wait-release check needs from the live process
+   *
+   * Returns:
+   *     WaitReleaseFacts | null
+   *         The facts of the live process. `null` when no process lives.
+   */
+  public getWaitReleaseFacts(): WaitReleaseFacts | null {
+    if (this.leadQuery === null) return null;
+    const runningTaskToolUseIds: Array<string | undefined> = [];
+    for (const task of this.activeTasks.values()) {
+      if (task.status === 'running') runningTaskToolUseIds.push(task.toolUseId);
+    }
+    for (let i = 0; i < this.launchedShellsAwaitingStart.size; i++) runningTaskToolUseIds.push(undefined);
+    return {
+      toolCallsInFlight: this.liveTurnState?.outstandingToolCalls ?? 0,
+      runningTaskToolUseIds,
+      pendingUserInteraction: this.hasPendingUserInteraction(),
+      teammateWork: this.hasActiveTeammates() || this.teammateIdleMessagePending || this.adoptionPending,
+    };
+  }
+
+  /**
+   * Closes the process of a turn that waits for an answer, with no Stop count
+   *
+   * A wait release is not a Stop, so the host keeps its background-result wakes.
+   */
+  public releaseWaitingTurn(): void {
+    this.abortIsTurnlessInterrupt = true;
+    try {
+      this.abort();
+    } finally {
+      this.abortIsTurnlessInterrupt = false;
+    }
   }
 
   abort(): void {
