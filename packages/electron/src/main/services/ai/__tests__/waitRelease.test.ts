@@ -52,6 +52,7 @@ describe('wait release', () => {
     vi.useFakeTimers();
     vi.clearAllMocks();
     deps.closeProcess.mockImplementation(() => {});
+    deps.setNotStreaming.mockImplementation(() => {});
     facts = QUIET;
     minutes = 5;
     configureWaitRelease(deps);
@@ -148,6 +149,46 @@ describe('wait release', () => {
     expect(settle).not.toHaveBeenCalled();
     expect(deps.setNotStreaming).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it('still settles the waits and writes the release line when setNotStreaming throws', () => {
+    deps.setNotStreaming.mockImplementation(() => { throw new Error('flag failed'); });
+    wait('s15');
+    vi.advanceTimersByTime(5 * MIN);
+    expect(isWaitReleased('s15')).toBe(true);
+    expect(settle).toHaveBeenCalledWith('q1');
+    expect(vi.getTimerCount()).toBe(0);
+    expect(deps.log).toHaveBeenCalledWith(expect.stringContaining('flag failed'));
+    expect(deps.log).toHaveBeenCalledWith('[WaitRelease] Released session s15 after 5 minutes');
+  });
+
+  it('logs and checks again after a full wait when the facts hook throws', () => {
+    deps.facts.mockImplementationOnce(() => { throw new Error('facts failed'); });
+    wait('s16');
+    vi.advanceTimersByTime(5 * MIN);
+    expect(deps.closeProcess).not.toHaveBeenCalled();
+    expect(deps.log).toHaveBeenCalledWith(expect.stringContaining('facts failed'));
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(5 * MIN);
+    expect(deps.closeProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts no timer and does not throw when the setting hook throws', () => {
+    deps.minutes.mockImplementationOnce(() => { throw new Error('setting failed'); });
+    expect(() => wait('s18')).not.toThrow();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(deps.log).toHaveBeenCalledWith(expect.stringContaining('setting failed'));
+  });
+
+  it('settles the other waits when one settle hook throws', () => {
+    facts = { ...QUIET, toolCallsInFlight: 2 };
+    noteLiveInteractivePrompt('s17');
+    registerReleasableWait('s17', 'q1', () => { clearLiveInteractivePrompt('s17'); throw new Error('settle failed'); });
+    wait('s17', 'q2');
+    vi.advanceTimersByTime(5 * MIN);
+    expect(settle.mock.calls).toEqual([['q2']]);
+    expect(deps.log).toHaveBeenCalledWith(expect.stringContaining('Could not settle question q1'));
+    expect(deps.log).toHaveBeenCalledWith('[WaitRelease] Released session s17 after 5 minutes');
   });
 
   it('keeps the mark until a turn start clears it', () => {

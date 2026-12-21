@@ -166,8 +166,16 @@ function stopTimer(wait: PendingWait): void {
  *         The wait that gets the timer.
  */
 function startTimer(sessionId: string, wait: PendingWait): void {
-  const minutes = currentDeps?.minutes() ?? 0;
-  if (!currentDeps || !(minutes > 0)) return;
+  const deps = currentDeps;
+  if (!deps) return;
+  let minutes: number;
+  try {
+    minutes = deps.minutes();
+  } catch (error) {
+    deps.log(`[WaitRelease] Could not read the setting for session ${sessionId}: ${String(error)}`);
+    return;
+  }
+  if (!(minutes > 0)) return;
   stopTimer(wait);
   wait.timer = setTimeout(() => onTimerEnd(sessionId, wait), minutes * MS_PER_MINUTE);
 }
@@ -215,13 +223,20 @@ function onTimerEnd(sessionId: string, wait: PendingWait): void {
   const waits = pendingWaits.get(sessionId);
   if (!deps || !waits || !waits.includes(wait)) return;
   const now = Date.now();
-  const blocker = waitReleaseBlocker({
-    minutes: deps.minutes(),
-    facts: deps.facts(sessionId),
-    waitToolUseIds: waits.map((entry) => entry.toolUseId),
-    livePromptCount: countLiveInteractivePrompts(sessionId),
-    youngestWaitMs: now - Math.max(...waits.map((entry) => entry.startedAt)),
-  });
+  let blocker: WaitReleaseBlocker | null;
+  try {
+    blocker = waitReleaseBlocker({
+      minutes: deps.minutes(),
+      facts: deps.facts(sessionId),
+      waitToolUseIds: waits.map((entry) => entry.toolUseId),
+      livePromptCount: countLiveInteractivePrompts(sessionId),
+      youngestWaitMs: now - Math.max(...waits.map((entry) => entry.startedAt)),
+    });
+  } catch (error) {
+    deps.log(`[WaitRelease] Could not check session ${sessionId}: ${String(error)}`);
+    startTimer(sessionId, wait);
+    return;
+  }
   if (blocker) {
     if (blocker.retry) startTimer(sessionId, wait);
     return;
@@ -259,7 +274,11 @@ function releaseSession(
   }
   releasedSessions.add(sessionId);
   startUnwindWait(sessionId);
-  deps.setNotStreaming(sessionId);
+  try {
+    deps.setNotStreaming(sessionId);
+  } catch (error) {
+    deps.log(`[WaitRelease] Could not clear the streaming flag of ${sessionId}: ${String(error)}`);
+  }
   pendingWaits.delete(sessionId);
   waits.forEach(stopTimer);
   const minutes = Math.round((now - Math.min(...waits.map((entry) => entry.startedAt))) / MS_PER_MINUTE);
