@@ -54,6 +54,16 @@ export function parseCodexModelListPage(result: unknown): { models: CodexCatalog
       ? item.supportedReasoningEfforts.map(option => option?.reasoningEffort)
       : [];
     const effortLevels = EFFORT_LEVELS.map(level => level.key).filter(key => efforts.includes(key));
+    // A newer codex can list levels that the app does not know. The row leaves
+    // them out, and the log says which model listed which level.
+    const kept = new Set<string>(effortLevels);
+    const dropped = new Set<string>(efforts.filter(effort => typeof effort === 'string' && effort !== '' && !kept.has(effort)));
+    if (dropped.size > 0) {
+      console.warn(
+        '[CODEX][MODELS]',
+        `model/list: ${id} lists effort levels that the app does not know (${[...dropped].join(', ')}). The picker leaves them out.`
+      );
+    }
     const supportsCodexFast = Array.isArray(item.serviceTiers)
       ? item.serviceTiers.some(tier => tier?.id === 'priority')
       : Array.isArray(item.additionalSpeedTiers) && item.additionalSpeedTiers.includes('fast');

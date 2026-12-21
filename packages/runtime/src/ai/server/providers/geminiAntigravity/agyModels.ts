@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { scrubProviderApiKeys } from '../../providerApiKeyScrub';
+import type { DetectedModelRecord } from '../../modelCatalog/types';
 import type { AIModel } from '../../types';
 import { EFFORT_LEVELS, type EffortLevel } from '../../effortLevels';
 import { AGY_EFFORT_SUFFIX } from '../../agentCapabilities';
@@ -129,6 +130,47 @@ export function parseAgyModels(output: string): AIModel[] {
   return [...models.values()];
 }
 
+/** `agy models` gets this long to answer. The process is killed after it. */
+export const AGY_MODELS_TIMEOUT_MS = 10_000;
+
+const AGY_ROW_PREFIX = 'antigravity-gemini-agent:agy/';
+
+/** The row that starts agy on its own default model. Every Gemini list begins with it. */
+export function agyDefaultModel(): AIModel {
+  return {
+    id: 'antigravity-gemini-agent:agy/default',
+    name: 'Antigravity CLI (default model)',
+    provider: 'antigravity-gemini-agent',
+  };
+}
+
+/** What a saved list keeps of one row that `parseAgyModels` built. */
+export function agyRecordFromRow(row: AIModel): DetectedModelRecord {
+  return {
+    rowId: row.id,
+    model: row.id.slice(AGY_ROW_PREFIX.length),
+    displayName: row.name,
+    ...(row.effortLevels ? { effortLevels: row.effortLevels } : {}),
+  };
+}
+
+/** The picker row for a record. It equals the row that `parseAgyModels` built. */
+export function agyRowFromRecord(record: DetectedModelRecord): AIModel {
+  const effortLevels = EFFORT_LEVELS.map(entry => entry.key).filter(key => record.effortLevels?.includes(key));
+  return {
+    id: record.rowId,
+    name: record.displayName,
+    provider: 'antigravity-gemini-agent',
+    ...(effortLevels.length > 0 ? { effortLevels } : {}),
+  };
+}
+
+/**
+ * The models that `agy models` reports, after the family collapse. The default
+ * row (`agyDefaultModel`) is not one of them. A failed call rejects with the
+ * error from `execFile`, as it is: its `killed` and `code` tell a timeout from an
+ * exit with an error. The caller says what the failure means.
+ */
 export function listAgyModels(
   command: string,
   env: NodeJS.ProcessEnv,
@@ -143,23 +185,13 @@ export function listAgyModels(
     }
   }
 
-  const defaultModel: AIModel = {
-    id: 'antigravity-gemini-agent:agy/default',
-    name: 'Antigravity CLI (default model)',
-    provider: 'antigravity-gemini-agent',
-  };
   const promise = (async () => {
-    try {
-      const { stdout } = await exec(command, ['models'], {
-        timeout: 10000,
-        windowsHide: true,
-        env: childEnv,
-      });
-      return [defaultModel, ...parseAgyModels(stdout)];
-    } catch {
-      // A fresh installation may require login before listing account models.
-    }
-    return [defaultModel];
+    const { stdout } = await exec(command, ['models'], {
+      timeout: AGY_MODELS_TIMEOUT_MS,
+      windowsHide: true,
+      env: childEnv,
+    });
+    return parseAgyModels(stdout);
   })().finally(() => {
     inFlightAgyModelListings.delete(listing);
   });

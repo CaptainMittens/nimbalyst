@@ -15,6 +15,8 @@ export interface DetectedModelRecord {
   /** Claude alias rows only: the model id the alias points at now. */
   resolvedModel?: string;
   effortLevels?: string[];
+  /** Codex rows only: the tool lists a fast service tier for the model. */
+  supportsCodexFast?: boolean;
 }
 
 /** The last good list for one provider, as the store keeps it. */

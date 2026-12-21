@@ -24,6 +24,7 @@ const detectedModelRecordSchema = z.object({
   description: z.string().optional(),
   resolvedModel: z.string().optional(),
   effortLevels: z.array(z.string()).optional(),
+  supportsCodexFast: z.boolean().optional(),
 });
 
 /** A record with another `version` fails the check, so it counts as "no saved list". */
