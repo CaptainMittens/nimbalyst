@@ -23,8 +23,9 @@ const mocks = vi.hoisted(() => ({
   startTurn: vi.fn(),
   isStopped: (_id: string): boolean => false,
   providerFactory: { getProvider: vi.fn(), createProvider: vi.fn() },
+  endReleasedWait: vi.fn(async (id: string) => mocks.released.delete(id)),
   stateManager: {
-    startSession: vi.fn(), updateActivity: vi.fn(), endSession: vi.fn(),
+    startSession: vi.fn(), updateActivity: vi.fn(), endSession: vi.fn(), interruptSession: vi.fn(),
     isSessionActive: vi.fn(() => false), getSessionState: vi.fn(() => undefined),
   },
 }));
@@ -91,6 +92,7 @@ vi.mock('../../RepositoryManager', () => ({
 vi.mock('../waitRelease', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../waitRelease')>()),
   isWaitReleased: (id: string) => mocks.released.has(id),
+  endReleasedWait: mocks.endReleasedWait,
 }));
 vi.mock('../queuedPromptDispatcher', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../queuedPromptDispatcher')>()),
@@ -360,5 +362,13 @@ describe('harness stop and resume', () => {
     expect(options.isLeadTurnPending()).toBe(false);
     mocks.released.add('s1');
     expect(options.isLeadTurnPending()).toBe(true);
+  });
+
+  it('14 Stop ends a released wait with one idle step', async () => { // spec test 14
+    mocks.released.add('s1');
+    const ai = Object.create(AIService.prototype);
+    await ai.forceSessionIdleOnCancel('s1');
+    expect(mocks.endReleasedWait).toHaveBeenCalledWith('s1');
+    expect(mocks.stateManager.interruptSession).not.toHaveBeenCalled();
   });
 });

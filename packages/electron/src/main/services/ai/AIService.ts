@@ -110,7 +110,7 @@ import { dispatchQueuedPromptToClaudeCli } from './claudeCliQueueDispatch';
 import { publishQueuedPromptClaim } from './queuedPromptClaimEvents';
 import { broadcastStoppedPrompts } from './stopSessionQueuedWork';
 import { canDispatchIntoDrain, isLeadTurnPending } from './drainFollowUp';
-import { isWaitReleased } from './waitRelease';
+import { endReleasedWait, isWaitReleased } from './waitRelease';
 import { configureLateAnswerWindow, resumeWithLateAskUserQuestionAnswer } from './requestUserInputOrphanedAnswer';
 import { hasLiveInteractivePrompt } from '../../mcp/tools/interactivePromptLiveness';
 import { isCommitProposalInFlight } from '@nimbalyst/runtime/ai/server/commitProposalInFlight';
@@ -552,9 +552,17 @@ export class AIService {
    * `running`, so the renderer's 15s processing reconcile puts the spinner back
    * a few seconds after every click. Clearing the state here means one click
    * always stops the session, whichever way the turn ended.
+   *
+   * A released session has no turn and no process. Its Stop ends the wait with one
+   * idle step and does nothing more.
+   *
+   * Args:
+   *     sessionId::string
+   *         The session that the user stopped.
    */
   private async forceSessionIdleOnCancel(sessionId: string): Promise<void> {
     try {
+      if (await endReleasedWait(sessionId)) return;
       const stateManager = getSessionStateManager();
       if (!shouldForceIdleOnCancel(stateManager.getSessionState(sessionId))) return;
       await stateManager.interruptSession(sessionId);
@@ -945,6 +953,12 @@ export class AIService {
         return outcome === 'already-answered'
           ? { success: false, error: 'Question already answered' }
           : { success: true };
+      }
+
+      // A cancel that no live waiter took ends the wait of a released session.
+      // It does nothing for a session with no release mark.
+      if (!resolved && !hasAskUserQuestionWaiter && !hasSessionFallbackWaiter && response.cancelled) {
+        await endReleasedWait(sessionId);
       }
 
       return resolved || hasAskUserQuestionWaiter || hasSessionFallbackWaiter || hasPersistedQuestionRequest

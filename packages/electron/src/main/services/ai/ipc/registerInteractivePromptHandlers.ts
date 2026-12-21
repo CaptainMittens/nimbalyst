@@ -4,6 +4,7 @@ import { registerAskUserQuestionAnswerHandler } from './registerAskUserQuestionA
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { configureCodexQuestionDelivery, deliverCodexQuestionAnswer } from '../codexQuestionDelivery';
 import { configureRequestUserInputResume } from '../requestUserInputOrphanedAnswer';
+import { endReleasedWait } from '../waitRelease';
 import { TrayManager } from '../../../tray/TrayManager';
 import { safeHandle } from '../../../utils/ipcRegistry';
 import { logger } from '../../../utils/logger';
@@ -228,6 +229,8 @@ export function registerInteractivePromptHandlers(ctx: AIServiceContext): void {
         answers: {},
         cancelled: true,
       });
+      // A released session has no process left. The cancel ends its wait with one idle step.
+      await endReleasedWait(resolvedSessionId);
       return { success: true, staleCleared: true };
     }
 

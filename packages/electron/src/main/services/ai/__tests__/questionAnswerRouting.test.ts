@@ -88,10 +88,10 @@ vi.mock('../../RepositoryManager', () => ({
 
 import { registerSessionPromptResponseHandler } from '../../../ipc/sessionPromptResponseHandler';
 import { registerAskUserQuestionAnswerHandler } from '../ipc/registerAskUserQuestionAnswerHandler';
-import { configureLateAnswerWindow, configureRequestUserInputResume, LATE_ANSWER_PREAMBLE, takeLateAnswersForRunningTurn } from '../requestUserInputOrphanedAnswer';
+import { configureLateAnswerWindow, configureRequestUserInputResume, LATE_ANSWER_PREAMBLE, settleOrphanedRequestUserInput, takeLateAnswersForRunningTurn } from '../requestUserInputOrphanedAnswer';
 import { deliverMobilePromptResponse } from '../MobilePromptDelivery';
 import { registerInteractivePromptHandlers } from '../ipc/registerInteractivePromptHandlers';
-import { configureWaitRelease, noteReleasedTurnUnwound, registerReleasableWait, resetWaitRelease } from '../waitRelease';
+import { configureWaitRelease, endReleasedWait, isWaitReleased, noteReleasedTurnUnwound, registerReleasableWait, resetWaitRelease } from '../waitRelease';
 import { clearLiveInteractivePrompt, noteLiveInteractivePrompt } from '../../../mcp/tools/interactivePromptLiveness';
 import { openPrompt } from '../openPromptRegistry';
 import { setSessionPendingPrompt } from '../pendingPromptPersistence';
@@ -520,5 +520,43 @@ describe('a late answer from the phone', () => {
     await settle();
     expect(resume).not.toHaveBeenCalled();
     expect(h.rows).toEqual([]);
+  });
+});
+
+describe('Stop and Cancel on a released session', () => {
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  it('sets the session idle when the user cancels its question card', async () => { // Review Focus 2
+    const { setIdle } = releaseSession();
+    registerInteractivePromptHandlers({ sendMessageHandler: vi.fn(), publishQueueStateToSync: vi.fn(async () => {}), driveQueuedPrompts: drive } as any);
+    expect(await h.handlers.get('claude-code:cancel-question')!({}, { questionId: 'toolu_q', sessionId: sid })).toEqual({ success: true, staleCleared: true });
+    expect(setIdle).toHaveBeenCalledWith(sid);
+    expect(isWaitReleased(sid)).toBe(false);
+  });
+
+  it('sets the session idle when the user cancels its form', async () => {
+    const { setIdle } = releaseSession();
+    await settleOrphanedRequestUserInput({ sessionId: sid, promptId: 'toolu_q', answers: {}, cancelled: true, respondedBy: 'desktop', session: { provider: 'claude-code', workspacePath: '/ws' } });
+    expect(setIdle).toHaveBeenCalledWith(sid);
+  });
+
+  it('sets the session idle when the phone cancels its question', async () => {
+    const { setIdle } = releaseSession();
+    const cancel = { questionId: 'toolu_q', answers: {}, cancelled: true, respondedBy: 'mobile' };
+    await deliverMobilePromptResponse({
+      promptType: 'ask_user_question', sessionId: sid, waiterIds: ['toolu_q'],
+      mcpChannel: (id, waiterId) => `ask-user-question-response:${id}:${waiterId}`,
+      ipcPayload: cancel, dbRecord: { type: 'ask_user_question_response', ...cancel }, notify: vi.fn(),
+    });
+    expect(setIdle).toHaveBeenCalledWith(sid);
+  });
+
+  it('keeps the card answerable after a Stop', async () => { // spec test 14
+    releaseSession();
+    expect(await endReleasedWait(sid)).toBe(true);
+    const sendMessageHandler = vi.fn();
+    expect(await answerQuestion(sendMessageHandler, 'toolu_q')).toEqual({ success: true });
+    await settle();
+    expect(sendMessageHandler).toHaveBeenCalledTimes(1);
   });
 });

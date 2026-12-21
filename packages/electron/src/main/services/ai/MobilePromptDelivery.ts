@@ -34,6 +34,7 @@ import {
   resumeWithLateAskUserQuestionAnswer,
   settleOrphanedRequestUserInput,
 } from './requestUserInputOrphanedAnswer';
+import { endReleasedWait } from './waitRelease';
 import { logger } from '../../utils/logger';
 
 const log = logger.ai;
@@ -111,11 +112,15 @@ export interface MobilePromptDeliveryDescriptor {
 /**
  * Starts one new turn for an answer that no live waiter took
  *
+ * A cancelled answer starts no turn. It ends the wait of a released session
+ * with one idle step.
+ *
  * Args:
  *     descriptor::MobilePromptDeliveryDescriptor
  *         The delivery of the answer. Only `ask_user_question` and
- *         `request_user_input` with a payload that is not cancelled, on a
- *         session of the `claude-code` provider, start a turn.
+ *         `request_user_input` on a session of the `claude-code` provider act.
+ *         A payload that is not cancelled starts a turn. A cancelled payload
+ *         ends the released wait.
  *
  * Returns:
  *     Promise<void>
@@ -124,10 +129,14 @@ export interface MobilePromptDeliveryDescriptor {
 async function settleLateMobileAnswer(descriptor: MobilePromptDeliveryDescriptor): Promise<void> {
   const { promptType, sessionId, ipcPayload: payload } = descriptor;
   if (promptType !== 'ask_user_question' && promptType !== 'request_user_input') return;
-  if (!payload || payload.cancelled === true) return;
+  if (!payload) return;
   const session = await AISessionsRepository.get(sessionId);
   // Only a `claude-code` session has a released process; other providers keep their old path.
   if (!session || session.provider !== 'claude-code') return;
+  if (payload.cancelled === true) {
+    await endReleasedWait(sessionId);
+    return;
+  }
 
   if (promptType === 'ask_user_question') {
     await resumeWithLateAskUserQuestionAnswer({

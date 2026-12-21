@@ -24,7 +24,7 @@ import {
 } from './askUserQuestionFallbackResolution';
 import { isLeadTurnPending } from './drainFollowUp';
 import { hasPersistedTerminalResult } from './questionTerminalResultLookup';
-import { whenWaitReleaseSettles } from './waitRelease';
+import { endReleasedWait, whenWaitReleaseSettles } from './waitRelease';
 import { hasLiveInteractivePrompt } from '../../mcp/tools/interactivePromptLiveness';
 import { getQueuedPromptsStore } from '../RepositoryManager';
 import type { QueuedPrompt } from '../PGLiteQueuedPromptsStore';
@@ -349,6 +349,16 @@ export function buildRequestUserInputResumeMessage(answers: Record<string, unkno
   return `[Resuming after the user submitted a PromptForUserInput form]\n\n${JSON.stringify({ answers }, null, 2)}`;
 }
 
+/**
+ * Saves the result of a form that no live waiter holds, then resumes or ends the wait
+ *
+ * A cancelled form ends the wait of a released session with one idle step.
+ * A form that is not cancelled starts one new turn for a `claude-code` session.
+ *
+ * Args:
+ *     `args::{ event?: Electron.IpcMainInvokeEvent; sessionId: string; promptId: string; answers: Record<string, unknown>; cancelled: boolean; respondedBy: 'desktop' | 'mobile'; session: { provider: string; workspacePath?: string } | null }`
+ *         The form, its answers, who answered and the session record.
+ */
 export async function settleOrphanedRequestUserInput(args: {
   event?: Electron.IpcMainInvokeEvent;
   sessionId: string;
@@ -363,7 +373,11 @@ export async function settleOrphanedRequestUserInput(args: {
   // Terminalize before resuming so the resumed turn cannot see an open form.
   await persistInteractivePromptTerminalResult({ sessionId, questionId: promptId, answers, cancelled, respondedBy });
 
-  if (cancelled) return;
+  if (cancelled) {
+    // A cancelled form on a released session ends its wait with one idle step.
+    await endReleasedWait(sessionId);
+    return;
+  }
   if (!session) {
     console.warn(`[SessionHandlers] Session not found for orphaned PromptForUserInput answer: ${sessionId}`);
     return;
