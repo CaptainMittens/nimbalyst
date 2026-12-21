@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   pushChange: vi.fn(),
   released: new Set<string>(),
+  send: vi.fn(),
   unwound: vi.fn(),
   tryDispatch: vi.fn(async () => false),
   requestQueueDrive: vi.fn(),
@@ -314,7 +315,7 @@ async function runTurn(options: {
   };
 
   await new MessageStreamingHandler(service as never).handle(
-    { sender: { id: 7, isDestroyed: vi.fn(() => false), send: vi.fn() } } as never,
+    { sender: { id: 7, isDestroyed: vi.fn(() => false), send: mocks.send } } as never,
     "Prompt",
     undefined,
     options.session.id as string,
@@ -639,6 +640,40 @@ describe('a wait release is not a turn end', () => {
     } finally {
       vi.mocked(shouldSettleUnterminatedTurn).mockReturnValue(false);
     }
+  });
+
+  /** Lists the payloads that the turn sent to the renderer on a channel */
+  const sentOn = (channel: string) => mocks.send.mock.calls.filter(([name]) => name === channel).map(([, payload]) => payload);
+
+  it('sends a released completion with waitReleased, and a normal one without it', async () => {
+    await turn(new ReleasedProvider([complete]));
+    expect(sentOn('ai:streamResponse')).toContainEqual(expect.objectContaining({ isComplete: true, waitReleased: true }));
+    mocks.send.mockClear();
+    mocks.released.clear();
+    await turn(new RecordingProvider([complete]));
+    const done = sentOn('ai:streamResponse').filter((payload: any) => payload.isComplete);
+    expect(done).toHaveLength(1);
+    expect(done[0]).not.toHaveProperty('waitReleased');
+  });
+
+  it('sends no ai:error for a released turn that ends on an error chunk or a throw', async () => {
+    await turn(new ReleasedProvider([{ type: 'error', error: 'aborted' }]));
+    expect(sentOn('ai:error')).toEqual([]);
+    await turn(new ThrowingReleasedProvider([complete])).catch(() => undefined);
+    expect(sentOn('ai:error')).toEqual([]);
+  });
+
+  it('still sends ai:error for a turn that is not released', async () => {
+    await turn(new RecordingProvider([{ type: 'error', error: 'boom' }]));
+    expect(sentOn('ai:error')).toHaveLength(1);
+    class Throwing extends RecordingProvider {
+      async *sendMessage(): AsyncGenerator<Record<string, unknown>> {
+        yield* super.sendMessage();
+        throw new Error('stream closed');
+      }
+    }
+    await turn(new Throwing([complete])).catch(() => undefined);
+    expect(sentOn('ai:error')).toHaveLength(2);
   });
 
   it('clears the mark at the next turn start, and that turn ends in the normal way', async () => {

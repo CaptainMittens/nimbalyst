@@ -2823,7 +2823,9 @@ export class MessageStreamingHandler {
               lastTextSection: lastTextSection.trim() || prevTextSection,
               isComplete: true,
               error: providerError,
-              autoContextPending: session.provider === 'claude-code'
+              autoContextPending: session.provider === 'claude-code',
+              // A wait release parks the turn: the renderer refreshes, but no iteration or reminder ends here.
+              ...(isWaitReleased(session.id) && { waitReleased: true }),
             });
 
             // Mark session as complete so UI shows agent is ready.

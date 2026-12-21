@@ -72,8 +72,10 @@ export function initSuperLoopListeners(): () => void {
       const handleStreamResponse = (response: {
         sessionId: string;
         isComplete?: boolean;
+        /** True when a wait release parked the turn; the iteration has not ended */
+        waitReleased?: boolean;
       }) => {
-        if (response.sessionId === sessionId && response.isComplete) {
+        if (response.sessionId === sessionId && response.isComplete && !response.waitReleased) {
           doResolve();
         }
       };
