@@ -185,6 +185,17 @@ async function startSseServer(options: {
   return { ...started, requests, url: `${started.base}${options.ssePath}` };
 }
 
+/** Counts the SSE streams a fake SSE server has opened, and those that have closed. */
+function countStreams(server: http.Server): { opened: number; closed: number } {
+  const counts = { opened: 0, closed: 0 };
+  server.on('request', (req, res) => {
+    if (req.method !== 'GET' || !req.url?.startsWith('/sse')) return;
+    counts.opened += 1;
+    res.on('close', () => { counts.closed += 1; });
+  });
+  return counts;
+}
+
 describe('McpRemoteGateway security', () => {
   it('keeps two configs for one server with different static keys on separate routes', async () => {
     rs.acceptedTokens = () => new Set(['key-for-alice-0001', 'key-for-bob-00002']);
@@ -448,15 +459,10 @@ describe('McpRemoteGateway security', () => {
     }
   });
 
-  it('closes the upstream SSE connection of a caller that went away without DELETE', async () => {
+  it('closes the upstream SSE connection of a caller that went away without DELETE, and answers its old session id with 404', async () => {
     const sse = await startSseServer({ ssePath: '/sse', authorizationServer: as1.base, acceptedTokens: () => as1.validAccessTokens });
     try {
-      const upstreamStreams = { opened: 0, closed: 0 };
-      sse.server.on('request', (req, res) => {
-        if (req.method !== 'GET' || !req.url?.startsWith('/sse')) return;
-        upstreamStreams.opened += 1;
-        res.on('close', () => { upstreamStreams.closed += 1; });
-      });
+      const upstreamStreams = countStreams(sse.server);
       let callerStreams = 0;
       gatewayServer.on('request', (req) => { if (req.method === 'GET') callerStreams += 1; });
       gateway = new McpRemoteGateway(manager, { abandonedSessionGraceMs: 50 });
@@ -470,13 +476,107 @@ describe('McpRemoteGateway security', () => {
       expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['legacy-echo']);
       expect(upstreamStreams).toEqual({ opened: 1, closed: 0 });
 
+      const oldSessionId = (client.transport as StreamableHTTPClientTransport).sessionId!;
       // Ends the caller's stream; the client sends no DELETE.
       await client.close();
 
       await vi.waitFor(() => expect(upstreamStreams).toEqual({ opened: 1, closed: 1 }), { timeout: 5000 });
+
+      for (const method of ['POST', 'GET', 'DELETE']) {
+        const late = await fetch(`${gatewayBase}${GATEWAY_PATH_PREFIX}${key}`, {
+          method,
+          headers: {
+            Authorization: `Bearer ${tokenFor(key)}`, 'mcp-session-id': oldSessionId,
+            'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+          },
+          body: method === 'POST' ? JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/list' }) : undefined,
+        });
+        expect([method, late.status, await late.text()]).toEqual([method, 404, 'Streamable session not found']);
+      }
+      expect(upstreamStreams).toEqual({ opened: 1, closed: 1 });
     } finally {
       await stopHttp(sse.server);
     }
+  });
+
+  it.each([
+    ['a request that is not initialize', JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }), 'Missing sessionId'],
+    ['invalid JSON', '{"jsonrpc":', 'Invalid JSON'],
+  ])('opens nothing upstream for a POST without a session id that holds %s', async (_what, body, answer) => {
+    const sse = await startSseServer({ ssePath: '/sse', authorizationServer: as1.base, acceptedTokens: () => as1.validAccessTokens });
+    try {
+      const descriptor = descriptorFor(sse.url);
+      expect(await manager.authorize(descriptor, { timeoutMs: 5000 })).toEqual({ ok: true });
+      const streams = countStreams(sse.server);
+      const key = gateway.registerRoute(descriptor, 'sse');
+
+      const response = await fetch(`${gatewayBase}${GATEWAY_PATH_PREFIX}${key}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokenFor(key)}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body,
+      });
+
+      expect([response.status, await response.text()]).toEqual([400, answer]);
+      expect(streams.opened).toBe(0);
+    } finally {
+      await stopHttp(sse.server);
+    }
+  });
+
+  it('closes the upstream SSE connection when the transport refuses the initialize request', async () => {
+    const sse = await startSseServer({ ssePath: '/sse', authorizationServer: as1.base, acceptedTokens: () => as1.validAccessTokens });
+    try {
+      const descriptor = descriptorFor(sse.url);
+      expect(await manager.authorize(descriptor, { timeoutMs: 5000 })).toEqual({ ok: true });
+      const streams = countStreams(sse.server);
+      const key = gateway.registerRoute(descriptor, 'sse');
+
+      const response = await fetch(`${gatewayBase}${GATEWAY_PATH_PREFIX}${key}`, {
+        method: 'POST',
+        // The transport accepts JSON only.
+        headers: { Authorization: `Bearer ${tokenFor(key)}`, 'Content-Type': 'text/plain', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'cli', version: '1' } } }),
+      });
+
+      expect(response.status).toBe(415);
+      await vi.waitFor(() => expect(streams).toEqual({ opened: 1, closed: 1 }));
+    } finally {
+      await stopHttp(sse.server);
+    }
+  });
+
+  it('leaves no upstream connection open when an sse-first server gets an unknown session id', async () => {
+    const sse = await startSseServer({ ssePath: '/sse', authorizationServer: as1.base, acceptedTokens: () => as1.validAccessTokens });
+    try {
+      const descriptor = descriptorFor(sse.url, { transportStrategy: 'sse-first' });
+      expect(await manager.authorize(descriptor, { timeoutMs: 5000 })).toEqual({ ok: true });
+      const streams = countStreams(sse.server);
+      const key = gateway.registerRoute(descriptor, 'http');
+
+      const response = await fetch(`${gatewayBase}${GATEWAY_PATH_PREFIX}${key}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokenFor(key)}`, 'mcp-session-id': 'gone', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      });
+
+      expect(response.status).toBe(404);
+      await vi.waitFor(() => expect(streams).toEqual({ opened: 1, closed: 1 }));
+    } finally {
+      await stopHttp(sse.server);
+    }
+  });
+
+  it('keeps a Streamable HTTP session of an sse-first server working after the route is registered again', async () => {
+    const descriptor = descriptorFor(rs.mcpUrl, { transportStrategy: 'sse-first' });
+    expect(await manager.authorize(descriptor, { timeoutMs: 5000 })).toEqual({ ok: true });
+    const key = gateway.registerRoute(descriptor, 'http');
+    const client = await connectClient(key);
+
+    // A second agent session registers the same server.
+    gateway.registerRoute(descriptor, 'http');
+
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['echo']);
+    await client.close();
   });
 
   it('tells the caller that the server needs https when its saved sign-in address is plain http on another computer', async () => {

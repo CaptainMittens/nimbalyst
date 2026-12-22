@@ -984,6 +984,50 @@ describe('McpOAuthManager provider answers', () => {
     expect(browser.opened).toHaveLength(0);
   });
 
+  it('stops when a same-origin redirect of the authorization server metadata ends in HTTP 502, and registers nowhere', async () => {
+    const { manager } = managerWith(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/.well-known/oauth-authorization-server') {
+        return new Response('', { status: 302, headers: { Location: `${url.origin}/metadata` } });
+      }
+      if (url.pathname === '/metadata') return new Response('', { status: 502 });
+      if (url.pathname.startsWith('/.well-known/')) return new Response('', { status: 404 });
+      return fetch(input, init);
+    });
+
+    const result = await manager.authorize(descriptorFor(rs.mcpUrl), { timeoutMs: 5000 });
+
+    expect(result).toMatchObject({ ok: false, errorType: 'network' });
+    expect(rs.requests.filter((r) => r.path === '/register')).toHaveLength(0);
+  });
+
+  it('signs in when one metadata address answers HTTP 502 and the next one has a valid document', async () => {
+    as1.metadata = { jwks_uri: `${as1.base}/jwks`, subject_types_supported: ['public'], id_token_signing_alg_values_supported: ['RS256'] };
+    const { manager } = managerWith(async (input, init) => {
+      if (new URL(String(input)).pathname === '/.well-known/oauth-authorization-server') return new Response('', { status: 502 });
+      return fetch(input, init);
+    });
+
+    expect(await manager.authorize(descriptorFor(rs.mcpUrl), { timeoutMs: 5000 })).toEqual({ ok: true });
+  });
+
+  it('requires iss on the callback when only an OpenID document advertises it', async () => {
+    as1.metadata = {
+      authorization_response_iss_parameter_supported: true,
+      jwks_uri: `${as1.base}/jwks`, subject_types_supported: ['public'], id_token_signing_alg_values_supported: ['RS256'],
+    };
+    const { manager } = managerWith(async (input, init) => {
+      if (new URL(String(input)).pathname === '/.well-known/oauth-authorization-server') return new Response('', { status: 404 });
+      return fetch(input, init);
+    });
+
+    expect(await manager.authorize(descriptorFor(rs.mcpUrl), { timeoutMs: 5000 })).toMatchObject({ ok: false, errorType: 'callback_validation' });
+    expect(as1.tokenRequests()).toHaveLength(0);
+
+    as1.options.sendIss = true;
+    expect(await manager.authorize(descriptorFor(rs.mcpUrl), { timeoutMs: 5000 })).toEqual({ ok: true });
+  });
+
   it('keeps its error types when a token request gets HTTP 200 with an error body', async () => {
     const descriptor = descriptorFor(rs.mcpUrl);
     let refused = 'none';

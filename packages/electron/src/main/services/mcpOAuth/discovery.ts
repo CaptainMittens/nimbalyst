@@ -4,9 +4,10 @@
  *
  * Checks beyond what the MCP SDK does on its own:
  *   - the authorization server metadata must name, as `issuer`, the URL it was
- *     fetched for (RFC 8414 section 3.3). The SDK's own check compares the text
- *     exactly and refuses a value that differs only by a trailing slash, so it
- *     is switched off below and `issuersMatch` checks every metadata document.
+ *     fetched for (RFC 8414 section 3.3). The SDK's own check compares the text.
+ *     It accepts metadata without the trailing slash when the URL has one, but
+ *     refuses metadata with the slash when the URL has none. So it is switched
+ *     off below and `issuersMatch` checks every metadata document.
  *   - protected-resource metadata must describe this server (same origin, path
  *     at or above it).
  *   - every endpoint passes the no-downgrade rule.
@@ -55,6 +56,7 @@ export async function discoverForAuthorization(
   // fetches whatever authorization server the resource metadata names, and a
   // public server must not point it at the user's own machine or network.
   let requestFailed = false;
+  let authorizationServerAsked = false;
   let badGateway = false;
   let refused: McpOAuthError | null = null;
   const trackingFetch: FetchLike = async (input, init) => {
@@ -75,7 +77,11 @@ export async function discoverForAuthorization(
       requestFailed = true;
       throw error;
     }
-    if (response.status === 502 && /\/\.well-known\/(oauth-authorization-server|openid-configuration)/.test(new URL(target).pathname)) {
+    // The SDK asks for resource metadata first. From the first request for the
+    // authorization server's metadata on, every request serves that lookup,
+    // also a redirect to an address with another path.
+    authorizationServerAsked ||= /\/\.well-known\/(oauth-authorization-server|openid-configuration)/.test(new URL(target).pathname);
+    if (authorizationServerAsked && response.status === 502) {
       badGateway = true;
     }
     const nullBody = response.status === 204 || response.status === 304;

@@ -24,7 +24,7 @@
 import { createHash, randomUUID } from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { Readable, Transform } from 'stream';
-import { SSEClientTransport, type JSONRPCMessage } from '@modelcontextprotocol/client';
+import { isInitializeRequest, SSEClientTransport, type JSONRPCMessage } from '@modelcontextprotocol/client';
 import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node';
 import type { MCPRemoteConfigDescriptor } from '../MCPRemoteOAuth';
 import { trackSessionActivity } from '../../mcp/closeAbandonedSession';
@@ -238,7 +238,7 @@ export class McpRemoteGateway {
       route.allowSseFallback
       && req.method === 'POST'
       && !headerValue(req, 'mcp-session-id')
-      && isInitializeRequest(body)
+      && isInitialize(body)
       && (response.status === 404 || response.status === 405)
     ) {
       await response.body?.cancel().catch(() => undefined);
@@ -374,13 +374,24 @@ export class McpRemoteGateway {
 
   /** Returns true when an SSE session was started for this request. */
   private async startSseSession(route: GatewayRoute, req: IncomingMessage, res: ServerResponse, body: Buffer | undefined): Promise<boolean> {
-    if (req.method !== 'POST') {
+    const sessionId = headerValue(req, 'mcp-session-id');
+    // `sse-first` may still switch to Streamable HTTP. The request can then
+    // belong to an HTTP session, so only a working SSE stream proves otherwise.
+    const mayFallBackToHttp = route.descriptor.transportStrategy === 'sse-first' && !route.sseFirstFellBack;
+    if (req.method !== 'POST' && (!sessionId || mayFallBackToHttp)) {
       res.writeHead(405).end();
       return false;
     }
     const credential = await this.credentialFor(route);
     if (!credential.ok) {
       sendUnavailable(res, body, credential.errorType);
+      return false;
+    }
+    // Only `initialize` starts a session. Anything else opens no upstream
+    // connection, because no session would exist to close it later.
+    const startsSession = isInitialize(body);
+    if (!startsSession && !mayFallBackToHttp) {
+      sendNoSession(res, sessionId, body);
       return false;
     }
     const serverUrl = route.descriptor.serverUrl;
@@ -398,8 +409,7 @@ export class McpRemoteGateway {
       // Each transport's close fires the other's onclose; close once.
       if (closing) return;
       closing = true;
-      const sessionId = server.sessionId;
-      if (sessionId) this.sseSessions.delete(sessionId);
+      if (server.sessionId) this.sseSessions.delete(server.sessionId);
       void client.close().catch(() => undefined);
       void server.close().catch(() => undefined);
     };
@@ -437,7 +447,17 @@ export class McpRemoteGateway {
       sendUpstreamError(res, body, error);
       return false;
     }
+    if (!startsSession) {
+      closeBoth();
+      sendNoSession(res, sessionId, body);
+      return false;
+    }
     await this.handleSseRequest({ routeKey: route.key, server, client }, req, res, body);
+    if (server.sessionId === undefined) {
+      // The transport refused the request, so no session owns this connection.
+      closeBoth();
+      return false;
+    }
     return true;
   }
 
@@ -615,13 +635,26 @@ function redactSecrets(text: string, secrets: string[]): string {
   return result;
 }
 
-function isInitializeRequest(body: Buffer | undefined): boolean {
-  if (!body) return false;
+/** Body as JSON; undefined when it is absent or not JSON. */
+function parseJson(body: Buffer | undefined): unknown {
   try {
-    const parsed = JSON.parse(body.toString('utf8'));
-    return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.method === 'initialize');
+    return body && JSON.parse(body.toString('utf8'));
   } catch {
-    return false;
+    return undefined;
+  }
+}
+
+function isInitialize(body: Buffer | undefined): boolean {
+  const parsed = parseJson(body);
+  return Array.isArray(parsed) ? parsed.some(isInitializeRequest) : isInitializeRequest(parsed);
+}
+
+/** Refuse a request that has no open session, with the same answers as the internal MCP server (`httpServer.ts`). */
+function sendNoSession(res: ServerResponse, sessionId: string | undefined, body: Buffer | undefined): void {
+  if (sessionId) {
+    res.writeHead(404).end('Streamable session not found');
+  } else {
+    res.writeHead(400).end(parseJson(body) === undefined ? 'Invalid JSON' : 'Missing sessionId');
   }
 }
 
