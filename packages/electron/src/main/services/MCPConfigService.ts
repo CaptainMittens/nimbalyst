@@ -36,8 +36,7 @@ import { normalizeProjectPathKey, resolveProjectConfigKey } from './mcpProjectKe
 import { GATEWAY_PATH_PREFIX, getMcpRemoteGateway, getMcpRemoteGatewayEndpoint } from './mcpOAuth';
 import { MCP_GATEWAY_TOKEN_ENV, resolveMcpGatewayShimPath } from './mcpOAuth/shimPath';
 import { gatewayRouteToken } from './mcpOAuth/gatewayRoute';
-import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client as McpClient, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 
 /**
  * Service for managing MCP server configurations.
@@ -1547,7 +1546,8 @@ export class MCPConfigService {
       await Promise.race([
         (async () => {
           await client.connect(transport);
-          await client.listTools();
+          // One page is enough for a test. `listTools()` reads every page.
+          await client.request({ method: 'tools/list', params: {} });
         })(),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error('Connection timed out')), this.CONNECTION_TIMEOUT_MS);

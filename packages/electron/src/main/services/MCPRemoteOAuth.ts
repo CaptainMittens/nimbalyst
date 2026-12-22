@@ -619,7 +619,7 @@ function getMcpRemoteOAuthErrorMessage(
     case 'resource_mismatch':
       return 'The server described itself as a different resource, so Nimbalyst did not continue the sign-in.';
     case 'insecure_endpoint':
-      return 'The sign-in provider uses plain http for an https server, so Nimbalyst did not send credentials to it.';
+      return 'The sign-in address of this server is not secure, so Nimbalyst did not send credentials to it. The server must use https for sign-in.';
     case 'authorization_server_changed':
       return 'This server now uses a different sign-in provider. Authorize it again.';
     case 'credential_storage_unavailable':

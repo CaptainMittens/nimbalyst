@@ -24,10 +24,10 @@
 import { createHash, randomUUID } from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { Readable, Transform } from 'stream';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
+import { SSEClientTransport, type JSONRPCMessage } from '@modelcontextprotocol/client';
+import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node';
 import type { MCPRemoteConfigDescriptor } from '../MCPRemoteOAuth';
+import { trackSessionActivity } from '../../mcp/closeAbandonedSession';
 import type { McpOAuthManager } from './McpOAuthManager';
 import { assertNoDowngrade, sameOrigin } from './urlPolicy';
 import type { FetchLike, McpOAuthErrorType } from './types';
@@ -64,7 +64,7 @@ export interface GatewayRoute {
 interface SseSession {
   /** The route that opened it; a session is only reachable through that route. */
   routeKey: string;
-  server: StreamableHTTPServerTransport;
+  server: NodeStreamableHTTPServerTransport;
   client: SSEClientTransport;
 }
 
@@ -75,13 +75,15 @@ export class McpRemoteGateway {
   private readonly sseSessions = new Map<string, SseSession>();
   private readonly fetchFn: FetchLike;
   private readonly log: GatewayLog;
+  private readonly abandonedSessionGraceMs: number | undefined;
 
   constructor(
     private readonly manager: McpOAuthManager,
-    options: { fetchFn?: FetchLike; log?: GatewayLog } = {},
+    options: { fetchFn?: FetchLike; log?: GatewayLog; abandonedSessionGraceMs?: number } = {},
   ) {
     this.fetchFn = options.fetchFn ?? ((input, init) => fetch(input, init));
     this.log = options.log ?? (() => undefined);
+    this.abandonedSessionGraceMs = options.abandonedSessionGraceMs;
   }
 
   /**
@@ -385,7 +387,7 @@ export class McpRemoteGateway {
     const client = new SSEClientTransport(new URL(serverUrl), {
       fetch: (input, init) => this.sseFetch(route, input, init),
     });
-    const server = new StreamableHTTPServerTransport({
+    const server = new NodeStreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (sessionId) => {
         this.sseSessions.set(sessionId, { routeKey: route.key, server, client });
@@ -449,6 +451,10 @@ export class McpRemoteGateway {
         res.writeHead(400).end('Invalid JSON');
         return;
       }
+    }
+    // A CLI can exit without DELETE; its upstream SSE connection must not stay open.
+    if (req.method === 'GET' || req.method === 'POST') {
+      trackSessionActivity(session.server, req.method, res, this.abandonedSessionGraceMs);
     }
     try {
       await session.server.handleRequest(req as never, res, parsed);
@@ -515,6 +521,7 @@ const UNAVAILABLE_MESSAGES: Partial<Record<McpOAuthErrorType | 'unauthorized', s
   authorization_server_changed: 'This MCP server now uses a different sign-in provider. Authorize it again in Nimbalyst Settings > MCP Servers.',
   token_exchange: 'This MCP server sign-in expired. Authorize it again in Nimbalyst Settings > MCP Servers.',
   credential_storage_unavailable: 'Nimbalyst could not read the saved sign-in for this MCP server.',
+  insecure_endpoint: 'The sign-in address of this MCP server uses plain http. The server must use https before Nimbalyst can renew the sign-in.',
   network: 'The MCP server sign-in could not be refreshed right now. Try again shortly.',
 };
 

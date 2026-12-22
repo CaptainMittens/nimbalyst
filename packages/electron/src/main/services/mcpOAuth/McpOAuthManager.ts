@@ -15,25 +15,25 @@
  *   - Fencing: every write is compare-and-set on the record's generation, so
  *     a refresh that lands after revoke or re-sign-in is discarded.
  *
- * The MCP SDK's `auth()` is deliberately not used: on InvalidClientError it
+ * The MCP SDK's `auth()` is deliberately not used: on `invalid_client` it
  * clears everything and starts a fresh authorization, which in a background
  * path is both a browser popup and a fresh discovery. The lower-level SDK
  * functions are used with the pinned values instead.
  */
 import { randomBytes } from 'crypto';
 import {
+  assertSecureTokenEndpoint,
   exchangeAuthorization,
+  InsecureTokenEndpointError,
+  IssuerMismatchError,
+  OAuthError,
+  OAuthErrorCode,
+  parseErrorResponse,
   refreshAuthorization,
   registerClient,
+  RegistrationRejectedError,
   startAuthorization,
-} from '@modelcontextprotocol/sdk/client/auth.js';
-import {
-  InvalidClientError,
-  InvalidClientMetadataError,
-  InvalidGrantError,
-  OAuthError,
-  UnauthorizedClientError,
-} from '@modelcontextprotocol/sdk/server/auth/errors.js';
+} from '@modelcontextprotocol/client';
 import type { MCPRemoteConfigDescriptor } from '../MCPRemoteOAuth';
 import type { McpOAuthCredentialStore } from './credentialStore';
 import { discoverForAuthorization, type PinnedDiscovery } from './discovery';
@@ -231,6 +231,9 @@ export class McpOAuthManager {
       const startGeneration = await this.store.currentGeneration(key);
       const discovery = await discoverForAuthorization(descriptor, this.fetchFn);
       this.throwIfAborted(controller);
+      // The SDK makes this check again at the code exchange, after the user
+      // has signed in. Here it stops a sign-in that cannot finish.
+      assertSecureTokenEndpoint(discovery.asMetadata.token_endpoint);
 
       const effective = await this.effectiveBinding(key);
       if (effective.kind === 'unreadable' && !this.store.canWrite(key)) {
@@ -312,13 +315,17 @@ export class McpOAuthManager {
           metadata: discovery.asMetadata as never,
           clientInformation: toClientInformation(client),
           authorizationCode: code,
+          // The callback listener already refused a wrong `iss`, and a missing
+          // one when the server advertises it. The SDK compares the exact
+          // text, so it gets the checked issuer in the stored spelling.
+          iss: discovery.issuer,
           codeVerifier,
           redirectUri,
           resource: discovery.resource,
           fetchFn: this.fetchFn,
         });
       } catch (error) {
-        if (error instanceof InvalidClientError || error instanceof UnauthorizedClientError) {
+        if (isClientRejection(error)) {
           // The provider no longer knows this client (deleted registration).
           // Mark it so the next sign-in registers a new one instead of reusing it.
           if (effective.kind === 'present' && !isStatic && effective.binding.client.client_id === client.client_id) {
@@ -410,16 +417,27 @@ export class McpOAuthManager {
       return { ok: false, errorType: 'token_exchange' };
     }
     let refreshed;
+    let answeredOk = false;
     try {
       refreshed = await refreshAuthorization(binding.issuer, {
         metadata: binding.asMetadata as never,
         clientInformation: toClientInformation(binding.client),
         refreshToken,
         resource: binding.resource,
-        fetchFn: this.fetchFn,
+        fetchFn: async (input, init) => {
+          const response = await this.fetchFn(input, init);
+          answeredOk = response.ok;
+          return response;
+        },
       });
     } catch (error) {
-      if (error instanceof InvalidGrantError) {
+      // An error body on a success status breaks the protocol. It is not
+      // proof that the sign-in is dead, so it never clears the saved tokens.
+      if (answeredOk) {
+        this.log('warn', '[MCP OAuth] Token refresh failed', { kind: 'network' });
+        return { ok: false, errorType: 'network' };
+      }
+      if (error instanceof OAuthError && error.code === OAuthErrorCode.InvalidGrant) {
         // An imported registration whose grant is dead is likely stale too
         // (old dynamic clients get cleaned up); registering a new one costs
         // nothing, while reusing a deleted one fails on the provider's page.
@@ -428,13 +446,19 @@ export class McpOAuthManager {
         await this.markNeedsReauthorization(binding, 'token_exchange', { dropTokens: true, dropClient: staleImport });
         return { ok: false, errorType: 'token_exchange' };
       }
-      if (error instanceof InvalidClientError || error instanceof UnauthorizedClientError) {
+      if (isClientRejection(error)) {
         this.log('warn', '[MCP OAuth] Client rejected at refresh; sign-in needed');
         await this.markNeedsReauthorization(binding, 'token_exchange', { dropTokens: true, dropClient: true });
         return { ok: false, errorType: 'token_exchange' };
       }
+      if (error instanceof InsecureTokenEndpointError) {
+        // A sign-in saved before the SDK refused this address. Signing in
+        // again cannot help, so the record stays as it is.
+        this.log('warn', '[MCP OAuth] Token refresh refused; the token endpoint must use https');
+        return { ok: false, errorType: 'insecure_endpoint' };
+      }
       // Network trouble or a 5xx: nothing changes; the next request retries.
-      this.log('warn', '[MCP OAuth] Token refresh failed', { kind: error instanceof OAuthError ? error.errorCode : 'network' });
+      this.log('warn', '[MCP OAuth] Token refresh failed', { kind: error instanceof OAuthError ? knownErrorCode(error) : 'network' });
       return { ok: false, errorType: 'network' };
     }
 
@@ -506,7 +530,8 @@ export class McpOAuthManager {
         issuer: discovery.issuer,
       };
     } catch (error) {
-      if (error instanceof InvalidClientMetadataError) {
+      if (error instanceof RegistrationRejectedError
+        && (await parseErrorResponse(error.body)).code === OAuthErrorCode.InvalidClientMetadata) {
         throw new McpOAuthError(
           'dynamic_registration_unsupported',
           'This provider does not support dynamic client registration. Add a pre-registered OAuth client ID for this server and try again.',
@@ -794,14 +819,33 @@ function toClientInformation(client: StoredClient) {
   };
 }
 
+/** The provider no longer accepts this client. */
+function isClientRejection(error: unknown): boolean {
+  return error instanceof OAuthError
+    && (error.code === OAuthErrorCode.InvalidClient || error.code === OAuthErrorCode.UnauthorizedClient);
+}
+
+/** `error.code` is whatever text the server sent; only a standard code may reach a log. */
+function knownErrorCode(error: OAuthError): string {
+  return Object.values<string>(OAuthErrorCode).includes(error.code) ? error.code : OAuthErrorCode.ServerError;
+}
+
 function classifySdkError(error: unknown, fallback: McpOAuthErrorType): McpOAuthError {
   if (error instanceof McpOAuthError) {
     return error;
   }
-  if (error instanceof InvalidClientMetadataError) {
+  if (error instanceof OAuthError && error.code === OAuthErrorCode.InvalidClientMetadata) {
     return new McpOAuthError('dynamic_registration_unsupported', 'This provider does not support dynamic client registration.');
   }
-  if (error instanceof OAuthError) {
+  if (error instanceof InsecureTokenEndpointError) {
+    return new McpOAuthError('insecure_endpoint', 'The sign-in address of this server uses plain http. It must use https, so Nimbalyst did not send credentials to it.');
+  }
+  if (error instanceof IssuerMismatchError) {
+    return new McpOAuthError('issuer_mismatch', 'The authorization server named a different issuer than the one this sign-in started with.');
+  }
+  // A RegistrationRejectedError is not an OAuthError, and its message holds
+  // the server's raw reply, so it must not reach the text checks below.
+  if (error instanceof RegistrationRejectedError || error instanceof OAuthError) {
     return new McpOAuthError(fallback === 'unknown' ? 'token_exchange' : fallback, 'The provider did not accept the authorization response.');
   }
   if (error instanceof TypeError) {

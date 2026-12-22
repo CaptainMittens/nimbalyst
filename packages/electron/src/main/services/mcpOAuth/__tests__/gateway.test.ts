@@ -4,9 +4,8 @@ import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
 import type { AddressInfo } from 'net';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -360,6 +359,77 @@ describe('McpRemoteGateway security', () => {
     }
   });
 
+  it('passes _meta, progress and cancel messages through a legacy SSE server unchanged, in both directions', async () => {
+    const received: unknown[] = [];
+    let stream: http.ServerResponse | undefined;
+    const emit = (message: unknown) => stream!.write(`event: message\ndata: ${JSON.stringify(message)}\n\n`);
+    const upstream = await startHttp((req, res) => {
+      if (req.method === 'GET') {
+        stream = res;
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write('event: endpoint\ndata: /messages\n\n');
+        return;
+      }
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        received.push(JSON.parse(body));
+        res.writeHead(202).end();
+      });
+    });
+    const initialize = {
+      jsonrpc: '2.0' as const, id: 1, method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: { experimental: { x: {} } }, clientInfo: { name: 'cli', version: '1' }, _meta: { 'vendor/a': { b: 1 } } },
+    };
+    const initialized = { jsonrpc: '2.0' as const, method: 'notifications/initialized' };
+    const call = {
+      jsonrpc: '2.0' as const, id: 'call-2', method: 'tools/call',
+      params: { name: 'slow', arguments: { deep: [1, { two: null }] }, _meta: { progressToken: 'p-1', 'vendor/trace': 'abc' }, 'vendor/param': true },
+    };
+    const cancel = { jsonrpc: '2.0' as const, method: 'notifications/cancelled', params: { requestId: 'call-2', reason: 'stopped', _meta: { c: 3 } } };
+    const initializeResult = {
+      jsonrpc: '2.0', id: 1,
+      result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'raw', version: '1' }, _meta: { 'vendor/d': 4 }, 'vendor/result': 5 },
+    };
+    const progress = { jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: 'p-1', progress: 1, total: 2, message: 'half', _meta: { e: 6 } } };
+    const callResult = { jsonrpc: '2.0', id: 'call-2', result: { content: [], structuredContent: { f: 7 }, _meta: { 'vendor/g': 8 } } };
+    const key = gateway.registerRoute(descriptorFor(`${upstream.base}/sse`, { requiresOAuth: false }), 'sse');
+    const transport = new StreamableHTTPClientTransport(new URL(`${gatewayBase}${GATEWAY_PATH_PREFIX}${key}`), {
+      requestInit: { headers: { Authorization: `Bearer ${tokenFor(key)}` } },
+    });
+    const delivered: unknown[] = [];
+    transport.onmessage = (message) => { delivered.push(message); };
+    try {
+      await transport.start();
+      const answered = transport.send(initialize);
+      await vi.waitFor(() => expect(received).toHaveLength(1));
+      emit(initializeResult);
+      await answered;
+      await vi.waitFor(() => expect(delivered).toHaveLength(1));
+      transport.setProtocolVersion('2025-06-18');
+      await transport.send(initialized);
+      const called = transport.send(call);
+      await vi.waitFor(() => expect(received).toHaveLength(3));
+      // Progress goes to the caller's GET stream, which opens on its own
+      // after `notifications/initialized`; before that it has nowhere to go.
+      await vi.waitFor(() => {
+        emit(progress);
+        expect(delivered.length).toBeGreaterThan(1);
+      }, { timeout: 5000 });
+      await transport.send(cancel);
+      emit(callResult);
+      await called;
+      await vi.waitFor(() => expect(delivered).toContainEqual(callResult));
+
+      expect(received).toEqual([initialize, initialized, call, cancel]);
+      expect(delivered[0]).toEqual(initializeResult);
+      expect(delivered[1]).toEqual(progress);
+    } finally {
+      await transport.close();
+      await stopHttp(upstream.server);
+    }
+  });
+
   it('falls back from Streamable HTTP to legacy SSE when the first POST gets 405 (http-first)', async () => {
     const sse = await startSseServer({ ssePath: '/sse', authorizationServer: as1.base, acceptedTokens: () => as1.validAccessTokens });
     try {
@@ -376,6 +446,53 @@ describe('McpRemoteGateway security', () => {
     } finally {
       await stopHttp(sse.server);
     }
+  });
+
+  it('closes the upstream SSE connection of a caller that went away without DELETE', async () => {
+    const sse = await startSseServer({ ssePath: '/sse', authorizationServer: as1.base, acceptedTokens: () => as1.validAccessTokens });
+    try {
+      const upstreamStreams = { opened: 0, closed: 0 };
+      sse.server.on('request', (req, res) => {
+        if (req.method !== 'GET' || !req.url?.startsWith('/sse')) return;
+        upstreamStreams.opened += 1;
+        res.on('close', () => { upstreamStreams.closed += 1; });
+      });
+      let callerStreams = 0;
+      gatewayServer.on('request', (req) => { if (req.method === 'GET') callerStreams += 1; });
+      gateway = new McpRemoteGateway(manager, { abandonedSessionGraceMs: 50 });
+      const descriptor = descriptorFor(sse.url);
+      expect(await manager.authorize(descriptor, { timeoutMs: 5000 })).toEqual({ ok: true });
+      const key = gateway.registerRoute(descriptor, 'sse');
+      const client = await connectClient(key);
+      await vi.waitFor(() => expect(callerStreams).toBe(1));
+      // Longer than the grace time: an open caller stream keeps the session.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['legacy-echo']);
+      expect(upstreamStreams).toEqual({ opened: 1, closed: 0 });
+
+      // Ends the caller's stream; the client sends no DELETE.
+      await client.close();
+
+      await vi.waitFor(() => expect(upstreamStreams).toEqual({ opened: 1, closed: 1 }), { timeout: 5000 });
+    } finally {
+      await stopHttp(sse.server);
+    }
+  });
+
+  it('tells the caller that the server needs https when its saved sign-in address is plain http on another computer', async () => {
+    const descriptor = descriptorFor(rs.mcpUrl);
+    expect(await manager.authorize(descriptor, { timeoutMs: 5000 })).toEqual({ ok: true });
+    manager.getAccessToken = async () => ({ ok: false, errorType: 'insecure_endpoint' });
+    const key = gateway.registerRoute(descriptor, 'http');
+
+    const response = await fetch(`${gatewayBase}${GATEWAY_PATH_PREFIX}${key}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenFor(key)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/list' }),
+    });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ id: 9, error: { message: expect.stringMatching(/must use https/) } });
   });
 
   it('N16: an SSE endpoint event naming another origin fails the session and the target receives nothing', async () => {
@@ -538,6 +655,34 @@ describe('mcp-gateway-stdio.mjs', () => {
 });
 
 describe('Test connection', () => {
+  it('asks for one page of tools, so a server that always names a next page still passes', async () => {
+    const { MCPConfigService } = await import('../../MCPConfigService');
+    const { setMcpOAuthForTest } = await import('..');
+    expect(await manager.authorize(descriptorFor(rs.mcpUrl), { timeoutMs: 5000 })).toEqual({ ok: true });
+    let listed = 0;
+    rs.onMcp = (req, res) => {
+      const message = JSON.parse(req.body || '{}');
+      if (!req.headers.authorization || message.method !== 'tools/list') return false;
+      listed += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: [], nextCursor: `page-${listed}` } }));
+      return true;
+    };
+    setMcpOAuthForTest({
+      manager,
+      gateway,
+      endpoint: { port: Number(new URL(gatewayBase).port), getToken: () => LAUNCH_TOKEN },
+    });
+    try {
+      const result = await new MCPConfigService().testServerConnection({ type: 'http', url: rs.mcpUrl, oauth: { authTimeoutSeconds: 60 } });
+
+      expect(result).toEqual({ success: true });
+      expect(listed).toBe(1);
+    } finally {
+      setMcpOAuthForTest({ manager: null, gateway: null, endpoint: null });
+    }
+  });
+
   it('tests an authorized HTTP server through the gateway in process, with no helper spawned', async () => {
     const { MCPConfigService } = await import('../../MCPConfigService');
     const { setMcpOAuthForTest } = await import('..');
