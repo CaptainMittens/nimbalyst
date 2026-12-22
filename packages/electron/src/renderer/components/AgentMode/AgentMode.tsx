@@ -74,6 +74,7 @@ import { initSessionTranscriptListeners } from '../../store/listeners/sessionTra
 import { initTrayListeners, trayNewSessionRequestAtom } from '../../store/listeners/trayListeners';
 import { subscribeTabStepRequests } from '../../store/listeners/tabNavigationListeners';
 import { initDeepLinkListeners } from '../../store/listeners/deepLinkListeners';
+import { initSuperLoopListeners } from '../../store/listeners/superLoopListeners';
 import {
   requestOpenSessionAtom,
   toggleSessionHistoryCollapsedAtom,
@@ -312,6 +313,12 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
   // Initialize deep-link navigation listeners (global, runs once)
   useEffect(() => {
     const cleanup = initDeepLinkListeners();
+    return cleanup;
+  }, []);
+
+  // Initialize Super Loop listeners (global, runs once)
+  useEffect(() => {
+    const cleanup = initSuperLoopListeners();
     return cleanup;
   }, []);
 

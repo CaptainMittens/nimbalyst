@@ -18,6 +18,7 @@ import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AI
 import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { stampHarnessMetadata } from '@nimbalyst/runtime/ai/server/harness';
 import { getWorkspaceHarnessDefaultPath } from '../utils/store';
+import { findWindowByWorkspace } from '../window/WindowManager';
 import {
   SUPER_LOOP_DEFAULTS,
   type SuperLoop,
@@ -1019,7 +1020,24 @@ BEFORE YOU FINISH: You MUST call the \`super_loop_progress_update\` MCP tool as 
   /**
    * Emit an iteration prompt to a single renderer window for processing.
    * Only sends to one window to prevent duplicate AI session handling.
-   * Prefers the focused window, falls back to the first non-destroyed window.
+   * Prefers the window of the loop's project, then the focused window, then the
+   * first non-destroyed window.
+   *
+   * Args:
+   *   superLoopId::string
+   *     The loop that the iteration belongs to.
+   *   sessionId::string
+   *     The AI session that runs the iteration.
+   *   prompt::string
+   *     The task text for the agent.
+   *   worktreePath::string
+   *     The worktree that the agent works in.
+   *   workspaceId::string
+   *     The path of the loop's project.
+   *
+   * Throws:
+   *   Error
+   *     No window is open.
    */
   private emitIterationPrompt(
     superLoopId: string,
@@ -1029,8 +1047,8 @@ BEFORE YOU FINISH: You MUST call the \`super_loop_progress_update\` MCP tool as 
     workspaceId: string
   ): void {
     const windows = BrowserWindow.getAllWindows();
-    // Prefer focused window, fall back to first available
-    const target = windows.find(w => !w.isDestroyed() && w.isFocused())
+    const target = findWindowByWorkspace(workspaceId)
+      || windows.find(w => !w.isDestroyed() && w.isFocused())
       || windows.find(w => !w.isDestroyed());
     if (!target) {
       throw new Error('No window available to send iteration prompt');

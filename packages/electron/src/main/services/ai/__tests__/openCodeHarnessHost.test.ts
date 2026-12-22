@@ -237,3 +237,16 @@ it('assertPluginLoaded rejects on a read error for a session seen with a harness
   fixture.unreadable.add('s1');
   await expect(host.assertPluginLoaded('s1', 111)).rejects.toThrow(/could not be read/);
 });
+
+it('isPluginLoaded is true only for the server process that posted the load call', async () => {
+  await postLoad(111);
+  expect(host.isPluginLoaded(111)).toBe(true);
+  expect(host.isPluginLoaded(222)).toBe(false);
+  expect(host.isPluginLoaded(undefined)).toBe(false);
+});
+
+it('resolveRoot gives the chat of a root session and of its subagent, and null for a session it does not know', async () => {
+  expect(await host.resolveRoot('ses_root')).toBe('s1');
+  expect(await host.resolveRoot('ses_child')).toBe('s1');
+  expect(await host.resolveRoot('ses_unknown')).toBeNull();
+});

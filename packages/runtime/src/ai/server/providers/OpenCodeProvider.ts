@@ -110,6 +110,7 @@ export class OpenCodeProvider extends BaseAgentProvider {
         OpenCodeProvider.harnessHost?.registerRootSession(sessionId, openCodeSessionId),
       assertPluginLoaded: async (sessionId, serverPid) =>
         OpenCodeProvider.harnessHost?.assertPluginLoaded(sessionId, serverPid),
+      isPluginLoaded: (serverPid) => OpenCodeProvider.harnessHost?.isPluginLoaded(serverPid) ?? false,
     });
 
     // Initialize MCP config service from the shared registry + provider loaders.

@@ -15,6 +15,18 @@ vi.mock('@nimbalyst/runtime/ai/server/harness', () => ({
   stampHarnessMetadata: vi.fn(async (payload: unknown) => payload),
 }));
 
+const getAllWindows = vi.hoisted(() => vi.fn((): unknown[] => []));
+vi.mock('electron', async importOriginal => ({
+  ...await importOriginal<typeof import('electron')>(),
+  app: (await import('../../../../test-stubs/privateUserData')).testApp,
+  BrowserWindow: { getAllWindows },
+}));
+vi.mock('../../window/WindowManager', async importOriginal => ({
+  ...await importOriginal<typeof import('../../window/WindowManager')>(),
+  findWindowByWorkspace: vi.fn(() => null),
+}));
+
+import { findWindowByWorkspace } from '../../window/WindowManager';
 import { createSharedMcpServer } from '../../mcp/httpServer';
 import { getSuperLoopProgressToolSchemas, wasProgressToolCalled } from '../../mcp/tools/superLoopProgressTool';
 import { getSuperLoopService } from '../SuperLoopService';
@@ -113,4 +125,22 @@ it('takes the tool away when the iteration fails before its agent finishes', asy
   await expect(runIteration()).rejects.toThrow('database is closed');
 
   expect(getSuperLoopProgressToolSchemas(sessionId)).toEqual([]);
+});
+
+it('sends the prompt to the window of the project, and to the focused window when the project has none', () => {
+  const window = (id: number, focused: boolean) =>
+    ({ id, isDestroyed: () => false, isFocused: () => focused, webContents: { send: vi.fn() } });
+  const project = window(1, false);
+  const focused = window(2, true);
+  getAllWindows.mockReturnValue([project, focused]);
+  const emit = () => service.emitIterationPrompt('loop-1', 'session-1', 'Do the task', '/worktree', '/project');
+
+  vi.mocked(findWindowByWorkspace).mockImplementation(path => (path === '/project' ? project as any : null));
+  emit();
+  expect(project.webContents.send).toHaveBeenCalledWith('super-loop:iteration-prompt', expect.objectContaining({ prompt: 'Do the task' }));
+  expect(focused.webContents.send).not.toHaveBeenCalled();
+
+  vi.mocked(findWindowByWorkspace).mockReturnValue(null);
+  emit();
+  expect(focused.webContents.send).toHaveBeenCalledTimes(1);
 });

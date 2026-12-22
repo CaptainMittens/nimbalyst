@@ -13,6 +13,8 @@
  */
 import type { RawMessage } from '../TranscriptTransformer';
 import { parseMcpToolName } from '../utils';
+import { MCP_CORE } from '../../services/mcpTopology';
+import { OPENCODE_SESSION_ARGUMENT } from '../../harness/openCodeHarnessHostTypes';
 import type {
   IRawMessageParser,
   ParseContext,
@@ -366,7 +368,7 @@ export class OpenCodeRawParser implements IRawMessageParser {
       }
     }
 
-    const args = (state.input ?? {}) as Record<string, unknown>;
+    const { [OPENCODE_SESSION_ARGUMENT]: _callingSession, ...args } = (state.input ?? {}) as Record<string, unknown>;
     let targetFilePath: string | null = null;
     if (typeof args.file_path === 'string') targetFilePath = args.file_path;
     else if (typeof args.path === 'string') targetFilePath = args.path;
@@ -622,32 +624,22 @@ function numericField(record: Record<string, unknown> | undefined, key: string):
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
-// MCP server names registered in OpenCode by McpConfigService. We match a
-// known-prefix list (rather than splitting on underscore) because both
-// server names and tool names can contain underscores, so a generic split
-// would mis-segment ambiguous cases.
-const KNOWN_MCP_SERVER_PREFIXES = [
-  'nimbalyst-mcp',
-  'nimbalyst-session-naming',
-  'nimbalyst-extension-dev',
-  'nimbalyst-session-context',
-  'nimbalyst-meta-agent',
-  'nimbalyst-extension-dev-kit',
-];
+// Nimbalyst's own MCP servers are `nimbalyst` and `nimbalyst-<name>`. Their names
+// hold hyphens and no underscore, so the first underscore starts the tool name.
+// Other servers can hold underscores, so their names stay as OpenCode sent them.
+const NIMBALYST_MCP_TOOL = new RegExp(`^(${MCP_CORE}(?:-[^_]+)?)_(.+)$`);
 
-// Converts OpenCode's `<server>_<tool>` MCP tool name format to the
-// canonical `mcp__<server>__<tool>` used everywhere else. Returns the
-// input unchanged if it doesn't look like an MCP tool from a known server.
+/**
+ * Convert OpenCode's `<server>_<tool>` name to the canonical `mcp__<server>__<tool>`.
+ *
+ * Args:
+ *   toolName::string
+ *     The tool name from an OpenCode event.
+ *
+ * Returns:
+ *   string
+ *     The canonical name for a tool of Nimbalyst, or the input unchanged.
+ */
 function normalizeOpenCodeToolName(toolName: string): string {
-  if (toolName.startsWith('mcp__')) return toolName;
-
-  for (const server of KNOWN_MCP_SERVER_PREFIXES) {
-    const prefix = `${server}_`;
-    if (toolName.startsWith(prefix)) {
-      const tool = toolName.slice(prefix.length);
-      if (tool) return `mcp__${server}__${tool}`;
-    }
-  }
-
-  return toolName;
+  return toolName.replace(NIMBALYST_MCP_TOOL, 'mcp__$1__$2');
 }

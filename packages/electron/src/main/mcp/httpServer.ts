@@ -8,6 +8,7 @@ import { connectMcpTransport } from "./connectMcpTransport";
 import { cancelOnDisconnect } from "./cancelOnDisconnect";
 import { trackSessionActivity } from "./closeAbandonedSession";
 import { toInteractiveCallExtra } from "./interactiveCallExtra";
+import { takeOpenCodeCallSession } from "./openCodeCallSession";
 import { refuseSessionlessGet } from "./refuseSessionlessGet";
 import { createServer, IncomingMessage, ServerResponse } from "http";
 import { parse as parseUrl } from "url";
@@ -390,7 +391,9 @@ const META_AGENT_TOOL_NAMES = new Set(META_AGENT_TOOL_DEFS.map((t) => t.name));
 
 export function createSharedMcpServer(
   workspacePath: string | undefined,
-  sessionId: string | undefined,
+  // The session that opened the connection. A tool call can name another one:
+  // see takeOpenCodeCallSession.
+  connectionSessionId: string | undefined,
   endpoint: McpEndpointSelection = { kind: "legacy" },
   // Phase 5: when true, the `/mcp/host` endpoint omits the settings tools
   // (set for the meta-agent profile and when the settings kill-switch is on)
@@ -424,18 +427,18 @@ export function createSharedMcpServer(
   async function listBuiltInTools() {
     // update_session_meta carries a dynamic description (workspace tag list);
     // built async per session. Folded into the eager core (`nimbalyst`).
-    const sessionMetaSchemas = await buildSessionMetaToolSchemas(sessionId ?? "");
+    const sessionMetaSchemas = await buildSessionMetaToolSchemas(connectionSessionId ?? "");
 
     return [
-      ...getEditorToolSchemas(sessionId),
+      ...getEditorToolSchemas(connectionSessionId),
       ...CANVAS_WORKING_SET_TOOL_SCHEMAS.map((tool) => ({ ...tool })),
       ...getCollabIndexToolSchemas(),
       ...getCollabReadToolSchemas(),
       ...getRequestFeedbackToolSchemas(),
       ...displayToolSchemas,
       ...voiceToolSchemas,
-      ...getInteractiveToolSchemas(sessionId),
-      ...getSuperLoopProgressToolSchemas(sessionId),
+      ...getInteractiveToolSchemas(connectionSessionId),
+      ...getSuperLoopProgressToolSchemas(connectionSessionId),
       ...trackerToolSchemas,
       ...feedbackToolSchemas,
       // Host surface (settings + session-context + meta-agent) on `/mcp/host`;
@@ -449,10 +452,10 @@ export function createSharedMcpServer(
   }
 
   async function listExtensionTools() {
-    const filePath = sessionId ? documentStateBySession.get(sessionId)?.filePath : undefined;
+    const filePath = connectionSessionId ? documentStateBySession.get(connectionSessionId)?.filePath : undefined;
     const [renderer, backend] = await Promise.all([
       getAvailableExtensionTools(workspacePath, filePath),
-      getAvailableBackendTools(workspacePath, filePath).then(tools => filterBackendToolsForSession(tools, sessionId)),
+      getAvailableBackendTools(workspacePath, filePath).then(tools => filterBackendToolsForSession(tools, connectionSessionId)),
     ]);
     return [...renderer, ...backend];
   }
@@ -557,8 +560,9 @@ export function createSharedMcpServer(
   // interactive prompts need both: progress keepalives so the client's idle
   // watchdog never aborts a question the user is still looking at, and the
   // abort signal so a cancelled call tears its waiter down (#1341).
-  server.setRequestHandler("tools/call", withTrackerSchemaWorkspace(workspacePath, async (request: CallToolRequest, ctx: ServerContext) => {
+  server.setRequestHandler("tools/call", withTrackerSchemaWorkspace(workspacePath, async (incoming: CallToolRequest, ctx: ServerContext) => {
     const extra = toInteractiveCallExtra(ctx);
+    let { request, sessionId } = await takeOpenCodeCallSession(incoming, connectionSessionId);
     if (endpoint.kind === "proxy") {
       const { name: operation, arguments: input } = request.params;
       const fail = (text: string) => ({ content: [{ type: "text", text }], isError: true });

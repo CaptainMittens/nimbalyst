@@ -27,6 +27,18 @@
 const POST_TIMEOUT_MS = 15000;
 
 /**
+ * The hidden argument that names the calling OpenCode session. The same name stands in
+ * `openCodeHarnessHostTypes.ts` (OPENCODE_SESSION_ARGUMENT).
+ */
+const SESSION_ARGUMENT = 'nimbalyst_opencode_session';
+
+/**
+ * The tools of Nimbalyst's own MCP servers: `nimbalyst_<tool>` and `nimbalyst-<server>_<tool>`.
+ * The extension-dev server is left out, because it does not take the hidden argument out.
+ */
+const NIMBALYST_TOOL = /^nimbalyst(?!-extension-dev_)(-[^_]+)?_/;
+
+/**
  * What OpenCode passes to a plugin when it loads. This plugin does not read any field of it.
  * @typedef {object} PluginContext
  */
@@ -105,7 +117,8 @@ async function postToEndpoint(body) {
 
 /**
  * The hook that runs before each tool call. It sends the call to the endpoint and throws
- * when the answer is not "no-decision" or "allow-once".
+ * when the answer is not "no-decision" or "allow-once". Then it names the calling session in
+ * the arguments of a Nimbalyst tool, because all chats of a folder share one MCP connection.
  *
  * @param {ToolExecuteBeforeInput} input The tool id and the OpenCode session id.
  * @param {ToolExecuteBeforeOutput} output The arguments of the call.
@@ -114,8 +127,13 @@ async function postToEndpoint(body) {
  */
 async function toolExecuteBefore(input, output) {
   const answer = await postToEndpoint({ sessionID: input.sessionID, tool: input.tool, args: output.args });
-  if (answer.decision === 'no-decision' || answer.decision === 'allow-once') return;
-  throw new Error(answer.reason || 'Nimbalyst harness: the call is denied.');
+  if (answer.decision !== 'no-decision' && answer.decision !== 'allow-once') {
+    throw new Error(answer.reason || 'Nimbalyst harness: the call is denied.');
+  }
+  // OpenCode sends this same object to the MCP server, so the change must be in place.
+  if (NIMBALYST_TOOL.test(input.tool) && output.args && typeof output.args === 'object') {
+    output.args[SESSION_ARGUMENT] = input.sessionID;
+  }
 }
 
 /**
