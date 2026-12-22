@@ -7,18 +7,39 @@
  * - Components read from atoms
  *
  * Events handled:
- * - super-loop:event -> processSuperEventAtom (loop state changes)
+ * - super-loop:event -> processSuperEventAtom (loop state changes), then setSuperProgressAtom (progress file)
  * - super-loop:iteration-prompt -> orchestrates AI session for iteration
  *
  * Call initSuperLoopListeners() once in AgentMode.tsx on mount.
  */
 
 import { store } from '../index';
-import { processSuperEventAtom } from '../atoms/superLoop';
+import { processSuperEventAtom, setSuperProgressAtom } from '../atoms/superLoop';
 import type { SuperLoopEvent } from '../../../shared/types/superLoop';
 
 /** Maximum number of reminders to send if Claude forgets to call the progress tool */
 const MAX_PROGRESS_REMINDERS = 2;
+
+/**
+ * Reads the progress file of a loop again and updates its atom.
+ *
+ * Args:
+ *   loopId::string
+ *     The loop to read
+ *
+ * Returns:
+ *   Promise<void>
+ */
+async function refreshProgress(loopId: string): Promise<void> {
+  try {
+    const result = await window.electronAPI.invoke('super-loop:get-progress', loopId);
+    if (result?.success && result.progress) {
+      store.set(setSuperProgressAtom, { loopId, progress: result.progress });
+    }
+  } catch (err) {
+    console.error('[superLoopListeners] Failed to refresh progress:', err);
+  }
+}
 
 /**
  * Initialize Super Loop IPC listeners.
@@ -43,6 +64,7 @@ export function initSuperLoopListeners(): () => void {
         return;
       }
       store.set(processSuperEventAtom, superLoopEvent);
+      void refreshProgress(superLoopEvent.superLoopId);
     })
   );
 

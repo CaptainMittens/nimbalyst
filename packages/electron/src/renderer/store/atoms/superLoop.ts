@@ -183,6 +183,7 @@ export const processSuperEventAtom = atom(
         if (loop) {
           registry.set(event.superLoopId, {
             ...loop,
+            status: 'running',
             currentIteration: event.iterationNumber,
             updatedAt: Date.now(),
           });
