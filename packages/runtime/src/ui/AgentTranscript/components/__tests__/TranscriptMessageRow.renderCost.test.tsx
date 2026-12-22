@@ -60,9 +60,9 @@ vi.mock('../MessageSegment', () => ({
 }));
 
 let widgetRenders = 0;
-const CountingWidget: React.FC<CustomToolWidgetProps> = ({ isExpanded }) => {
+const CountingWidget: React.FC<CustomToolWidgetProps> = ({ message, isExpanded, onToggle }) => {
   widgetRenders++;
-  return <div data-expanded={String(isExpanded)} />;
+  return <button aria-expanded={isExpanded} onClick={onToggle}>Call {message.id}</button>;
 };
 
 const shared: TranscriptToolShared = { sessionId: 's1', onToggleTool: () => {} };
@@ -193,13 +193,147 @@ function Rows({ messages, infos }: { messages: TranscriptViewMessage[]; infos: T
   );
 }
 
+function agentMessage(index: number, id: string, childEvents: TranscriptViewMessage[] = []) {
+  return msg(index, {
+    type: 'subagent', subagentId: id,
+    toolCall: {
+      ...toolMsg.toolCall!, toolName: 'Task', providerToolCallId: id, status: 'running',
+      arguments: { description: `Agent work ${index}` },
+    },
+    subagent: {
+      agentType: 'Agent', status: 'running', isBackground: true, prompt: 'Check',
+      teammateName: null, teamName: null, teammateMode: null, model: null, reasoningEffort: null, color: null,
+      childEvents,
+    },
+  });
+}
+
+describe('Agent card auto-expansion', () => {
+  afterEach(cleanup);
+  const first = agentMessage(1, 'agent');
+  const reply = msg(4, { text: 'Working' });
+  const toggle = (index: number) => fireEvent.click(screen.getAllByTitle('Task')[index]);
+
+  it('keeps a manually collapsed Agent card closed when another message arrives', () => {
+    const { rerender } = render(transcript([first], true));
+    expect(screen.getByText('Agent work 1')).toBeDefined();
+    toggle(0);
+    expect(screen.queryByText('Agent work 1')).toBeNull();
+    rerender(transcript([first, reply], true));
+    expect(screen.getByTitle('Task')).toBeDefined();
+    expect(screen.queryByText('Agent work 1')).toBeNull();
+  });
+
+  it('auto-expands a newly arriving Agent card only once per mounted session', () => {
+    const second = agentMessage(2, 'next');
+    const { rerender, unmount } = render(transcript([first, reply], true));
+    rerender(transcript([first, second, reply], true));
+    expect(screen.getByText('Agent work 2')).toBeDefined();
+    toggle(1);
+    expect(screen.queryByText('Agent work 2')).toBeNull();
+    rerender(transcript([first, second, { ...reply, text: 'Working on it' }], true));
+    expect(screen.queryByText('Agent work 2')).toBeNull();
+    expect(screen.getByText('Agent work 1')).toBeDefined();
+    // Hosts can either reuse the view or mount a fresh one for a new session.
+    rerender(transcript([second], true, undefined, 'reused-view'));
+    expect(screen.getByText('Agent work 2')).toBeDefined();
+    toggle(0);
+    expect(screen.queryByText('Agent work 2')).toBeNull();
+    unmount();
+    render(transcript([second], true, undefined, 'other-session'));
+    expect(screen.getByText('Agent work 2')).toBeDefined();
+  });
+
+  it('auto-expands a suffixed duplicate Agent card independently of its collapsed sibling', () => {
+    const { rerender } = render(transcript([first, reply], true));
+    toggle(0);
+    const duplicate = agentMessage(2, 'agent');
+    rerender(transcript([first, duplicate, reply], true));
+    expect(screen.getAllByTitle('Task')).toHaveLength(2);
+    expect(screen.getByText('Agent work 2')).toBeDefined();
+    expect(screen.queryByText('Agent work 1')).toBeNull();
+  });
+});
+
 describe('transcript row memoization', () => {
   beforeEach(() => {
     widgetRenders = 0;
     segmentRenders.byText.clear();
     setTranscriptToolWidgets('render-cost-test', { CountTool: CountingWidget });
   });
-  afterEach(() => { clearTranscriptToolWidgets('render-cost-test'); cleanup(); });
+  afterEach(() => { cleanup(); clearTranscriptToolWidgets('render-cost-test'); });
+
+  const call = (index: number, providerToolCallId: string | null) => msg(index, {
+    type: 'tool_call', toolCall: { ...toolMsg.toolCall!, providerToolCallId },
+  });
+  const reply = msg(10, { text: 'Finished' });
+  const earlier = call(0, 'earlier');
+  const later = call(2, 'later');
+
+  it('preserves grouped tool nodes when an earlier tool is inserted and removed', () => {
+    const group = [toolMsg, later, reply];
+    const { rerender } = render(transcript(group, false));
+    const node = screen.getByText('Call 3');
+    rerender(transcript([earlier, ...group], false));
+    expect(screen.getByText('Call 3')).toBe(node);
+    rerender(transcript(group, false));
+    expect(screen.getByText('Call 3')).toBe(node);
+  });
+
+  it('preserves an Agent child node when an earlier child is inserted', () => {
+    const agent = (childEvents: TranscriptViewMessage[]) => (
+      <TranscriptToolCard toolIndex={0} depth={0} isExpanded superseded={false} shared={shared}
+        subagentContext={{ ...subagentContext, expandedTools: new Set(['agent']) }} toolMsg={agentMessage(4, 'agent', childEvents)} />
+    );
+    // A child without a provider call id carries the parent agent's id.
+    const child = { ...call(3, null), subagentId: 'agent' };
+    const { rerender } = render(agent([later, child]));
+    const node = screen.getByText('Call 3');
+    const childNode = screen.getByText('Call 4');
+    rerender(agent([earlier, later, child]));
+    expect(screen.getByText('Call 3')).toBe(node);
+    expect(screen.getByText('Call 4')).toBe(childNode);
+    expect(childNode.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps distinct parent and echo nodes without duplicate-key warnings after an unrelated insert', () => {
+    const errors = vi.spyOn(console, 'error');
+    try {
+      const group = [toolMsg, call(2, 'call-1'), call(3, 'call-1-i1'), reply];
+      const { rerender } = render(transcript(group, false));
+      const parent = screen.getByText('Call 2');
+      const echo = screen.getByText('Call 3');
+      fireEvent.click(echo);
+      rerender(transcript([earlier, ...group], false));
+      expect(errors.mock.calls.filter(args => /same key|unique .*key/i.test(args.join(' ')))).toEqual([]);
+      expect(screen.getByText('Call 2')).toBe(parent);
+      expect(screen.getByText('Call 3')).toBe(echo);
+      expect(echo.getAttribute('aria-expanded')).toBe('true');
+      expect(parent.getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('keeps only the selected same-name tool expanded after an insert without provider ids', () => {
+    const selected = call(2, null);
+    const { rerender } = render(transcript([selected, reply], false));
+    fireEvent.click(screen.getByText('Call 3'));
+    rerender(transcript([call(0, null), selected, reply], false));
+    expect(screen.getByText('Call 3').getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Call 1').getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps an unnamed tool expanded when another tool takes its previous index', () => {
+    const unnamed = msg(2, { type: 'tool_call', toolCall: {
+      ...toolMsg.toolCall!, providerToolCallId: null, toolName: '', result: 'Original result',
+    } });
+    const { rerender } = render(transcript([unnamed, reply], false));
+    fireEvent.click(screen.getByText('Tool'));
+    expect(screen.getByText('Original result')).toBeDefined();
+    rerender(transcript([earlier, unnamed, reply], false));
+    expect(screen.getByText('Original result')).toBeDefined();
+  });
 
   it.each([false, true])('separates human and child-report authors across tool-only turns (reportFirst=%s)', reportFirst => {
     const human = msg(0, { type: 'user_message', text: 'Continue', promptActor: 'human' });

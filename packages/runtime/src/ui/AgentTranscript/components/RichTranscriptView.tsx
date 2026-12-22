@@ -572,6 +572,7 @@ export const RichTranscriptView = React.forwardRef<
   );
   const [collapsedMessages, setCollapsedMessages] = useState<Set<number>>(new Set());
   const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set());
+  const autoExpandedAgents = useRef({ sessionId, ids: new Set<string>() });
   const scrollButtonRef = useRef<HTMLDivElement>(null);
   const scrollButtonElementRef = useRef<HTMLButtonElement>(null);
   const [copiedMessageIndex, setCopiedMessageIndex] = useState<number | null>(null);
@@ -1155,24 +1156,9 @@ export const RichTranscriptView = React.forwardRef<
     }
   }, []);
 
-  // Auto-expand sub-agent (Task) tools. Keep the same Set when every id is
-  // already expanded: a new Set re-renders every row holding a tool card.
-  useEffect(() => {
-    setExpandedTools(prev => {
-      let next: Set<string> | null = null;
-      for (const msg of messages) {
-        if (msg.type === 'subagent' && msg.subagentId && !prev.has(msg.subagentId)) {
-          next ??= new Set(prev);
-          next.add(msg.subagentId);
-        }
-      }
-      return next ?? prev;
-    });
-  }, [messages]);
-
   const subagentContext = useMemo<SubagentChildContext>(
-    () => ({ expandedTools, skippedQuestionIds, currentTeammates }),
-    [expandedTools, skippedQuestionIds, currentTeammates]
+    () => ({ expandedTools, skippedQuestionIds, currentTeammates, showThinking: settings.showThinking }),
+    [expandedTools, skippedQuestionIds, currentTeammates, settings.showThinking]
   );
 
   const liveTurnStartSequence = useMemo(
@@ -1216,6 +1202,25 @@ export const RichTranscriptView = React.forwardRef<
     previousRowInfosRef.current = next;
     return next;
   }, [messages, settings.showToolCalls, expandedTools, supersededToolIndices, skippedQuestionIds, subagentContext, isWaitingForResponse, restartAfterIndex]);
+
+  // Use the rendered top-level ids, including suffixes for duplicate calls.
+  // Once a card has opened, streaming updates must respect a manual collapse.
+  useEffect(() => {
+    if (autoExpandedAgents.current.sessionId !== sessionId) {
+      autoExpandedAgents.current = { sessionId, ids: new Set<string>() };
+    }
+    const seen = autoExpandedAgents.current.ids;
+    const arriving: string[] = [];
+    for (const { toolEntries } of rowInfos) {
+      if (!toolEntries) continue;
+      for (const { message, toolId, isExpanded } of toolEntries) {
+        if (message.type !== 'subagent' || seen.has(toolId)) continue;
+        seen.add(toolId);
+        if (!isExpanded) arriving.push(toolId);
+      }
+    }
+    if (arriving.length) setExpandedTools(prev => new Set([...prev, ...arriving]));
+  }, [rowInfos, sessionId]);
 
   // Forms for questions main is waiting on that no row widget is showing
   // (#2126). Rendered in both the empty state and the message list.

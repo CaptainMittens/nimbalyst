@@ -254,6 +254,33 @@ function makeToolMessage(
 // ============================================================================
 
 describe('MessageSegment', () => {
+  it('shows a nested reply even without expansion state and respects the thinking setting', async () => {
+    const { TranscriptToolCard } = await import('../TranscriptToolCard');
+    const message = makeToolMessage('Agent', {}, undefined, {
+      type: 'subagent', subagentId: 'owner',
+      subagent: {
+        agentType: 'Agent', status: 'running', isBackground: true, prompt: 'Check',
+        teammateName: null, teamName: null, teammateMode: null, model: null, reasoningEffort: null, color: null,
+        childEvents: [makeMessage({ subagentId: 'owner', text: 'API Error: 529 req_12345678', thinking: 'Working notes' })],
+      },
+    });
+    const card = (showThinking?: boolean) => (
+      <Wrapper><TranscriptToolCard toolMsg={message} toolIndex={0} depth={0} isExpanded superseded={false}
+        shared={{ sessionId: 'test', provider: 'claude-code', onToggleTool: () => {} }}
+        subagentContext={showThinking === undefined ? undefined : {
+          expandedTools: new Set(), skippedQuestionIds: new Set(), showThinking,
+        }} /></Wrapper>
+    );
+    const { rerender } = render(card());
+    expect(screen.queryByText('Show raw error payload')).toBeNull();
+    screen.getByText('API Error: 529 req_12345678');
+    expect(screen.queryByText('Working notes')).toBeNull();
+    rerender(card(true));
+    screen.getByText('Working notes');
+    rerender(card(false));
+    expect(screen.queryByText('Working notes')).toBeNull();
+  });
+
   let MessageSegment: React.FC<any>;
 
   beforeEach(async () => {
