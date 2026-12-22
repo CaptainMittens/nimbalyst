@@ -5,7 +5,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { claudeCustomModelNameFromId, toClaudeCustomModelSegment } from '../claudeCustomModels';
 import { isFullClaudeModelId, normalizeClaudeCodeVariant } from '../modelConstants';
-import { getCatalogState, getUsedModelIds } from './modelCatalog/detectedModelCatalog';
+import { getCatalogState, getRecordedScan, getUsedModelIds, recordScan } from './modelCatalog/detectedModelCatalog';
+import { effortLevelsOf } from './providers/claudeCode/claudeDetectedRows';
 import { LMSTUDIO_DEFAULT_BASE_URL } from './providers/lmStudioDefaults';
 import { registerModelEffortLevels } from './effortLevels';
 import {
@@ -29,6 +30,18 @@ interface ClaudeScan {
   apiKey: string | undefined;
   discovered?: AIModel[];
   windows?: ReadonlyMap<string, number>;
+}
+
+/** The last Claude Agent scan. The model catalog keeps it, also after a restart. */
+function recordedAgentScan(scope: string): ClaudeScan | undefined {
+  const scan = getRecordedScan(scope);
+  return scan && {
+    apiKey: undefined,
+    discovered: scan.models.map(({ id, name, effortLevels }) => ({
+      id, name, provider: 'claude-code' as const, effortLevels: effortLevelsOf({ effortLevels }),
+    })),
+    windows: new Map(Object.entries(scan.windows)),
+  };
 }
 
 interface CatalogOptions {
@@ -121,10 +134,12 @@ export class ModelRegistry {
   private static inFlightRefreshes: Map<string, ModelCatalogRefresh> = new Map();
   private static latestRequestIds: Map<string, number> = new Map();
   /**
-   * Scan results by cache scope. They live apart from the cache, because "Check
+   * Claude API scan results by cache scope. They live apart from the cache, because "Check
    * now" and a Settings read clear the cache, and only a scan can measure again.
    */
   private static claudeScans: Map<string, ClaudeScan> = new Map();
+  /** The request that stored the last scan of a scope, so an older scan that ends later does not replace it. */
+  private static lastScanIds: Map<string, number> = new Map();
   private static nextRequestId = 0;
   private static readonly CACHE_DURATION = 60 * 60 * 1000;
 
@@ -206,7 +221,7 @@ export class ModelRegistry {
     promise = this.fetchFreshModels(provider, workspacePath, apiKey, baseUrl, () => { catalogUnavailable = true; })
       .then(async (builtIns) => {
         let models = builtIns;
-        const lastScan = this.claudeScans.get(cacheScope);
+        const lastScan = provider === 'claude-code' ? recordedAgentScan(cacheScope) : this.claudeScans.get(cacheScope);
         const scan = lastScan && lastScan.apiKey === apiKey ? lastScan : undefined;
         let discovered = scan?.discovered;
         let claudeWindows = scan?.windows;
@@ -260,9 +275,20 @@ export class ModelRegistry {
             }
           }
         }
-        if (scanning && (discovered || claudeWindows)) {
+        if (scanning && (discovered || claudeWindows) && requestId > (this.lastScanIds.get(cacheScope) ?? 0)) {
+          this.lastScanIds.set(cacheScope, requestId);
           // A clear during the scan makes this refresh obsolete, but its findings stay true for this key.
-          this.claudeScans.set(cacheScope, { apiKey, discovered, windows: claudeWindows });
+          // The API lists its models again at each start. The Agent detection skips ids such as `opus[1m]`.
+          if (provider === 'claude-code') {
+            recordScan({
+              provider,
+              scope: cacheScope,
+              models: (discovered ?? []).map(({ id, name, effortLevels }) => ({ id, name, ...(effortLevels && { effortLevels }) })),
+              windows: Object.fromEntries(claudeWindows ?? []),
+            });
+          } else {
+            this.claudeScans.set(cacheScope, { apiKey, discovered, windows: claudeWindows });
+          }
           // A list that was read in the meantime lacks them, so the next read builds it again.
           if (this.latestRequestIds.get(cacheScope) !== requestId) this.catalogCache.delete(cacheScope);
         }
@@ -580,9 +606,10 @@ export class ModelRegistry {
     return models.map(({ id, name, unavailable }) => ({ id, name, unavailable: unavailable === true }));
   }
 
-  /** Test-only: forget the Settings scans, which `clearCache` keeps. */
+  /** Test-only: forget the Claude API scans, which `clearCache` keeps. The model catalog resets the Agent scans. */
   static resetClaudeScansForTests(): void {
     this.claudeScans.clear();
+    this.lastScanIds.clear();
   }
 
   /**

@@ -28,6 +28,19 @@ export interface SavedModelList {
   models: DetectedModelRecord[];
 }
 
+/** What a "Detect & Add AI Models" scan found for one project. It can hold models that the detection skips. */
+export interface SavedModelScan {
+  version: 1;
+  provider: string;
+  /** The registry's cache scope: the provider and the project. */
+  scope: string;
+  /** Names the install and login at the time of the scan. Null when no check had read them. */
+  cacheKey: string | null;
+  models: { id: string; name: string; effortLevels?: string[] }[];
+  /** Model name to its measured context window. */
+  windows: Record<string, number>;
+}
+
 /** When each model first appeared for one provider. It lives apart from the saved list. */
 export interface FirstSeenRecord {
   version: 1;

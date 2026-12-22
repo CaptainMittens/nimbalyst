@@ -22,8 +22,9 @@ import {
   registerDetectionSource,
   requestExplicitCheck,
   resetDetectedModelCatalogForTests,
+  runDetection,
 } from '../modelCatalog/detectedModelCatalog';
-import type { DetectedModelRecord, FirstSeenRecord, SavedModelList } from '../modelCatalog/types';
+import type { DetectedModelRecord, FirstSeenRecord, SavedModelList, SavedModelScan } from '../modelCatalog/types';
 import { BaseAgentProvider } from '../providers/BaseAgentProvider';
 import { LMStudioProvider } from '../providers/LMStudioProvider';
 import { AI_PROVIDER_TYPES, type AIModel, type AIProviderType } from '../types';
@@ -42,6 +43,7 @@ const registryInternals = ModelRegistry as unknown as ModelRegistryInternals;
 afterEach(() => {
   ModelRegistry.clearCache();
   ModelRegistry.resetClaudeScansForTests();
+  resetDetectedModelCatalogForTests();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -212,20 +214,89 @@ describe('ModelRegistry catalog cache', () => {
       { rowId: 'claude-code:claude-mythos-5-2', model: 'claude-mythos-5-2', displayName: 'Mythos 5.2' },
     ];
     const scanned = ['claude-opus-9', 'claude-mythos-5-2', 'claude-only-in-scan'].map(id => model('claude-code', `custom/${id}`));
-    const read = () => ModelRegistry.getModelsForProvider('claude-code', '/a');
-
-    beforeEach(() => {
-      used.length = 0;
+    const read = (path = '/a') => ModelRegistry.getModelsForProvider('claude-code', path);
+    const savedScans = new Map<string, SavedModelScan>();
+    const start = () => {
+      ModelRegistry.clearCache();
+      ModelRegistry.resetClaudeScansForTests();
       configureDetectedModelCatalog({
-        persistence: { loadAll: () => ({ lists: [], firstSeen: [] }), saveList: vi.fn(), saveFirstSeen: vi.fn() },
+        persistence: {
+          loadAll: () => ({ lists: [], firstSeen: [] }), saveList: vi.fn(), saveFirstSeen: vi.fn(),
+          loadScans: () => [...savedScans.values()], saveScan: scan => { savedScans.set(scan.scope, scan); },
+        },
         getRetainedModelIds: () => used,
         isAutoCheckEnabled: () => false,
         onNewModels: vi.fn(), onListChanged: vi.fn(), onStatusChanged: vi.fn(),
       });
+    };
+
+    beforeEach(() => {
+      used.length = 0;
+      savedScans.clear();
+      start();
       recordReportedList('claude-code', records, { cacheKey: 'k', persist: false });
     });
 
     afterEach(() => resetDetectedModelCatalogForTests());
+
+    it('keeps a model that only the scan found, with its size, after a restart', async () => {
+      const id = 'claude-code:custom/claude-only-in-scan';
+      const scan = await ModelRegistry.getModelsForProvider('claude-code', '/a', undefined, undefined, {
+        discoverClaude: async () => scanned,
+        discoverClaudeWindows: async () => new Map([['claude-only-in-scan', 1_000_000]]),
+      });
+      const found = scan.find(row => row.id === id);
+      expect(found).toMatchObject({ contextWindow: 1_000_000 });
+
+      start();
+      expect(await read()).toContainEqual(found);
+      recordReportedList('claude-code', records, { cacheKey: 'k', persist: false });
+      expect(await read()).toContainEqual(found);
+      expect((await read('/b')).map(row => row.id)).not.toContain(id);
+
+    });
+
+    it('hides a scan once a check reads another login, also in the same run and after a failed check', async () => {
+      const id = 'claude-code:custom/claude-only-in-scan';
+      const ids = async () => (await read()).map(row => row.id);
+      const check = (cacheKey: string, detect: () => Promise<DetectedModelRecord[]>) =>
+        runDetection({ provider: 'claude-code', getCacheKey: () => cacheKey, detect }, undefined, { explicit: true });
+      const offline = async () => { throw new Error('offline'); };
+      const scan = (discoverClaude = async () => scanned) =>
+        ModelRegistry.getModelsForProvider('claude-code', '/a', undefined, undefined, { discoverClaude });
+
+      await scan();
+      expect(await ids()).toContain(id);
+      await check('other', async () => records);
+      expect(await ids()).not.toContain(id);
+      // A scan that fails under the new login does not take over the old rows.
+      await scan(offline);
+      expect(await ids()).not.toContain(id);
+
+      // The check fails, but it did read which login it used.
+      await check('third', offline);
+      await scan();
+      expect(await ids()).toContain(id);
+      await check('fourth', async () => records);
+      expect(await ids()).not.toContain(id);
+    });
+
+    it('keeps the newer of two scans when the older one ends last', async () => {
+      let finishOld!: (models: AIModel[]) => void;
+      const discoverOld = vi.fn(() => new Promise<AIModel[]>(resolve => { finishOld = resolve; }));
+      const scan = (discoverClaude: () => Promise<AIModel[]>) =>
+        ModelRegistry.getModelsForProvider('claude-code', '/a', undefined, undefined, { discoverClaude });
+      const old = scan(discoverOld);
+      await vi.waitFor(() => expect(discoverOld).toHaveBeenCalled());
+      ModelRegistry.clearCache('claude-code');
+      await scan(async () => [model('claude-code', 'custom/claude-newer')]);
+      finishOld([model('claude-code', 'custom/claude-older')]);
+      await old;
+
+      const ids = (await read()).map(row => row.id);
+      expect(ids).toContain('claude-code:custom/claude-newer');
+      expect(ids).not.toContain('claude-code:custom/claude-older');
+    });
 
     it('lists each model once and measures the detected rows that the variant tables lack', async () => {
       const discoverClaudeWindows = vi.fn(async () => new Map([['claude-mythos-5-2', 1_000_000], ['claude-only-in-scan', 200_000]]));

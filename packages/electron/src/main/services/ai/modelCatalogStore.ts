@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import type { ModelCatalogPersistence } from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
-import type { FirstSeenRecord, SavedModelList } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
+import type { FirstSeenRecord, SavedModelList, SavedModelScan } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
 import PrivateSettingsStore from '../../utils/privateSettingsStore';
 
 /**
- * The `model-catalog` file in the user data folder. It holds two maps. Both use
- * the provider id as the key. `lists` holds the last good model list of each
- * provider. `firstSeen` holds when each model first appeared. A check rebuilds
- * both, so nothing here may stop the app. A bad record, a bad file and a store
+ * The `model-catalog` file in the user data folder. It holds three maps. `lists`
+ * and `firstSeen` use the provider id as the key. `lists` holds the last good model list of each
+ * provider. `firstSeen` holds when each model first appeared. `scans` holds the last
+ * "Detect & Add AI Models" result of each project. A check or a scan rebuilds them, so nothing here may stop the app. A bad record, a bad file and a store
  * that throws all count as "nothing saved".
  */
 
@@ -47,7 +47,16 @@ export const firstSeenRecordSchema = z.object({
   names: z.record(z.string(), z.string()),
 });
 
-type MapKey = 'lists' | 'firstSeen';
+export const savedModelScanSchema = z.object({
+  version: z.literal(1),
+  provider: z.string(),
+  scope: z.string(),
+  cacheKey: z.string().nullable(),
+  models: z.array(z.object({ id: z.string(), name: z.string(), effortLevels: z.array(z.string()).optional() })),
+  windows: z.record(z.string(), z.number()),
+});
+
+type MapKey = 'lists' | 'firstSeen' | 'scans';
 
 /**
  * Open the store. When it cannot open (a disk error, or a settings file that is a
@@ -63,7 +72,7 @@ export function openModelCatalogStore(): KeyValueStore {
       // the saved lists and New-tag baselines of the other providers. The next
       // check rebuilds them.
       clearInvalidConfig: true,
-      defaults: { lists: {}, firstSeen: {} },
+      defaults: { lists: {}, firstSeen: {}, scans: {} },
     });
   } catch (error) {
     console.warn('[ModelCatalogStore] Cannot open the model-catalog store. Nothing is saved in this run:', error);
@@ -98,8 +107,17 @@ export function createModelCatalogPersistence(store: KeyValueStore): ModelCatalo
         return { lists: [], firstSeen: [] };
       }
     },
-    saveList: (record: SavedModelList) => saveRecord(store, 'lists', record),
-    saveFirstSeen: (record: FirstSeenRecord) => saveRecord(store, 'firstSeen', record),
+    saveList: (record: SavedModelList) => saveRecord(store, 'lists', record.provider, record),
+    saveFirstSeen: (record: FirstSeenRecord) => saveRecord(store, 'firstSeen', record.provider, record),
+    loadScans() {
+      try {
+        return readRecords(store, 'scans', savedModelScanSchema);
+      } catch (error) {
+        console.warn('[ModelCatalogStore] Cannot read the saved scans:', error);
+        return [];
+      }
+    },
+    saveScan: (record: SavedModelScan) => saveRecord(store, 'scans', record.scope, record),
   };
 }
 
@@ -114,13 +132,13 @@ function readMap(store: KeyValueStore, key: MapKey): Record<string, unknown> {
 
 function readRecords<T>(store: KeyValueStore, key: MapKey, schema: z.ZodType<T>): T[] {
   const records: T[] = [];
-  for (const [provider, value] of Object.entries(readMap(store, key))) {
+  for (const [id, value] of Object.entries(readMap(store, key))) {
     const parsed = schema.safeParse(value);
     if (parsed.success) {
       records.push(parsed.data);
     } else {
       console.warn(
-        `[ModelCatalogStore] Skipped the saved "${key}" record of "${provider}":\n${z.prettifyError(parsed.error)}`
+        `[ModelCatalogStore] Skipped the saved "${key}" record of "${id}":\n${z.prettifyError(parsed.error)}`
       );
     }
   }
@@ -130,6 +148,6 @@ function readRecords<T>(store: KeyValueStore, key: MapKey, schema: z.ZodType<T>)
 // Read the whole map, replace one entry and write the map back. A path such as
 // `lists.<provider>` is wrong: the store reads each dot in a path as a new level,
 // and the id of an extension provider can hold dots.
-function saveRecord(store: KeyValueStore, key: MapKey, record: SavedModelList | FirstSeenRecord): void {
-  store.set(key, { ...readMap(store, key), [record.provider]: record });
+function saveRecord(store: KeyValueStore, key: MapKey, id: string, record: object): void {
+  store.set(key, { ...readMap(store, key), [id]: record });
 }

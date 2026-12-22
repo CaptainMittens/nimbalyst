@@ -34,7 +34,7 @@ function variantOf(rowId: string): ClaudeCodeVariant | null {
 }
 
 /** The levels from the tool that the app knows, in ascending order. `undefined` when there are none. */
-function effortLevelsOf(record: DetectedModelRecord): EffortLevel[] | undefined {
+export function effortLevelsOf(record: Pick<DetectedModelRecord, 'effortLevels'>): EffortLevel[] | undefined {
   const levels = EFFORT_LEVELS.map((entry) => entry.key).filter((key) => record.effortLevels?.includes(key));
   return levels.length > 0 ? levels : undefined;
 }

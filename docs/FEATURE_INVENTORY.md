@@ -55,7 +55,7 @@ Maintain this when notable capabilities are added, significantly expanded, or re
 
 Thirteen built-in provider lanes, plus any agent an extension contributes. Every lane runs on keys the user entered in Nimbalyst settings or on a CLI the user already logged into — no provider is read from the environment, and no lane is required for another to work.
 
-**Settings → Application → Agent Providers → Detect & Add AI Models** checks Claude API and Claude Agent separately, refreshes the installed Codex catalog and project-specific OpenCode models, and updates Settings and chat without switching models or unhiding choices. The scan checks custom Claude Agent models even when they only appear in local settings. A reported one-million-token window adds **(1M)** to the existing entry. The context meter uses the detected capacity until a live response reports a limit. The scan reports context updates and partial failures and retains the last successful results for the current app session.
+**Settings → Application → Agent Providers → Detect & Add AI Models** checks Claude API and Claude Agent separately, refreshes the installed Codex catalog and project-specific OpenCode models, and updates Settings and chat without switching models or unhiding choices. The scan checks custom Claude Agent models even when they only appear in local settings. A reported one-million-token window adds **(1M)** to the existing entry. The context meter uses the detected capacity until a live response reports a limit. The scan reports context updates and partial failures and retains the last successful results. The Claude Agent results also stay after a restart, until a check finds another install or login type.
 
 **Chat**
 
