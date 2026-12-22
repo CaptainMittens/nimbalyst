@@ -8,6 +8,8 @@ import { AgentMode } from '../AgentMode';
 import { activeWorkspacePathAtom } from '../../../store/atoms/openProjects';
 import { windowModeAtom } from '../../../store/atoms/windowMode';
 
+const superLoop = vi.hoisted(() => ({ stop: vi.fn(), init: vi.fn() }));
+
 vi.mock('../../../store', async () => {
   const { atom } = await import('jotai');
   const { store } = await import('@nimbalyst/runtime/store');
@@ -45,6 +47,7 @@ vi.mock('../../../store/listeners/fileTreeListeners', () => ({ initFileTreeListe
 vi.mock('../../../store/listeners/sessionListListeners', () => ({ initSessionListListeners: () => () => {} }));
 vi.mock('../../../store/listeners/sessionTranscriptListeners', () => ({ initSessionTranscriptListeners: () => () => {} }));
 vi.mock('../../../store/listeners/deepLinkListeners', () => ({ initDeepLinkListeners: () => () => {} }));
+vi.mock('../../../store/listeners/superLoopListeners', () => ({ initSuperLoopListeners: superLoop.init.mockReturnValue(superLoop.stop) }));
 vi.mock('../../../store/listeners/trayListeners', async () => ({
   initTrayListeners: () => () => {}, trayNewSessionRequestAtom: (await import('jotai')).atom(null),
 }));
@@ -130,4 +133,18 @@ it('initializes persistence before restored child effects and routes writes afte
   await act(async () => { await vi.advanceTimersByTimeAsync(500); });
   expect(invoke).toHaveBeenCalledWith('workspace:set-workstream-state', expect.objectContaining({ workspacePath: '/project-01', workstreamId: 'restored-session' }));
   expect(invoke).not.toHaveBeenCalledWith('workspace:set-workstream-state', expect.objectContaining({ workspacePath: '/project-32' }));
+});
+
+// Without this listener nobody receives an iteration prompt, so a Super Loop never gets its task.
+it('listens for Super Loop prompts once for as long as Agent mode is mounted', () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', Object.assign(window, { electronAPI: { invoke: vi.fn(async () => ({})) } }));
+  superLoop.init.mockClear();
+  superLoop.stop.mockClear();
+  const view = render(<AgentMode workspacePath="/project-32" workspaceName="project-32" />);
+  view.rerender(<AgentMode workspacePath="/project-01" workspaceName="project-01" />);
+  expect(superLoop.init).toHaveBeenCalledTimes(1);
+  expect(superLoop.stop).not.toHaveBeenCalled();
+  view.unmount();
+  expect(superLoop.stop).toHaveBeenCalledTimes(1);
 });

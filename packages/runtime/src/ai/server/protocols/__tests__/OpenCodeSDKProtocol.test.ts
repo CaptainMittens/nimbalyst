@@ -110,6 +110,7 @@ function createMockSdkModule(
     subscribeFn,
     summarizeFn,
     commandListFn,
+    mcpAddFn,
     permissionReplyFn,
   };
 }
@@ -139,6 +140,85 @@ describe('OpenCodeSDKProtocol', () => {
 
     const rawEvents = emitted.filter((e) => e.type === 'raw_event');
     expect(rawEvents).toHaveLength(sseEvents.length);
+  });
+
+  // OpenCode gives up on a tool call after 60 seconds when its server names no limit.
+  it('passes the time limit of an MCP server to OpenCode', async () => {
+    const { loadSdkModule, mcpAddFn } = createMockSdkModule([]);
+    await new OpenCodeSDKProtocol(loadSdkModule).createSession({
+      workspacePath: '/workspace',
+      mcpServers: {
+        remote: { type: 'http', url: 'http://127.0.0.1:1/mcp', timeout: 604_800_000 },
+        local: { command: 'tool', timeout: 5_000 },
+        plain: { type: 'http', url: 'http://127.0.0.1:2/mcp' },
+      } as any,
+    });
+    const configs = Object.fromEntries((mcpAddFn.mock.calls as any[]).map(([{ body }]) => [body.name, body.config]));
+    expect(configs.remote.timeout).toBe(604_800_000);
+    expect(configs.local.timeout).toBe(5_000);
+    expect(configs.plain).not.toHaveProperty('timeout');
+  });
+
+  // `mcp.add` closes the old connection, and with it a question that another chat still waits on.
+  describe('MCP registration while another chat of the folder runs', () => {
+    const server = (sessionId: string, tools = 'all'): any =>
+      ({ nimbalyst: { type: 'http', url: `http://127.0.0.1:1/mcp/core?sessionId=${sessionId}&tools=${tools}` } });
+
+    /** Start a turn of chat a that stays open, and give chat b's registrations and a way to end the turn. */
+    async function runChatA(pluginLoaded: boolean) {
+      const { loadSdkModule, mcpAddFn, subscribeFn } = createMockSdkModule([]);
+      let end = () => {};
+      const ended = new Promise<void>((resolve) => { end = resolve; });
+      subscribeFn.mockResolvedValueOnce({
+        stream: (async function* () {
+          yield { type: 'server.connected', properties: {} } as OpenCodeSSEEvent;
+          await ended;
+        })(),
+      });
+      const chat = () => {
+        const protocol = new OpenCodeSDKProtocol(loadSdkModule);
+        protocol.setHarnessHost({
+          registerRootSession: () => {}, assertPluginLoaded: async () => {}, isPluginLoaded: () => pluginLoaded,
+        });
+        return protocol;
+      };
+      const start = (sessionId: string, tools?: string, workspacePath = '/shared') =>
+        chat().createSession({ workspacePath, mcpServers: server(sessionId, tools) });
+      const a = chat();
+      const session = await a.createSession({ workspacePath: '/shared', mcpServers: server('a') });
+      const turn = a.sendMessage(session, { content: 'ask' })[Symbol.asyncIterator]();
+      await turn.next();
+      mcpAddFn.mockClear();
+      return {
+        start, mcpAddFn,
+        finish: async () => { end(); while (!(await turn.next()).done) { /* drain */ } },
+      };
+    }
+
+    it('keeps the open connection, and registers again after the turn', async () => {
+      const { start, mcpAddFn, finish } = await runChatA(true);
+      await start('b');
+      expect(mcpAddFn).not.toHaveBeenCalled();
+      await finish();
+      await start('b');
+      expect(mcpAddFn).toHaveBeenCalledTimes(1);
+    });
+
+    it('registers a server whose address differs in more than the session, and a server of another folder', async () => {
+      const { start, mcpAddFn, finish } = await runChatA(true);
+      await start('b', 'some');
+      expect(mcpAddFn).toHaveBeenCalledTimes(1);
+      await start('c', 'all', '/other');
+      expect(mcpAddFn).toHaveBeenCalledTimes(2);
+      await finish();
+    });
+
+    it('registers again when the server runs without the plugin, because only the address names the chat', async () => {
+      const { start, mcpAddFn, finish } = await runChatA(false);
+      await start('b');
+      expect(mcpAddFn).toHaveBeenCalledTimes(1);
+      await finish();
+    });
   });
 
   it('pauses for a permission.asked decision and replies before the turn completes', async () => {

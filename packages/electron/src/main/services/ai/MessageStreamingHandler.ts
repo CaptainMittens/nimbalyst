@@ -1274,6 +1274,9 @@ export class MessageStreamingHandler {
       // A permission response for a control-only query must not create a
       // streaming turn or keep queued prompts waiting for a completion event.
       if (data.controlOnly || hasOpenPrompts(data.sessionId)) return;
+      // Stop ends the session and then denies its open prompts. That late answer
+      // must not start the session again, because no turn is left to end it.
+      if (!getSessionStateManager().isSessionActive(data.sessionId)) return;
 
       // Update session status back to running so all windows clear the pending indicator
       getSessionStateManager().updateActivity({

@@ -10,6 +10,7 @@ import {
 } from '@nimbalyst/runtime/ai/server/harness';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { logger } from '../../utils/logger';
+import { setOpenCodeSessionResolver } from '../../mcp/openCodeCallSession';
 import { openCodePluginPath } from './harnessProtectedPaths';
 import { isHarnessStopped } from './harnessStop';
 import { harnessInputHash, requestHarnessApproval, takeOneTimeAllow } from './harnessOneTimeAllow';
@@ -252,7 +253,22 @@ export class OpenCodeHarnessHostImpl implements OpenCodeHarnessHost {
     }
     if (layerCount === 0) return;
     this.harnessedRoots.add(sessionId);
-    if (serverPid === undefined || !this.loadedPids.has(serverPid)) throw new Error(PLUGIN_MISSING_TEXT);
+    if (!this.isPluginLoaded(serverPid)) throw new Error(PLUGIN_MISSING_TEXT);
+  }
+
+  /**
+   * Tells if a server process posted the plugin load call.
+   *
+   * Args:
+   *     serverPid::number | undefined
+   *         The process id of the `opencode serve` process that runs now.
+   *
+   * Returns:
+   *     boolean
+   *         True when the plugin runs in that process.
+   */
+  isPluginLoaded(serverPid: number | undefined): boolean {
+    return serverPid !== undefined && this.loadedPids.has(serverPid);
   }
 
   /**
@@ -424,7 +440,7 @@ export class OpenCodeHarnessHostImpl implements OpenCodeHarnessHost {
    *         The Nimbalyst session id, or `null` when no registered root is found, the chain is
    *         longer than 16 steps, or OpenCode cannot be read.
    */
-  private async resolveRoot(openCodeSessionId: string): Promise<string | null> {
+  async resolveRoot(openCodeSessionId: string): Promise<string | null> {
     const known = this.rootByOpenCodeId.get(openCodeSessionId);
     if (known !== undefined) return known;
     const chain: string[] = [];
@@ -452,7 +468,8 @@ export class OpenCodeHarnessHostImpl implements OpenCodeHarnessHost {
 let configuredHost: OpenCodeHarnessHostImpl | null = null;
 
 /**
- * Gives the OpenCode provider the harness host and starts its endpoint. A failed start is
+ * Gives the OpenCode provider the harness host, gives the MCP server the lookup of the calling
+ * chat, and starts the endpoint. A failed start is
  * logged; the provider then starts the server without the plugin, and a session that has a
  * harness is refused by `assertPluginLoaded`.
  *
@@ -464,6 +481,7 @@ export function configureOpenCodeHarnessHost(): void {
   const host = new OpenCodeHarnessHostImpl();
   configuredHost = host;
   OpenCodeProvider.setHarnessHost(host);
+  setOpenCodeSessionResolver((openCodeSessionId) => host.resolveRoot(openCodeSessionId));
   host.start().catch((error) => {
     logger.main.warn('[OpenCodeHarness] The endpoint could not start:', error);
   });

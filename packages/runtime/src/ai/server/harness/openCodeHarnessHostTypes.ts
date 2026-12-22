@@ -6,6 +6,15 @@
  */
 
 /**
+ * The hidden tool argument that names the OpenCode session of a call to a Nimbalyst MCP server.
+ *
+ * OpenCode shares one MCP connection between all chats of a folder, so the connection cannot
+ * tell which chat calls. The harness plugin (`opencode-harness-plugin.mjs`) adds this argument,
+ * the MCP server takes it out again, and the transcript does not show it.
+ */
+export const OPENCODE_SESSION_ARGUMENT = 'nimbalyst_opencode_session';
+
+/**
  * What the OpenCode provider and protocol ask of the Electron host.
  */
 export interface OpenCodeHarnessHost {
@@ -39,6 +48,20 @@ export interface OpenCodeHarnessHost {
    *         When the session has a harness and no plugin load call came from this server process.
    */
   assertPluginLoaded(sessionId: string, serverPid: number | undefined): Promise<void>;
+
+  /**
+   * Tells if the running OpenCode server loaded the harness plugin. With the plugin, each call
+   * to a Nimbalyst MCP server names its own chat.
+   *
+   * Args:
+   *     serverPid::number | undefined
+   *         The process id of the `opencode serve` process that now runs, or undefined when none runs.
+   *
+   * Returns:
+   *     boolean
+   *         True when the plugin load call came from this server process.
+   */
+  isPluginLoaded(serverPid: number | undefined): boolean;
 
   /**
    * Gives the three values that the OpenCode server needs to load the plugin and reach the endpoint.

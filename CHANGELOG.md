@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 <!-- Bug fixes go here -->
 - An answer you give to a Claude question before you allow the question tool now reaches the agent, which no longer waits without end
+- Super Loop runs its passes again; before, a new loop started and then did nothing
+- A running Super Loop shows as running in the sidebar, its first pass opens at once, and the Loop Progress panel follows each pass
+- Questions from OpenCode show their answer card in the correct chat, also when more than one OpenCode chat runs in the same project, and stay open for longer than one minute
+- A Claude chat that you stop while it asks for permission no longer keeps the "waiting for input" status
 - An older (SSE) remote MCP server that never answers no longer keeps an agent waiting without end: the connection attempt stops after 30 seconds
 - A built-in tool that fails on a call with no arguments now shows the agent the real error
 - A plan stays open for approval when the planning agent has stopped, and the plan card, the chat on your phone and voice mode say why instead of reporting the plan as approved

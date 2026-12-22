@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { OpenCodeRawParser } from '../OpenCodeRawParser';
+import { OPENCODE_SESSION_ARGUMENT } from '../../../harness/openCodeHarnessHostTypes';
 import type { ParseContext } from '../IRawMessageParser';
 import type { RawMessage } from '../../TranscriptTransformer';
 
@@ -110,5 +111,48 @@ describe('OpenCodeRawParser native permissions', () => {
       status,
       result: JSON.stringify(result),
     });
+  });
+});
+
+// The question card and the other Nimbalyst widgets look up the canonical MCP name.
+describe('OpenCodeRawParser Nimbalyst tool names', () => {
+  it.each([
+    ['nimbalyst_AskUserQuestion', 'mcp__nimbalyst__AskUserQuestion'],
+    ['nimbalyst-host_get_session_summary', 'mcp__nimbalyst-host__get_session_summary'],
+    ['nimbalyst-csv-spreadsheet_csv-spreadsheet_read_range', 'mcp__nimbalyst-csv-spreadsheet__csv-spreadsheet_read_range'],
+    ['nimbalyst-session-naming_update', 'mcp__nimbalyst-session-naming__update'],
+    ['github_create_issue', 'github_create_issue'],
+    ['bash', 'bash'],
+  ])('shows %s as %s', async (tool, toolName) => {
+    const descriptors = await new OpenCodeRawParser().parseMessage(
+      message({
+        type: 'message.part.updated',
+        properties: {
+          part: {
+            id: 'part-1', sessionID: 'oc-session-1', messageID: 'message-1', type: 'tool',
+            callID: 'call-1', tool, state: { status: 'running', input: {}, time: { start: 1 } },
+          },
+        },
+      }),
+      context()
+    );
+    expect(descriptors).toContainEqual(expect.objectContaining({ type: 'tool_call_started', toolName }));
+  });
+
+  it('does not show the hidden session argument', async () => {
+    const descriptors = await new OpenCodeRawParser().parseMessage(
+      message({
+        type: 'message.part.updated',
+        properties: {
+          part: {
+            id: 'part-1', sessionID: 'oc-session-1', messageID: 'message-1', type: 'tool', callID: 'call-1',
+            tool: 'nimbalyst_AskUserQuestion',
+            state: { status: 'running', input: { questions: [], [OPENCODE_SESSION_ARGUMENT]: 'oc-session-1' }, time: { start: 1 } },
+          },
+        },
+      }),
+      context()
+    );
+    expect(descriptors).toContainEqual(expect.objectContaining({ type: 'tool_call_started', arguments: { questions: [] } }));
   });
 });

@@ -729,3 +729,35 @@ describe('a wait release is not a turn end', () => {
     expect(mocks.unwound).not.toHaveBeenCalled();
   });
 });
+
+describe('a permission answer and the session status', () => {
+  /** Run one turn, then deliver the answer of its permission prompt. */
+  async function answerAfterTurn(active: boolean) {
+    vi.clearAllMocks();
+    mocks.providerFactory.getProvider.mockReturnValue(null);
+    const provider = new RecordingProvider();
+    const session = openCodeSession({ id: 'late-permission' });
+    await runTurn({ session, provider });
+    mocks.stateManager.updateActivity.mockClear();
+    mocks.stateManager.updateActivity.mockResolvedValue(undefined);
+    mocks.stateManager.isSessionActive.mockReturnValue(active);
+    try {
+      provider.emit('toolPermission:resolved', {
+        requestId: 'request-1', sessionId: session.id, response: { decision: 'deny' }, timestamp: 1,
+      });
+    } finally {
+      mocks.stateManager.isSessionActive.mockReturnValue(false);
+    }
+  }
+
+  it('returns a live turn to running', async () => {
+    await answerAfterTurn(true);
+    expect(mocks.stateManager.updateActivity).toHaveBeenCalledWith(expect.objectContaining({ status: 'running' }));
+  });
+
+  // Stop denies the open prompts after it ends the session. That answer must not restart it.
+  it('leaves a stopped session stopped', async () => {
+    await answerAfterTurn(false);
+    expect(mocks.stateManager.updateActivity).not.toHaveBeenCalled();
+  });
+});

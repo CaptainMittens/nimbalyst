@@ -41,7 +41,7 @@ import type { OpenCodeHarnessHost } from '../harness/openCodeHarnessHostTypes';
  * The two harness host calls that the protocol makes. The provider hands them over in its
  * constructor and forwards each one to the host that Electron set.
  */
-export type OpenCodeProtocolHarnessHost = Pick<OpenCodeHarnessHost, 'registerRootSession' | 'assertPluginLoaded'>;
+export type OpenCodeProtocolHarnessHost = Pick<OpenCodeHarnessHost, 'registerRootSession' | 'assertPluginLoaded' | 'isPluginLoaded'>;
 
 /**
  * Minimal interface for the OpenCode SDK client.
@@ -756,6 +756,10 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
    * (#574). Previously this ran on every turn.
    */
   private slashCommandCache: { key: string; commands: Promise<string[]> } | null = null;
+  /** The number of turns that run now, by folder. All chats share it, because they share one server. */
+  private static readonly runningTurnsByDirectory = new Map<string, number>();
+  /** The last config that OpenCode took for each server generation, folder and MCP server name. */
+  private static readonly registeredMcpConfigs = new Map<string, string>();
   private permissionHost: OpenCodePermissionHost | null;
   private harnessHost: OpenCodeProtocolHarnessHost | null = null;
 
@@ -784,7 +788,7 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
    *
    * Args:
    *     harnessHost::OpenCodeProtocolHarnessHost
-   *         The two host calls. The provider forwards both to the Electron host.
+   *         The host calls. The provider forwards each one to the Electron host.
    */
   setHarnessHost(harnessHost: OpenCodeProtocolHarnessHost): void {
     this.harnessHost = harnessHost;
@@ -991,20 +995,32 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
   // Nimbalyst hands us its internal servers in HTTP shape ({ type: 'http', url, headers? });
   // user-configured remote servers may also arrive as 'sse'.
   // OpenCode wants HTTP/remote shape ({ type: 'remote', url, headers? }),
-  // so we translate. Idempotent calls -- if the server is already
-  // registered with the same name, the add is a no-op or replaces in place.
+  // so we translate. An add with a known name replaces the connection, and
+  // that aborts each call that is still open on it, such as a question of
+  // another chat. So while a chat of the folder runs, a server that differs
+  // only in its session keeps its connection. That needs the harness plugin:
+  // it names the chat of each call, which otherwise only the address does.
   private async registerMcpServers(client: OpenCodeClientLike, options: SessionOptions): Promise<void> {
     if (!options.mcpServers) return;
+    const serverManager = OpenCodeServerManager.getInstance();
+    const registered = OpenCodeSDKProtocol.registeredMcpConfigs;
+    const keepConnections =
+      OpenCodeSDKProtocol.runningTurnsByDirectory.has(options.workspacePath) &&
+      this.harnessHost?.isPluginLoaded(serverManager.serverPid) === true;
 
     for (const [name, rawConfig] of Object.entries(options.mcpServers)) {
       const config = this.toOpenCodeMcpConfig(rawConfig as Record<string, unknown>);
       if (!config) continue;
+      const key = JSON.stringify([serverManager.serverGeneration, options.workspacePath, name]);
+      const fingerprint = this.mcpConfigWithoutSession(config);
+      if (keepConnections && registered.get(key) === fingerprint) continue;
 
       try {
         await client.mcp.add({
           body: { name, config },
           query: { directory: options.workspacePath },
         });
+        registered.set(key, fingerprint);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         // Treat already-registered as a no-op; everything else is logged but
@@ -1015,6 +1031,37 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
     }
   }
 
+  /**
+   * Give the text of an MCP server config without the session in its address.
+   *
+   * Args:
+   *   config::Record<string, unknown>
+   *     The config in the shape of OpenCode.
+   *
+   * Returns:
+   *   string
+   *     The same text for two chats whose configs differ only in the session.
+   */
+  private mcpConfigWithoutSession(config: Record<string, unknown>): string {
+    if (typeof config.url !== 'string' || !URL.canParse(config.url)) return JSON.stringify(config);
+    const url = new URL(config.url);
+    url.searchParams.delete('sessionId');
+    return JSON.stringify({ ...config, url: url.href });
+  }
+
+  /**
+   * Translate one MCP server config of Nimbalyst to the shape that OpenCode takes.
+   *
+   * Args:
+   *   raw::Record<string, unknown> | undefined
+   *     The config from the session options. `timeout` is the limit of one tool
+   *     call in milliseconds. OpenCode stops a call after 60 seconds without it,
+   *     which is too short for a tool that waits for a person.
+   *
+   * Returns:
+   *   Record<string, unknown> | null
+   *     The OpenCode config, or null when the config names no URL and no command.
+   */
   private toOpenCodeMcpConfig(raw: Record<string, unknown> | undefined): Record<string, unknown> | null {
     if (!raw) return null;
 
@@ -1026,6 +1073,7 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
     if ((transport === 'sse' || transport === 'http' || transport === 'remote') && url) {
       const remote: Record<string, unknown> = { type: 'remote', url };
       if (raw.headers) remote.headers = raw.headers;
+      if (typeof raw.timeout === 'number') remote.timeout = raw.timeout;
       return remote;
     }
 
@@ -1035,6 +1083,7 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
         : [command, ...(args ?? [])];
       const local: Record<string, unknown> = { type: 'local', command: commandArray };
       if (raw.env) local.environment = raw.env;
+      if (typeof raw.timeout === 'number') local.timeout = raw.timeout;
       return local;
     }
 
@@ -1087,6 +1136,9 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
     const usageByMessageId = new Map<string, OpenCodeUsageSnapshot>();
     let latestUsage: OpenCodeUsageSnapshot | undefined;
     const handledPermissionIds = new Set<string>();
+    const directory = (session.raw?.options as SessionOptions | undefined)?.workspacePath ?? '';
+    const runningTurns = OpenCodeSDKProtocol.runningTurnsByDirectory;
+    runningTurns.set(directory, (runningTurns.get(directory) ?? 0) + 1);
 
     try {
       const sessionOptions = session.raw?.options as SessionOptions | undefined;
@@ -1267,6 +1319,10 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
           error: errorMessage,
         };
       }
+    } finally {
+      const others = (runningTurns.get(directory) ?? 1) - 1;
+      if (others > 0) runningTurns.set(directory, others);
+      else runningTurns.delete(directory);
     }
   }
 

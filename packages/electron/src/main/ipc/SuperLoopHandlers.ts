@@ -115,7 +115,8 @@ export function registerSuperLoopHandlers(): void {
 
       return {
         success: true,
-        loop,
+        // `loop` was read before the start, so its status is still "pending"
+        loop: await superLoopService.getLoop(loop.id) ?? loop,
         worktree,
       };
     } catch (error) {

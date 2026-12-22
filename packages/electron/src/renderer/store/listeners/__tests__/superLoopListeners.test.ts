@@ -3,8 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const transcriptStore = vi.hoisted(() => ({ set: vi.fn(), get: vi.fn() }));
 
-vi.mock('../../index', () => ({ store: { set: vi.fn() } }));
-vi.mock('../../atoms/superLoop', () => ({ processSuperEventAtom: {} }));
+const loopStore = vi.hoisted(() => ({ set: vi.fn() }));
+
+vi.mock('../../index', () => ({ store: loopStore }));
+vi.mock('../../atoms/superLoop', () => ({ processSuperEventAtom: 'event', setSuperProgressAtom: 'progress' }));
 vi.mock('@nimbalyst/runtime/store', () => ({ store: transcriptStore }));
 vi.mock('../../atoms/sessions', () => ({ updateSessionStoreAtom: {}, sessionPromptAdditionsAtom: () => ({}) }));
 vi.mock('../../atoms/sessionTranscript', () => ({
@@ -36,7 +38,7 @@ function installWindow() {
       }),
     },
   };
-  return { handlers, send };
+  return { handlers, send, invoke };
 }
 
 afterEach(() => {
@@ -73,6 +75,25 @@ describe('super loop iteration end', () => {
       handlers.get('ai:streamResponse')!({ sessionId: 'session-1', isComplete: true });
       await iteration;
       expect(send).toHaveBeenCalledWith('super-loop:session-complete', 'session-1', true);
+    } finally {
+      stop();
+    }
+  });
+});
+
+describe('super loop progress', () => {
+  it('reads the progress file again after each loop event', async () => {
+    const { handlers, invoke } = installWindow();
+    loopStore.set.mockClear();
+    const stop = initSuperLoopListeners();
+    try {
+      for (const progress of [{ currentIteration: 1, phase: 'planning' }, { currentIteration: 2, phase: 'building' }]) {
+        invoke.mockResolvedValueOnce({ success: true, progress } as any);
+        handlers.get('super-loop:event')!({ type: 'iteration-completed', superLoopId: 'loop-1' });
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(invoke).toHaveBeenLastCalledWith('super-loop:get-progress', 'loop-1');
+        expect(loopStore.set).toHaveBeenLastCalledWith('progress', { loopId: 'loop-1', progress });
+      }
     } finally {
       stop();
     }

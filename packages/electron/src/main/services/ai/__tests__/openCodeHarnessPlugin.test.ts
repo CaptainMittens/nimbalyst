@@ -3,6 +3,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { OPENCODE_SESSION_ARGUMENT } from '@nimbalyst/runtime/ai/server/harness/openCodeHarnessHostTypes';
 
 /**
  * Tests the OpenCode harness plugin file (`resources/opencode-harness-plugin.mjs`) against a
@@ -108,3 +109,19 @@ it('the load call posts the server process id', async () => {
   expect(posted[0]).toEqual({ kind: 'plugin-loaded', pid: process.pid });
   expect(postedPaths[0]).toBe('/' + TOKEN);
 });
+
+it.each(['nimbalyst_AskUserQuestion', 'nimbalyst-host_get_session_summary'])(
+  'names the calling session in the arguments of %s, over any value of the model, after the check',
+  async (tool) => {
+    const args = { question: 'Which one?', [OPENCODE_SESSION_ARGUMENT]: 'ses_other' };
+    await before(tool, args);
+    expect(args).toEqual({ question: 'Which one?', [OPENCODE_SESSION_ARGUMENT]: 'ses_1' });
+    expect(posted.at(-1)!.args).not.toHaveProperty(OPENCODE_SESSION_ARGUMENT, 'ses_1');
+  });
+
+it.each(['bash', 'github_create_issue', 'nimbalystish_tool', 'nimbalyst-extension-dev_database_query'])(
+  'leaves the arguments of %s alone', async (tool) => {
+    const args = { command: 'ls' };
+    await before(tool, args);
+    expect(args).toEqual({ command: 'ls' });
+  });

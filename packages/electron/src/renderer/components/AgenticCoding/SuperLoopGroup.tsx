@@ -301,7 +301,8 @@ export const SuperLoopGroup: React.FC<SuperLoopGroupProps> = memo(({
         } catch (err) {
           console.error('[SuperLoopGroup] Failed to load iterations:', err);
         } finally {
-          if (!cancelled) setIsLoadingIterations(false);
+          // Also after a cancel: a pass that starts during the load cancels it
+          setIsLoadingIterations(false);
         }
       }
 
