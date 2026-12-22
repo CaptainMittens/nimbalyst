@@ -88,7 +88,7 @@ vi.mock('../../RepositoryManager', () => ({
 
 import { registerSessionPromptResponseHandler } from '../../../ipc/sessionPromptResponseHandler';
 import { registerAskUserQuestionAnswerHandler } from '../ipc/registerAskUserQuestionAnswerHandler';
-import { configureLateAnswerWindow, configureRequestUserInputResume, LATE_ANSWER_PREAMBLE, settleOrphanedRequestUserInput, takeLateAnswersForRunningTurn } from '../requestUserInputOrphanedAnswer';
+import { completeQueuedAnswer, configureLateAnswerWindow, configureRequestUserInputResume, LATE_ANSWER_PREAMBLE, settleOrphanedRequestUserInput, takeLateAnswersForRunningTurn } from '../requestUserInputOrphanedAnswer';
 import { deliverMobilePromptResponse } from '../MobilePromptDelivery';
 import { registerInteractivePromptHandlers } from '../ipc/registerInteractivePromptHandlers';
 import { configureWaitRelease, endReleasedWait, isWaitReleased, noteReleasedTurnUnwound, registerReleasableWait, resetWaitRelease, WAIT_RELEASE_SETTLE_TIMEOUT_MS } from '../waitRelease';
@@ -306,6 +306,23 @@ describe('a queued answer reaching the running turn at its next tool boundary', 
       await batch!.settle(true);
       expect(status()).toEqual({ [id]: 'completed' });
       expect(claimed).toHaveBeenCalledWith(id);
+      expect(await takeLateAnswersForRunningTurn(sid)).toBeNull();
+    } finally {
+      await getSessionStateManager().endSession(sid);
+    }
+  });
+
+  it('leaves nothing to hand over once the waiting call took the answer itself', async () => {
+    await getSessionStateManager().startSession({ sessionId: sid, workspacePath: '/ws' });
+    try {
+      await answerQuestion(vi.fn(), 'toolu_early');
+      await settle();
+      const [id] = Object.keys(status());
+
+      expect(await completeQueuedAnswer(sid, 'toolu_other')).toBeNull();
+      expect(status()).toEqual({ [id]: 'pending' });
+      expect(await completeQueuedAnswer(sid, 'toolu_early')).toBe(id);
+      expect(status()).toEqual({ [id]: 'completed' });
       expect(await takeLateAnswersForRunningTurn(sid)).toBeNull();
     } finally {
       await getSessionStateManager().endSession(sid);

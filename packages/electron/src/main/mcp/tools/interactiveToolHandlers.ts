@@ -40,7 +40,7 @@ import { COMMIT_TARGET_VERSION } from "../../services/ai/proposalCommitTarget";
 import { cancelCommitProposalOnce, commitProposalIdentity, runCommitProposalOnce } from "../../services/ai/CommitProposalExecution";
 import { beginCommitProposalCall, registerWaitingCommitProposal } from "@nimbalyst/runtime/ai/server/commitProposalInFlight";
 import { findGitCommitProposalResponse, findToolPermissionResponse } from "./promptResponsePoll";
-import { findFreshInteractiveResponse } from "./interactiveResponsePolling";
+import { dropQueuedAnswerCopy, findFreshInteractiveResponse } from "./interactiveResponsePolling";
 import { isInteractivePromptClosed } from "../../services/ai/questionTerminalResultLookup";
 import {
   clearPendingInteractiveWaiter,
@@ -1764,7 +1764,8 @@ export async function handleRequestUserInput(
             notBefore: responseNotBefore,
             matchAnyId,
           });
-          if (!content) return;
+          if (!content || settled) return;
+          await dropQueuedAnswerCopy(sessionId, promptId);
           if (content.cancelled) {
             settle({ cancelled: true, respondedBy: content.respondedBy as "desktop" | "mobile" | undefined }, "db-poll");
           } else {

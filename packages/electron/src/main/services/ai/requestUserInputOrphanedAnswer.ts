@@ -121,7 +121,7 @@ export async function queueAnswerUntilTurnEnds(args: {
   drive?: () => Promise<unknown>;
 }): Promise<void> {
   const { sessionId, promptId, message, publish, drive } = args;
-  const id = `${ANSWER_ID_PREFIX}${createHash('sha256').update(JSON.stringify([sessionId, promptId])).digest('hex')}`;
+  const id = queuedAnswerId(sessionId, promptId);
   const queue = getQueuedPromptsStore();
   if (!(await queue.get(id))) {
     // Not a human turn: it must not supersede other open questions.
@@ -136,6 +136,34 @@ let driveQueue: ((sessionId: string, workspacePath: string, reason?: LateAnswerD
 
 /** Queue rows created by queueAnswerUntilTurnEnds, and only those. */
 const ANSWER_ID_PREFIX = 'answer-';
+
+/** The queue row id of the answer to one card. The same card always gives the same id. */
+function queuedAnswerId(sessionId: string, promptId: string): string {
+  return `${ANSWER_ID_PREFIX}${createHash('sha256').update(JSON.stringify([sessionId, promptId])).digest('hex')}`;
+}
+
+/**
+ * Completes the queued answer to one card, for a waiting call that took the answer itself
+ *
+ * Args:
+ *     sessionId::string
+ *         The session that owns the card.
+ *     promptId::string
+ *         The id of the question card.
+ *
+ * Returns:
+ *     Promise<string | null>
+ *         The id of the completed queue row. `null` when no answer waits in the queue.
+ */
+export async function completeQueuedAnswer(sessionId: string, promptId: string): Promise<string | null> {
+  const queue = getQueuedPromptsStore();
+  const id = queuedAnswerId(sessionId, promptId);
+  if (!(await queue.get(id)) || !(await queue.claim(id))) return null;
+  await queue.complete(id);
+  await publishQueue?.(sessionId).catch((err) => console.error(`[SessionHandlers] Failed to publish the queue after an early answer: ${err}`));
+  return id;
+}
+
 const RESUME_HEADER = /^\[Resuming after [^\]\n]*\]\n+/;
 export const LATE_ANSWER_PREAMBLE =
   "[The user answered one of your earlier questions while you were working. The call that asked it had already ended, so the answer arrives as this message rather than as that call's result.]";

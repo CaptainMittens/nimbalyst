@@ -20,12 +20,13 @@ import { attachInteractivePromptCall } from '../tools/interactivePromptKeepalive
 import { settleReasonFromResponse, shouldTerminalizePrompt } from '../tools/interactivePromptAbandonment';
 
 type FakeWindow = { isDestroyed: () => boolean; webContents: { send: (channel: string, data: unknown) => void } };
-const seams = vi.hoisted(() => ({ persistResult: vi.fn(), pending: vi.fn(), activity: vi.fn(), cli: true, active: true, windows: [] as FakeWindow[] }));
+const seams = vi.hoisted(() => ({ persistResult: vi.fn(), pending: vi.fn(), activity: vi.fn(), cli: true, active: true, windows: [] as FakeWindow[], rows: [] as Array<{ createdAt: Date; content: string }>, takeQueued: vi.fn(async () => true) }));
+vi.mock('../../services/ai/requestUserInputOrphanedAnswer', () => ({ completeQueuedAnswer: seams.takeQueued }));
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events');
   return { ipcMain: new EventEmitter(), BrowserWindow: { getAllWindows: () => seams.windows } };
 });
-vi.mock('@nimbalyst/runtime/storage/repositories/AgentMessagesRepository', () => ({ AgentMessagesRepository: { listTail: async () => [] } }));
+vi.mock('@nimbalyst/runtime/storage/repositories/AgentMessagesRepository', () => ({ AgentMessagesRepository: { listTail: async () => seams.rows } }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({ AISessionsRepository: { get: async () => ({ provider: seams.cli ? 'claude-code-cli' : 'claude-code' }) } }));
 vi.mock('@nimbalyst/runtime/ai/server/SessionStateManager', () => ({ getSessionStateManager: () => ({ updateActivity: async (...args: unknown[]) => { seams.activity(...args); }, isSessionActive: () => seams.active }) }));
 vi.mock('../../services/ai/pendingPromptPersistence', () => ({ setSessionPendingPrompt: async (...args: unknown[]) => { seams.pending(...args); } }));
@@ -381,6 +382,34 @@ describe('AskUserQuestion session fallback', () => {
       fallback(sessionId, 'toolu_card', 'A');
       expect(JSON.parse((await live).content[0].text).answers).toEqual({ Choice: 'A' });
     } finally {
+      seams.cli = true;
+      (ipcMain as unknown as EventEmitter).removeAllListeners();
+    }
+  });
+});
+
+// The card shows before the user allows the tool, so the answer can come before the wait.
+describe('an answer given before the wait started', () => {
+  it.each([
+    ['AskUserQuestion', 'ask_user_question_response', 'questionId', (id: string) => handleAskUserQuestion({ questions: [{ header: 'Choice', question: 'Select', options: [{ label: 'A', description: 'Option A' }] }] }, 'early-question', { params: { _meta: { toolUseId: id } } })],
+    ['PromptForUserInput', 'request_user_input_response', 'promptId', (id: string) => handleRequestUserInput({ fields: [{ type: 'confirm', id: 'ok', label: 'Proceed?' }] }, 'early-form', undefined, { params: { _meta: { toolUseId: id } } })],
+  ] as const)('%s takes it, and takes its copy off the queue first', async (_tool, type, idField, ask) => {
+    vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    seams.cli = false;
+    seams.windows = [];
+    seams.rows = [{ createdAt: new Date(Date.now() - 7_000), content: JSON.stringify({ type, [idField]: 'toolu_early', answers: { Choice: 'A' } }) }];
+    let settled = false;
+    const result = ask('toolu_early').then((value) => { settled = true; return value; });
+    seams.takeQueued.mockImplementationOnce(async () => { expect(settled).toBe(false); return true; });
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(settled).toBe(true));
+      expect(JSON.stringify(await result)).toContain('Choice');
+      expect(seams.takeQueued).toHaveBeenCalledWith(expect.stringMatching(/^early-/), 'toolu_early');
+    } finally {
+      seams.rows = [];
       seams.cli = true;
       (ipcMain as unknown as EventEmitter).removeAllListeners();
     }

@@ -26,7 +26,7 @@ import {
   shouldTerminalizePrompt,
   type InteractivePromptSettleReason,
 } from "./interactivePromptAbandonment";
-import { findFreshInteractiveResponse } from "./interactiveResponsePolling";
+import { dropQueuedAnswerCopy, findFreshInteractiveResponse } from "./interactiveResponsePolling";
 import { fallbackAnswerNamesAnotherCard } from "./interactivePromptFallback";
 import { registerReleasableWait } from "../../services/ai/waitRelease";
 
@@ -520,7 +520,8 @@ export async function handleAskUserQuestion(
             acceptedIds: questionIdAliasSet,
             notBefore: responseNotBefore,
           });
-          if (!content) return;
+          if (!content || settled) return;
+          await dropQueuedAnswerCopy(sessionId, questionId);
           if (content.cancelled) {
             settle(
               {
