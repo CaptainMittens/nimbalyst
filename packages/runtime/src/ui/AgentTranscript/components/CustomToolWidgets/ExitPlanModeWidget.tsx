@@ -60,6 +60,8 @@ export const ExitPlanModeWidget: React.FC<CustomToolWidgetProps> = ({
   const [feedback, setFeedback] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [hasResponded, setHasResponded] = useState(false);
+  /** The answer went to the desktop, which has not confirmed it. */
+  const [isSent, setIsSent] = useState(false);
   /** Why the app did not take the last answer. */
   const [answerError, setAnswerError] = useState<string | null>(null);
   const [localResult, setLocalResult] = useState<{
@@ -128,7 +130,10 @@ export const ExitPlanModeWidget: React.FC<CustomToolWidgetProps> = ({
     setHasResponded(true);
 
     try {
-      await host.exitPlanModeApprove(requestId);
+      if ((await host.exitPlanModeApprove(requestId))?.pending) {
+        setLocalResult(null);
+        setIsSent(true);
+      }
     } catch (error) {
       console.error('[ExitPlanModeWidget] Failed to approve:', error);
       setAnswerError(error instanceof Error ? error.message : String(error));
@@ -170,7 +175,10 @@ export const ExitPlanModeWidget: React.FC<CustomToolWidgetProps> = ({
     setHasResponded(true);
 
     try {
-      await host.exitPlanModeDeny(requestId, feedbackText);
+      if ((await host.exitPlanModeDeny(requestId, feedbackText))?.pending) {
+        setLocalResult(null);
+        setIsSent(true);
+      }
     } catch (error) {
       console.error('[ExitPlanModeWidget] Failed to deny:', error);
       setAnswerError(error instanceof Error ? error.message : String(error));
@@ -245,8 +253,17 @@ export const ExitPlanModeWidget: React.FC<CustomToolWidgetProps> = ({
   // Show completed state
   if (displayResult || hasResponded) {
     const approved = displayResult?.approved ?? false;
-    const state = displayResult?.deferredTo ? 'deferred' : approved ? 'approved' : 'denied';
+    const state = isSent && !isCompleted ? 'sent'
+      : displayResult?.deferredTo ? 'deferred' : approved ? 'approved' : 'denied';
     const view = {
+      sent: {
+        title: 'Answer sent to your computer',
+        badge: 'Waiting for the agent',
+        border: 'border-nim',
+        tone: 'text-nim-muted',
+        badgeTone: 'text-nim-muted bg-nim-tertiary',
+        icon: 'M8 4v4l3 2',
+      },
       approved: {
         title: 'Exited Planning Mode',
         badge: 'Approved',

@@ -689,6 +689,42 @@ describe('voice event queue wiring', () => {
     }
   });
 
+  it.each([
+    ['a refused plan answer', { success: false, error: 'The agent no longer waits for this plan.' }, { success: false, error: 'The agent no longer waits for this plan.' }],
+    ['a saved plan answer', { success: true }, { success: true }],
+  ])('reports %s to the voice tool that waits for it', async (_name, saved, reported) => {
+    const { store, sessions, dispose } = await boot();
+    try {
+      store.set(sessions.sessionPendingPromptsAtom(ASKING_SESSION), [{
+        id: 'row-plan', sessionId: ASKING_SESSION, promptType: 'exit_plan_mode_request', promptId: 'plan-1', data: {}, createdAt: 10,
+      }]);
+      store.set(sessions.sessionHasPendingInteractivePromptAtom(ASKING_SESSION), true);
+      await hearAnnouncement();
+      invoke.mockImplementation(async (channel: string) => channel === 'messages:respond-to-prompt' ? saved : undefined);
+      fire('voice-mode:respond-to-prompt', {
+        sessionId: ASKING_SESSION, promptId: 'plan-1', promptType: 'exit_plan_mode_request',
+        response: { approved: true }, resultChannel: 'plan-result',
+      });
+      await settle();
+      expect(sentOn('plan-result')).toEqual([reported]);
+    } finally {
+      dispose();
+    }
+  });
+
+  it('reports a plan answer it drops, so the voice tool does not wait for nothing', async () => {
+    const { dispose } = await boot();
+    try {
+      fire('voice-mode:respond-to-prompt', {
+        sessionId: ASKING_SESSION, promptId: 'never-announced', promptType: 'exit_plan_mode_request',
+        response: { approved: true }, resultChannel: 'plan-result',
+      });
+      expect(sentOn('plan-result')).toEqual([{ success: false, error: expect.any(String) }]);
+    } finally {
+      dispose();
+    }
+  });
+
   /**
    * Voice commit approval is a capability the user chose to keep, so the thing
    * worth pinning is the boundary it was kept behind: a spoken "approve" only

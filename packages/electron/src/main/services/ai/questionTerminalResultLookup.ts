@@ -52,6 +52,29 @@ export async function isInteractivePromptClosed(sessionId: string, promptId: str
 }
 
 /**
+ * True when a person already answered this plan. A row that only records a
+ * stopped agent (`cancelled`) does not count: nobody answered that plan.
+ */
+export async function hasPersistedPlanAnswer(sessionId: string, requestId: string): Promise<boolean> {
+  // LIKE only narrows the rows. The parse below is the exact check.
+  const { rows } = await database.query<{ content: string }>(
+    `SELECT content FROM ai_agent_messages
+     WHERE session_id = $1
+       AND content LIKE '%exit_plan_mode_response%'
+       AND content LIKE $2`,
+    [sessionId, `%${JSON.stringify(requestId)}%`],
+  );
+  return rows.some((row) => {
+    try {
+      const parsed = JSON.parse(row.content);
+      return parsed?.type === 'exit_plan_mode_response' && parsed.requestId === requestId && !parsed.cancelled;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
  * Tells whether a session has a saved AskUserQuestion call with this id
  *
  * A Claude Code session saves the call in its raw `claude-code` assistant row, as

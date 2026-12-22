@@ -13,6 +13,7 @@ import {
   isToolPermissionProvider,
 } from '@nimbalyst/runtime/ai/server';
 import type { PermissionScope } from '@nimbalyst/runtime';
+import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { ipcMain, BrowserWindow } from 'electron';
 import { logger } from '../../utils/logger';
@@ -24,8 +25,8 @@ import {
   getToolPermissionResponseChannel,
 } from '../../mcp/tools/interactiveToolHandlers';
 import { deliverMobilePromptResponse, resolveSessionProvider } from './MobilePromptDelivery';
-import { findPlanWaiter } from './planAnswerWaiter';
-import { isInteractivePromptClosed } from './questionTerminalResultLookup';
+import { findPlanWaiter, PLAN_HAS_NO_WAITER } from './planAnswerWaiter';
+import { hasPersistedPlanAnswer, isInteractivePromptClosed } from './questionTerminalResultLookup';
 import { handleGitCommitResponse } from './MobileGitCommitResponse';
 import { buildToolPermissionResponseRecord } from './claudeCliToolPermission';
 import { findWindowByWorkspace } from '../../window/WindowManager';
@@ -518,6 +519,22 @@ async function handleExitPlanModeResponse(
   const { providerType } = await resolveSessionProvider(sessionId);
   if (!findPlanWaiter(providerType, sessionId, promptId)) {
     log.warn('[Mobile] ExitPlanMode: no agent waits for this plan, so it stays open:', promptId);
+    // The phone gets no reply to its message. The chat is what reaches it, so the
+    // reason goes there, except for a repeat of an answer that already counted.
+    if (await hasPersistedPlanAnswer(sessionId, promptId)) return;
+    await AgentMessagesRepository.create({
+      sessionId,
+      source: providerType ?? 'claude-code',
+      direction: 'output',
+      createdAt: new Date(),
+      content: JSON.stringify({
+        type: 'system',
+        subtype: 'informational',
+        level: 'warning',
+        content: PLAN_HAS_NO_WAITER,
+      }),
+      hidden: false,
+    });
     return;
   }
 
