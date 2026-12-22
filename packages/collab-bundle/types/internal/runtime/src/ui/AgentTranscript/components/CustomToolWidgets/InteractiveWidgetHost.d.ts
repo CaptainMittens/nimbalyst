@@ -161,18 +161,25 @@ export interface InteractiveWidgetHost {
     /** Discard a drafted feedback request without sending it. */
     feedbackRequestCancel?(draftId: string): Promise<void>;
     /**
-     * Approve exiting plan mode and switch to agent mode
+     * Approve exiting plan mode and switch to agent mode.
+     * On mobile, returns { pending: true }: the answer went to the desktop, which
+     * can still refuse it.
      */
-    exitPlanModeApprove(requestId: string): Promise<void>;
+    exitPlanModeApprove(requestId: string): Promise<void | {
+        pending: true;
+    }>;
     /**
      * Approve and start a new implementation session
      * Handles workstream creation, worktree sessions, etc.
      */
     exitPlanModeStartNewSession(requestId: string, planFilePath: string): Promise<void>;
     /**
-     * Deny exit and continue planning, optionally with feedback
+     * Deny exit and continue planning, optionally with feedback.
+     * Returns { pending: true } on mobile, like `exitPlanModeApprove`.
      */
-    exitPlanModeDeny(requestId: string, feedback?: string): Promise<void>;
+    exitPlanModeDeny(requestId: string, feedback?: string): Promise<void | {
+        pending: true;
+    }>;
     /**
      * Cancel the request and stop the session
      */
