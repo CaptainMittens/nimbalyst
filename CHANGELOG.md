@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- **Detect & Add AI Models** in **Settings → Application → Agent Providers** checks Claude API, Claude Agent and Codex, marks Claude models with a 1M context window in Settings and chat, and reports context updates and provider failures without changing your selections.
 - Evolution extension: a daily pass that files tracker items for blocked and broken tool calls, writes short lessons for repeated agent failures into Claude Code's memory, and retires lessons that did not help.
 - Extension backend modules can read this workspace's sessions, tool usage and file edits through fixed read-only queries, and never another workspace's rows.
 - Dashboards (alpha): on desktop, you can open `*.dashboard.html` files in an isolated preview. **Connect dashboard** lets you review prepared sources together and choose which fields to share once or on a schedule. **Refresh all** rereads all scheduled reports immediately. A source can name a Run Manager target that Refresh runs in the background before rereading its report. Editing a dashboard keeps its approved access, and the toolbar says it changed since approval
@@ -19,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Choose Fast or Standard for each Codex session on supported models, or leave it on Config to follow your Codex settings
 - Send into the running turn now works for text-only messages in Codex app-server sessions, with a warning and a copy of your text if delivery is uncertain
 - Open AI Command Center from the Agent sidebar or Kanban to track sessions, costs and workload by role, review pending decisions, follow dependencies on a map, and preview parallel workflows before scheduling handoffs.
+- Use **Join workflow** beside **Actions** in the chat toolbar to open the workflow builder for the current project or to join, switch or leave a saved workflow without changing task assignments.
 - Pick a saved agent harness rule set for each session from a picker above the message field
 
 ### Changed
@@ -29,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Claude Code chats now continue automatically when a resumed background agent finishes its work
+- Exporting an animation while it is still opening no longer saves an empty animation over your earlier export
 - An organization setup you discard with the header close no longer comes back the next time you open it when your account list finished loading just after the discard
 - A session with an agent harness no longer has every tool call denied while the machine is busy; the harness check now waits up to 10 seconds instead of 2 before it gives up
 - Archiving a session now shows an error when it fails, and no longer hangs when a worktree's git remote stops responding

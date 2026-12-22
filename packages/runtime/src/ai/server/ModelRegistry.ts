@@ -2,6 +2,7 @@
  * Registry of available AI models with dynamic fetching
  */
 
+import { claudeCustomModelNameFromId } from '../claudeCustomModels';
 import { LMSTUDIO_DEFAULT_BASE_URL } from './providers/lmStudioDefaults';
 import { registerModelEffortLevels } from './effortLevels';
 import {
@@ -17,11 +18,30 @@ interface ModelCatalogCacheEntry {
   provider: AIProviderType;
   apiKey: string | undefined;
   models: AIModel[];
+  // Separate from the combined list so edits to Claude's local modelPicker
+  // remain visible without another SDK probe or a restart.
+  discovered?: AIModel[];
+  claudeWindows?: ReadonlyMap<string, number>;
   refreshedAt: number;
+}
+
+interface CatalogOptions {
+  awaitRefresh?: boolean;
+  forceRefresh?: boolean;
+  discoverClaude?: (provider: 'claude' | 'claude-code', apiKey?: string) => Promise<AIModel[]>;
+  discoverClaudeWindows?: (models: string[]) => Promise<ReadonlyMap<string, number>>;
+  onFallback?: (provider: AIProviderType) => void;
+}
+
+function withClaudeWindow(model: AIModel, contextWindow: number): AIModel {
+  const name = contextWindow === 1_000_000 && !/\b1m\b/i.test(model.name)
+    ? model.name + ' (1M)' : model.name;
+  return { ...model, name, contextWindow };
 }
 
 interface ModelCatalogRefresh {
   apiKey: string | undefined;
+  scanning: boolean;
   promise: Promise<AIModel[]>;
 }
 
@@ -79,16 +99,18 @@ export class ModelRegistry {
     workspacePath: string | undefined,
     apiKey?: string,
     baseUrl?: string,
-    options?: { awaitRefresh?: boolean },
+    options?: CatalogOptions,
   ): Promise<AIModel[]> {
     const cacheScope = this.getCacheScope(provider, workspacePath, baseUrl);
-    const cached = this.catalogCache.get(cacheScope);
-    // Claude catalogs are a static list plus the user's Claude settings
-    // `modelPicker`; re-reading those small files on every request is what lets
-    // an edit show up without a restart or a file watcher.
-    const cacheMatchesRequest = cached?.apiKey === apiKey && !isClaudeCodeFamily(provider);
+    const entry = this.catalogCache.get(cacheScope);
+    const cached = entry?.apiKey === apiKey ? entry : undefined;
+    // Re-read Claude Agent's local options on each request. Explicit scans
+    // also bypass the TTL without discarding other projects' catalogs.
+    if (options?.forceRefresh || options?.discoverClaude || isClaudeCodeFamily(provider)) {
+      return this.refreshModelsForProvider(cacheScope, provider, workspacePath, apiKey, baseUrl, cached, options);
+    }
 
-    if (cached && cacheMatchesRequest) {
+    if (cached) {
       if (Date.now() - cached.refreshedAt >= this.CACHE_DURATION) {
         // Stale-while-revalidate: the picker gets a complete known-good catalog
         // now, while one shared refresh updates the next read in the background.
@@ -98,7 +120,7 @@ export class ModelRegistry {
           workspacePath,
           apiKey,
           baseUrl,
-          cached.models,
+          cached,
         );
         // Launching a family must see the refreshed catalog on this run.
         if (options?.awaitRefresh) return refresh;
@@ -124,10 +146,12 @@ export class ModelRegistry {
     workspacePath: string | undefined,
     apiKey: string | undefined,
     baseUrl: string | undefined,
-    staleModels: AIModel[] | undefined,
+    previous: ModelCatalogCacheEntry | undefined,
+    options?: CatalogOptions,
   ): Promise<AIModel[]> {
     const inFlight = this.inFlightRefreshes.get(cacheScope);
-    if (inFlight && inFlight.apiKey === apiKey) {
+    const scanning = !!(options?.discoverClaude || options?.discoverClaudeWindows);
+    if (inFlight && inFlight.apiKey === apiKey && (!scanning || inFlight.scanning)) {
       return inFlight.promise;
     }
 
@@ -135,8 +159,60 @@ export class ModelRegistry {
     this.latestRequestIds.set(cacheScope, requestId);
 
     let promise: Promise<AIModel[]>;
-    promise = this.fetchFreshModels(provider, workspacePath, apiKey, baseUrl)
-      .then((models) => {
+    let catalogUnavailable = false;
+    promise = this.fetchFreshModels(provider, workspacePath, apiKey, baseUrl, () => { catalogUnavailable = true; })
+      .then(async (builtIns) => {
+        let models = builtIns;
+        let discovered = previous?.discovered;
+        let claudeWindows = previous?.claudeWindows;
+        if (catalogUnavailable) {
+          options?.onFallback?.(provider);
+          if (previous?.models.length) return previous.models;
+        }
+        if (provider === 'claude' || provider === 'claude-code') {
+          if (options?.discoverClaude) {
+            try {
+              discovered = await options.discoverClaude(provider, apiKey);
+            } catch {
+              // An unavailable provider must not erase a successful prior scan.
+              options.onFallback?.(provider);
+            }
+          }
+          // A custom-only modelPicker explicitly replaces the Agent catalog.
+          if (discovered?.length && (provider === 'claude' || builtIns.some(m => !m.id.startsWith('claude-code:custom/')))) {
+            const byId = new Map(builtIns.map(m => [m.id, m]));
+            for (const model of discovered) {
+              const existing = byId.get(model.id);
+              if (provider === 'claude' && model.contextWindow) {
+                byId.set(model.id, withClaudeWindow(existing ?? model, model.contextWindow));
+              } else if (!existing) {
+                byId.set(model.id, model);
+              }
+            }
+            models = [...byId.values()];
+          }
+          if (provider === 'claude-code') {
+            // Probe the final picker, including local entries absent from supportedModels().
+            const ids = models.map(m => claudeCustomModelNameFromId(m.id)).filter((id): id is string => id !== null);
+            if (options?.discoverClaudeWindows && ids.length) {
+              try {
+                const measured = await options.discoverClaudeWindows(ids);
+                if (ids.some(id => !measured.has(id))) options.onFallback?.(provider);
+                claudeWindows = new Map([...(claudeWindows ?? []), ...measured]);
+              } catch {
+                options.onFallback?.(provider);
+              }
+            }
+            // Reapply measurements to fresh local labels without changing the runnable ID.
+            if (claudeWindows?.size) {
+              models = models.map(model => {
+                const id = claudeCustomModelNameFromId(model.id);
+                const limit = id && claudeWindows?.get(id);
+                return limit ? withClaudeWindow(model, limit) : model;
+              });
+            }
+          }
+        }
         // A settings change or explicit clear may supersede this refresh while
         // the network/CLI request is in flight. Never let the old answer win.
         if (this.latestRequestIds.get(cacheScope) === requestId) {
@@ -144,6 +220,8 @@ export class ModelRegistry {
             provider,
             apiKey,
             models,
+            discovered,
+            claudeWindows,
             refreshedAt: Date.now(),
           });
           this.cachedModels.set(provider, models);
@@ -153,7 +231,8 @@ export class ModelRegistry {
       })
       .catch((error) => {
         console.error(`Failed to fetch models for ${provider}:`, error);
-        return staleModels ?? [];
+        options?.onFallback?.(provider);
+        return previous?.models ?? [];
       })
       .finally(() => {
         if (this.inFlightRefreshes.get(cacheScope)?.promise === promise) {
@@ -161,7 +240,7 @@ export class ModelRegistry {
         }
       });
 
-    this.inFlightRefreshes.set(cacheScope, { apiKey, promise });
+    this.inFlightRefreshes.set(cacheScope, { apiKey, promise, scanning });
     return promise;
   }
 
@@ -170,6 +249,7 @@ export class ModelRegistry {
     workspacePath: string | undefined,
     apiKey: string | undefined,
     baseUrl: string | undefined,
+    onCatalogUnavailable: () => void,
   ): Promise<AIModel[]> {
     // Extension-contributed agent providers supply their models via the
     // AgentProviderRegistry (surfaced in AIService.ai:getModels), not this
@@ -182,7 +262,8 @@ export class ModelRegistry {
     switch (provider) {
       case 'claude':
         const { ClaudeProvider } = await import('./providers/ClaudeProvider');
-        return this.filterLatestClaudeModels(ClaudeProvider.getModels());
+        // Keep concrete versions. The chat picker adds its own Latest aliases.
+        return ClaudeProvider.getModels();
       case 'claude-code':
         const { ClaudeCodeProvider } = await import('./providers/ClaudeCodeProvider');
         return ClaudeCodeProvider.getModels(workspacePath);
@@ -194,7 +275,7 @@ export class ModelRegistry {
         return OpenAIProvider.getModels(apiKey);
       case 'openai-codex':
         const { OpenAICodexProvider } = await import('./providers/OpenAICodexProvider');
-        return OpenAICodexProvider.getModels(apiKey);
+        return OpenAICodexProvider.getModels(apiKey, { onCatalogUnavailable });
       case 'openai-codex-acp':
         const { OpenAICodexACPProvider } = await import('./providers/OpenAICodexACPProvider');
         return OpenAICodexACPProvider.getModels(apiKey);
@@ -250,7 +331,8 @@ export class ModelRegistry {
   static async getAllModels(
     apiKeys: Record<string, string>,
     workspacePath: string | undefined,
-    enabledProviders?: Set<AIProviderType>
+    enabledProviders?: Set<AIProviderType>,
+    options?: CatalogOptions,
   ): Promise<AIModel[]> {
     const allModels: AIModel[] = [];
 
@@ -270,6 +352,7 @@ export class ModelRegistry {
           workspacePath,
           key ? apiKeys[key] : undefined,
           provider === 'lmstudio' ? apiKeys['lmstudio_url'] : undefined,
+          options,
         );
       });
 
@@ -415,48 +498,5 @@ export class ModelRegistry {
     } catch {
       return undefined;
     }
-  }
-
-  private static filterLatestClaudeModels(models: AIModel[]): AIModel[] {
-    const latestByVariant = new Map<string, { model: AIModel; releaseDate: number }>();
-    let parseFailed = false;
-
-    for (const model of models) {
-      const metadata = this.extractClaudeModelMetadata(model);
-      if (!metadata) {
-        parseFailed = true;
-        break;
-      }
-
-      const existing = latestByVariant.get(metadata.variant);
-      if (!existing || metadata.releaseDate > existing.releaseDate) {
-        latestByVariant.set(metadata.variant, { model, releaseDate: metadata.releaseDate });
-      }
-    }
-
-    if (parseFailed) {
-      console.warn('[ModelRegistry] Failed to parse Claude model metadata - returning full list');
-      return models;
-    }
-
-    return Array.from(latestByVariant.values()).map(entry => entry.model);
-  }
-
-  private static extractClaudeModelMetadata(model: AIModel): { variant: string; releaseDate: number } | null {
-    // Extract the model part using ModelIdentifier
-    const parsed = ModelIdentifier.tryParse(model.id);
-    const idPart = parsed ? parsed.model : model.id;
-    const normalized = idPart.toLowerCase();
-    const variantMatch = normalized.match(/(opus|sonnet|haiku)/);
-    const dateMatch = normalized.match(/(\d{8})$/);
-
-    if (!variantMatch || !dateMatch) {
-      return null;
-    }
-
-    return {
-      variant: variantMatch[1],
-      releaseDate: Number.parseInt(dateMatch[1], 10)
-    };
   }
 }

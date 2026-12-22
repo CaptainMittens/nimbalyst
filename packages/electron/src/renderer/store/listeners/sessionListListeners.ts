@@ -82,6 +82,18 @@ export function initSessionListListeners(): () => void {
   // Handle targeted session metadata updates (e.g., phase/tags from MCP tools)
   // Updates the registry entry directly without a full refresh
   const handleSessionUpdated = (sessionId: string, updates: Record<string, unknown>) => {
+    if (updates.workflowMembership !== undefined) {
+      const session = store.get(sessionStoreAtom(sessionId));
+      if (session) {
+        store.set(updateSessionStoreAtom, {
+          sessionId, updates: { metadata: { ...session.metadata, workflowMembership: updates.workflowMembership } },
+        });
+      }
+      if (Object.keys(updates).length === 1) {
+        store.set(sessionListChangeAtom, { sessionId });
+        return;
+      }
+    }
     // Speed belongs to the open composer, not the session list.
     const tier = updates.codexServiceTier;
     if (tier === 'priority' || tier === 'default' || tier === null) {

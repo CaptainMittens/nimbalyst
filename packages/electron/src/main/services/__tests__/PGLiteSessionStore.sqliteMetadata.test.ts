@@ -68,6 +68,18 @@ it('projects only the selected harness role for Command Center, leaving the hist
   expect((await store.list('/p'))[0]).not.toHaveProperty('harnessRole');
 });
 
+it('persists a workflow membership and projects only its coordinator into Command Center', async () => {
+  const store = createPGLiteSessionStore(createSQLiteStoreAdapter(sqlite));
+  await store.create({ id: 'member', provider: 'claude-code', workspaceId: '/p', metadata: { tags: ['chat'] } });
+  const workflowMembership = { coordinatorSessionId: 'lead', title: 'Release' };
+  await store.updateMetadata('member', { metadata: { workflowMembership } });
+  const list = async () => projectSessionList(await store.list('/p', { includeRecap: true }), new Map());
+  expect((await list())[0].workflowCoordinatorSessionId).toBe('lead');
+  expect((await store.get('member'))?.metadata).toMatchObject({ workflowMembership, tags: ['chat'] });
+  await store.updateMetadata('member', { metadata: { workflowMembership: null } });
+  expect((await list())[0].workflowCoordinatorSessionId).toBeUndefined();
+});
+
 it('merges overlapping metadata updates without losing either key', async () => {
   await sqlite.query(
     `INSERT INTO ai_sessions (id, provider, workspace_id, metadata) VALUES ('s1', 'claude-code', '/p', $1)`,

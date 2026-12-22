@@ -568,8 +568,13 @@ interface ElectronAPI {
   }>>;
   aiSaveSettings: (settings: any) => Promise<void>;
   aiTestConnection: (provider: string, workspacePath?: string) => Promise<any>;
-  aiGetModels: () => Promise<{ success: boolean; models: any[]; grouped: Record<string, any[]> }>;
-  aiGetAllModels: () => Promise<any>;
+  aiGetModels: () => Promise<{
+    success: boolean;
+    models: any[];
+    grouped: Record<string, any[]>;
+    providers?: Record<string, { enabled: boolean }>;
+  }>;
+  aiGetAllModels: (options?: { discover?: boolean }) => Promise<any>;
   aiClearModelCache: () => Promise<void>;
   aiRefreshSessionProvider: (sessionId: string) => Promise<void>;
   openCodeModelCatalogGet: (

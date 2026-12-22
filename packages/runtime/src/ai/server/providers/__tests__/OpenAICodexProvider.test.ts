@@ -351,12 +351,15 @@ describe('OpenAICodexProvider', () => {
   });
 
   it('falls back to the built-in Codex model list when model/list fails', async () => {
+    const onCatalogUnavailable = vi.fn();
     const models = await OpenAICodexProvider.getModels(undefined, {
+      onCatalogUnavailable,
       listCatalogModels: async () => {
         throw new Error('codex app-server failed to start');
       },
     });
 
+    expect(onCatalogUnavailable).toHaveBeenCalledOnce();
     expect(models[0].id).toBe('openai-codex:gpt-6.2-sol');
     expect(models.map((model) => model.id)).toContain('openai-codex:gpt-5.4-mini');
   });

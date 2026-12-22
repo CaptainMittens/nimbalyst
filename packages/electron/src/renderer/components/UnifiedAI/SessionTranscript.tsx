@@ -3020,6 +3020,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       <SessionAIInput
         ref={inputRef}
         testId={mode === 'chat' ? 'files-mode-chat-input' : 'agent-mode-chat-input'}
+        showWorkflowPicker={!isArchived && hasSessionData}
         onSend={handleSend}
         onCancel={handleCancel}
         isLoading={isLoading}

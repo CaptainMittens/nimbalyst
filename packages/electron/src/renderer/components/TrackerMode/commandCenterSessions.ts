@@ -44,6 +44,7 @@ export interface BoardSession {
   activity: Activity;
   stream?: SessionMeta;
   launcherKey?: string;
+  coordinatedWorkflowTitle?: string;
   tasks: BoardTask[];
   issues: string[];
   checks: ReviewEntry['checks'];
@@ -177,6 +178,7 @@ function attachPlans(rows: BoardSession[], plans?: ProjectRunSheets) {
       const doc = parseRunSheet(markdown);
       if (!doc.isRunSheet || doc.errors.length) incomplete = true;
       if (!doc.isRunSheet) continue;
+      coordinator.coordinatedWorkflowTitle = doc.title || coordinator.meta.title;
       const byId = new Map<string, BoardTask | null>();
       const occurrences = new Map<string, number>();
       const tasks = runSheetDependencies(doc).map(

@@ -599,6 +599,81 @@ describe('acknowledged launch across every task event', () => {
   }
 });
 
+describe('resuming a Claude background worker', () => {
+  function worker() {
+    const tasks = new Map<string, TrackedSystemTask>();
+    const notifications: Parameters<typeof applySystemTaskChunk>[0]['notifications'] = [];
+    const send = (subtype: string, runId: string | undefined, fields: Record<string, unknown>) =>
+      applySystemTaskChunk({
+        subtype, tasks, notifications, graceExpired: false, draining: subtype === 'task_notification',
+        chunk: { task_id: 'worker', run_id: runId, ...fields },
+      });
+    const start = (runId?: string) =>
+      send('task_started', runId, { task_type: 'local_agent', is_backgrounded: true, description: 'Review' });
+    const finish = (runId?: string) =>
+      send('task_notification', runId, { status: 'completed', summary: runId });
+    return { tasks, notifications, send, start, finish };
+  }
+
+  it('waits for the resumed run and delivers each result exactly once across turns', () => {
+    const { tasks, notifications, send, start, finish } = worker();
+    start('01');
+    send('task_progress', '01', { usage: { tool_uses: 3 } });
+    finish('01');
+    expect(notifications.splice(0).map(n => n.summary)).toEqual(['01']);
+    start('01');
+    expect(hasRunningTasks(tasks.values())).toBe(false);
+    start('02');
+    expect(shouldDeferTeardownForSubagents(hasRunningTasks(tasks.values()))).toBe(true);
+    expect(tasks.get('worker')).toMatchObject({ status: 'running', toolCount: 0 });
+    finish('02');
+    finish('02');
+    start('02');
+    expect(hasRunningTasks(tasks.values())).toBe(false);
+    expect(notifications.map(n => n.summary)).toEqual(['02']);
+  });
+
+  it('keeps progress through a replay and rejects all older frames while running', () => {
+    const { tasks, notifications, send, start, finish } = worker();
+    start('02');
+    send('task_progress', '02', { usage: { tool_uses: 4 } });
+    start('02');
+    expect(tasks.get('worker')?.toolCount).toBe(4);
+    start('01');
+    send('task_progress', '01', { usage: { tool_uses: 1 } });
+    send('task_updated', '01', { patch: { status: 'failed', description: 'stale' } });
+    finish('01');
+    expect(tasks.get('worker')).toMatchObject({ status: 'running', toolCount: 4, description: 'Review' });
+    expect(notifications).toHaveLength(0);
+    finish('02');
+    expect(notifications.map(n => n.summary)).toEqual(['02']);
+  });
+
+  it('holds a newer completion until its own late background start without reviving the worker', () => {
+    const { tasks, notifications, start, finish } = worker();
+    start('01');
+    finish('01');
+    finish('02');
+    start('01');
+    expect(notifications.map(n => n.summary)).toEqual(['01']);
+    start('02');
+    start('02');
+    expect(hasRunningTasks(tasks.values())).toBe(false);
+    expect(notifications.map(n => n.summary)).toEqual(['01', '02']);
+  });
+
+  it.each([[undefined, '02'], ['01', undefined], [undefined, undefined]])(
+    'keeps completed work closed without comparable run IDs (%s then %s)', (first, second) => {
+      const { tasks, notifications, start, finish } = worker();
+      start(first);
+      finish(first);
+      start(second);
+      expect(hasRunningTasks(tasks.values())).toBe(false);
+      expect(notifications).toHaveLength(1);
+    },
+  );
+});
+
 describe('an ended task stays ended (V1-21)', () => {
   const shell = (fields: Partial<TrackedSystemTask>): TrackedSystemTask => ({ taskId: 'shellB', description: 'sleep 300', taskType: 'local_bash', status: 'running', startedAt: 1, isBackgrounded: true, toolCount: 0, tokenCount: 0, durationMs: 0, ...fields });
   const apply = (tasks: Map<string, TrackedSystemTask>, notifications: Parameters<typeof applySystemTaskChunk>[0]['notifications'], subtype: string, chunk: Record<string, unknown>) =>

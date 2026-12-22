@@ -55,6 +55,8 @@ Maintain this when notable capabilities are added, significantly expanded, or re
 
 Thirteen built-in provider lanes, plus any agent an extension contributes. Every lane runs on keys the user entered in Nimbalyst settings or on a CLI the user already logged into — no provider is read from the environment, and no lane is required for another to work.
 
+**Settings → Application → Agent Providers → Detect & Add AI Models** checks Claude API and Claude Agent separately, refreshes the installed Codex catalog and project-specific OpenCode models, and updates Settings and chat without switching models or unhiding choices. The scan checks custom Claude Agent models even when they only appear in local settings. A reported one-million-token window adds **(1M)** to the existing entry. The context meter uses the detected capacity until a live response reports a limit. The scan reports context updates and partial failures and retains the last successful results for the current app session.
+
 **Chat**
 
 - Claude (direct Anthropic API)
@@ -120,6 +122,7 @@ Thirteen built-in provider lanes, plus any agent an extension contributes. Every
 
 ## Session Kanban Board
 
+- Choose Join workflow beside Actions in the chat toolbar to add the current local session to a saved workflow in this project. Choose Create workflow… to open a blank workflow for the chat’s project in AI Command Center without changing membership. The same menu switches workflows or leaves one. AI Command Center → Workflows lists participants, and Progress shows the joined Planning sheet. Joining leaves task assignments, scheduled handoffs and chat drafts unchanged.
 - AI Command Center → Workflows opens an editable two-step route. Agent workload → Build workflow opens the same editor. Start blank, load an example or select a starting task on an existing Planning sheet. Add a next step, split into required parallel paths, extend a path or add a break-off. Solid paths rejoin after every required task is accepted. Dashed paths can finish independently. Reorder cards, preview messages and simulate approvals without sessions. Create Planning sheet saves new tasks, assignments and dependencies without replacing an existing sheet. Schedule workflow separately confirms each message, saves it privately on this device and tracks each task and approval in Scheduled handoffs.
 
 - In AI Command Center, open a local session or Planning task and choose Hand off. Select a different local session in the same project, choose Review or Continue and preview the message. Optionally include the task's evidence, file references, checklist and linked check summaries. Confirmation queues one prompt without changing ownership or stage. Paused queues wait and the receiving session uses its own permissions.

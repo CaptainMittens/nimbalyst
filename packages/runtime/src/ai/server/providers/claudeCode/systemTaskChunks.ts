@@ -16,6 +16,7 @@ import {
 /** A task as `activeTasks` tracks it. Mutated in place. */
 export interface TrackedSystemTask {
   taskId: string;
+  runId?: string;
   description: string;
   taskType?: string;
   status: 'running' | 'completed' | 'failed' | 'stopped';
@@ -153,8 +154,8 @@ export function persistedTasks(tasks: Iterable<TrackedSystemTask>): Array<Omit<T
  * In every row the shell leaves `acknowledged` only into a tracked entry, which
  * stays running until a terminal event, and an ended task never runs again. No
  * row creates a running entry except task_started for a task not known to have
- * ended. Task ids are treated as single use: the CLI generates a fresh id for
- * each launch, and nothing we have seen reuses one for a new run.
+ * ended. These rules apply per run. The SDK reuses a resumed worker's task id
+ * and assigns a later run_id. Without comparable ids, keep the legacy guards.
  *
  * Every carrier of background evidence goes through recordBackgroundEvidence,
  * which releases a held result exactly once (`terminalNotified`). A result held
@@ -214,8 +215,15 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
   const { subtype, chunk, tasks, draining, graceExpired, notifications } = params;
   const log = params.log ?? (() => {});
 
+  // SDK run ids sort by plain string comparison within a task. Only a start
+  // or a notification can establish a new run, just as for an unseen task.
+  const tracked = tasks.get(chunk.task_id);
+  const runId = typeof chunk.run_id === 'string' && chunk.run_id ? chunk.run_id : undefined;
+  if (tracked?.runId && runId && runId < tracked.runId) return false;
+  const existing = tracked?.runId && runId && runId > tracked.runId ? undefined : tracked;
+
   if (subtype === 'task_started') {
-    const prior = tasks.get(chunk.task_id);
+    const prior = existing;
     // Terminal is absorbing: a start that arrives after the task ended (its
     // notification overtook it, or it was reaped) must not make it running
     // again, or the drain waits for a task that already finished (V1-21).
@@ -225,10 +233,15 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
       // lack of it, once (V1-22).
       return chunk.is_backgrounded === true && recordBackgroundEvidence(prior, notifications);
     }
-    // Evidence already recorded for this id (its launch acknowledgement) is kept.
+    // A repeated start may add evidence, but cannot reset progress.
+    if (prior && runId && prior.runId === runId) {
+      return chunk.is_backgrounded === true && recordBackgroundEvidence(prior, notifications);
+    }
+    // Evidence already recorded for this run (its launch acknowledgement) is kept.
     const wasBackgrounded = prior?.isBackgrounded === true;
     tasks.set(chunk.task_id, {
       taskId: chunk.task_id,
+      runId: runId ?? prior?.runId,
       description: chunk.description || '',
       taskType: chunk.task_type,
       status: 'running',
@@ -246,7 +259,6 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
     return true;
   }
 
-  const existing = tasks.get(chunk.task_id);
   if (!existing) {
     // A notification for a task we never saw start or acknowledged. Keep it as
     // ended, so a start that arrives later cannot open a running entry for it,
@@ -256,6 +268,7 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
     const status = chunk.status === 'failed' || chunk.status === 'stopped' ? chunk.status : 'completed';
     tasks.set(chunk.task_id, {
       taskId: chunk.task_id,
+      runId,
       description: typeof chunk.description === 'string' ? chunk.description : '',
       status,
       startedAt: Date.now(),
@@ -278,6 +291,7 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
     return true;
   }
 
+  if (runId && !existing.runId) existing.runId = runId;
   if (subtype === 'task_progress') {
     existing.toolCount = chunk.usage?.tool_uses ?? existing.toolCount;
     existing.tokenCount = chunk.usage?.total_tokens ?? existing.tokenCount;

@@ -76,6 +76,7 @@ export interface AIInputProps {
   remoteFiles?: string[];
   remoteCommands?: SlashCommandEntry[];
   sessionId?: string;
+  showWorkflowPicker?: boolean;
 
   // History navigation support (from ChatInput)
   onNavigateHistory?: (direction: 'up' | 'down') => void;
@@ -192,6 +193,7 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
     remoteFiles,
     remoteCommands,
     sessionId,
+    showWorkflowPicker,
     onNavigateHistory,
     attachments = [],
     onAttachmentAdd,
@@ -1554,6 +1556,7 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
         {!isMemoryMode && (onModeChange || onModelChange || readOnlyModel || workspacePath || (tokenUsage && provider === 'claude-code')) && (
           <AIInputControls
             sessionId={remoteSession ? undefined : sessionId}
+            showWorkflowPicker={showWorkflowPicker}
             onModeChange={onModeChange}
             provider={provider}
             mode={mode}

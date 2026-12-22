@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useAtomValue } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
+import { workflowBuilderRequestAtom } from '../../store/atoms/commandCenterRequest';
 import { activeWorkspacePathAtom, multiProjectModeAtom, openProjectsAtom } from '../../store/atoms/openProjects';
 import { getFileName } from '../../utils/pathUtils';
 import { CommandCenterInspector } from './CommandCenterInspector';
@@ -77,6 +78,18 @@ function Board({
   const [taskFilter, setTaskFilter] = useState('');
   const [history, setHistory] = useState<{ key: string; taskKey?: string }[]>([]);
   const [removed, setRemoved] = useState(false);
+  const [requestedProject, setRequestedProject] = useAtom(workflowBuilderRequestAtom);
+  React.useLayoutEffect(() => {
+    if (!requestedProject) return;
+    if (!projects.some((p) => p.path === requestedProject)) {
+      setRequestedProject(null);
+      return;
+    }
+    setHistory([]);
+    setRemoved(false);
+    setProject(requestedProject);
+    setView('Workflows');
+  }, [requestedProject, projects, setRequestedProject]);
   const rows = snapshot?.rows ?? [];
   const records = useMemo(() => new Map(rows.map((row) => [row.key, row])), [rows]);
   const focus = history[history.length - 1];
@@ -305,6 +318,9 @@ function Board({
           )}
           <WorkflowBuilder
             active={view === 'Workflows'}
+            onStartBlank={
+              requestedProject === project && view === 'Workflows' ? () => setRequestedProject(null) : undefined
+            }
             projects={projects}
             project={project}
             records={records}
