@@ -24,6 +24,7 @@
 import { createHash, randomUUID } from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { Readable, Transform } from 'stream';
+import { setTimeout as delay } from 'timers/promises';
 import { isInitializeRequest, SSEClientTransport, type JSONRPCMessage } from '@modelcontextprotocol/client';
 import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node';
 import type { MCPRemoteConfigDescriptor } from '../MCPRemoteOAuth';
@@ -35,6 +36,8 @@ import type { FetchLike, McpOAuthErrorType } from './types';
 export const GATEWAY_PATH_PREFIX = '/mcp-remote/';
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
+/** Limit for opening a legacy SSE stream, up to its `endpoint` event. The open stream has no limit. */
+const SSE_CONNECT_TIMEOUT_MS = 30_000;
 const FORWARDED_REQUEST_HEADERS = ['content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id'];
 const FORWARDED_RESPONSE_HEADERS = ['content-type', 'cache-control', 'mcp-session-id', 'mcp-protocol-version'];
 
@@ -76,14 +79,16 @@ export class McpRemoteGateway {
   private readonly fetchFn: FetchLike;
   private readonly log: GatewayLog;
   private readonly abandonedSessionGraceMs: number | undefined;
+  private readonly sseConnectTimeoutMs: number;
 
   constructor(
     private readonly manager: McpOAuthManager,
-    options: { fetchFn?: FetchLike; log?: GatewayLog; abandonedSessionGraceMs?: number } = {},
+    options: { fetchFn?: FetchLike; log?: GatewayLog; abandonedSessionGraceMs?: number; sseConnectTimeoutMs?: number } = {},
   ) {
     this.fetchFn = options.fetchFn ?? ((input, init) => fetch(input, init));
     this.log = options.log ?? (() => undefined);
     this.abandonedSessionGraceMs = options.abandonedSessionGraceMs;
+    this.sseConnectTimeoutMs = options.sseConnectTimeoutMs ?? SSE_CONNECT_TIMEOUT_MS;
   }
 
   /**
@@ -433,8 +438,16 @@ export class McpRemoteGateway {
     client.onerror = () => undefined;
 
     try {
-      await client.start();
+      // The SDK has no connection time limit, and `start()` does not settle on `close()`.
+      const timer = new AbortController();
+      await Promise.race([
+        client.start(),
+        delay(this.sseConnectTimeoutMs, undefined, { signal: timer.signal }).then(() => {
+          throw new GatewayError('The remote MCP server did not open its event stream in time.');
+        }),
+      ]).finally(() => timer.abort());
     } catch (error) {
+      // `server.close()` also closes the upstream connection, through `onclose`.
       void server.close().catch(() => undefined);
       // `sse-first` means try SSE, then Streamable HTTP, as mcp-remote does.
       if (route.descriptor.transportStrategy === 'sse-first' && !route.sseFirstFellBack) {

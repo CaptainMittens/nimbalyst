@@ -595,6 +595,53 @@ describe('McpRemoteGateway security', () => {
     expect(await response.json()).toMatchObject({ id: 9, error: { message: expect.stringMatching(/must use https/) } });
   });
 
+  it.each([
+    ['sends no response headers', () => undefined],
+    ['sends headers but no endpoint event', (res: http.ServerResponse) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.flushHeaders();
+    }],
+  ])('gives up on an SSE server that %s: the caller gets an error and the upstream connection closes', async (_what, answer) => {
+    const upstream = await startHttp((_req, res) => answer(res));
+    try {
+      const streams = countStreams(upstream.server);
+      gateway = new McpRemoteGateway(manager, { sseConnectTimeoutMs: 500 });
+      const key = gateway.registerRoute(descriptorFor(`${upstream.base}/sse`, { requiresOAuth: false }), 'sse');
+
+      const response = await fetch(`${gatewayBase}${GATEWAY_PATH_PREFIX}${key}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokenFor(key)}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'cli', version: '1' } } }),
+        signal: AbortSignal.timeout(3000),
+      });
+
+      expect(response.status).toBe(502);
+      expect(await response.json()).toMatchObject({ id: 1, error: { code: -32001, message: expect.stringMatching(/in time/) } });
+      await vi.waitFor(() => expect(streams).toEqual({ opened: 1, closed: 1 }));
+    } finally {
+      await stopHttp(upstream.server);
+    }
+  });
+
+  it('keeps an open SSE session working after the connection time limit has passed', async () => {
+    const sse = await startSseServer({ ssePath: '/sse', authorizationServer: as1.base, acceptedTokens: () => as1.validAccessTokens });
+    try {
+      gateway = new McpRemoteGateway(manager, { sseConnectTimeoutMs: 1000 });
+      const descriptor = descriptorFor(sse.url);
+      expect(await manager.authorize(descriptor, { timeoutMs: 5000 })).toEqual({ ok: true });
+      const streams = countStreams(sse.server);
+      const client = await connectClient(gateway.registerRoute(descriptor, 'sse'));
+
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+
+      expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['legacy-echo']);
+      expect(streams).toEqual({ opened: 1, closed: 0 });
+      await client.close();
+    } finally {
+      await stopHttp(sse.server);
+    }
+  });
+
   it('N16: an SSE endpoint event naming another origin fails the session and the target receives nothing', async () => {
     const otherRequests: RecordedRequest[] = [];
     const other = await startHttp((req, res) => {
