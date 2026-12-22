@@ -1,0 +1,6 @@
+# The global git config for fixture repositories (see gitTestSandbox.ts).
+# A commit or push otherwise starts a detached `git maintenance run`, which
+# creates and deletes files in .git/objects after the command returns. A copy of
+# the repository made at that moment fails with ENOENT at random.
+[maintenance]
+	auto = false

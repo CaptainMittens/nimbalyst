@@ -46,6 +46,30 @@ describe('gitSandboxEnv', () => {
       else process.env.SSH_ASKPASS = previousAskPass;
     }
   });
+
+  // Background maintenance can change .git/objects while snapshotGitFixture
+  // copies the repository.
+  it('starts no background maintenance after a commit or a push', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbalyst-gws-maintenance-'));
+    try {
+      const trace = path.join(dir, 'trace.log');
+      const remote = path.join(dir, 'remote.git');
+      const repo = path.join(dir, 'repo');
+      fs.mkdirSync(repo);
+      const env = { ...gitSandboxEnv(dir), GIT_TRACE: trace };
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, env });
+      git('init', '-q', '--bare', remote);
+      git('init', '-q', '-b', 'main');
+      assertGitSandbox(repo, dir);
+      git(...FIXTURE_IDENTITY_ARGS, 'commit', '--allow-empty', '-q', '-m', 'initial');
+      git('push', '-q', remote, 'main');
+      const log = fs.readFileSync(trace, 'utf8');
+      expect(log).toContain('receive-pack');
+      expect(log).not.toContain('maintenance run');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 /**
@@ -138,6 +162,8 @@ describe('GitWorktreeService.getChangedFiles untracked-directory expansion', () 
     await git.addConfig('user.email', 'test@example.com', false, 'local');
     await git.addConfig('user.name', 'Test', false, 'local');
     await git.addConfig('commit.gpgsign', 'false', false, 'local');
+    // createGit cannot take the sandbox's global config, which turns this off.
+    await git.addConfig('maintenance.auto', 'false', false, 'local');
     assertGitSandbox(tmpDir);
 
     fs.writeFileSync(path.join(tmpDir, '.gitignore'), 'node_modules/\n');
