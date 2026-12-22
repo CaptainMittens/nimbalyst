@@ -988,7 +988,8 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
   // capture_editor_screenshot, etc.) because the SDK has no per-session
   // MCP config -- registration is workspace-scoped at the server level.
   //
-  // Nimbalyst hands us configs in SSE shape ({ type: 'sse', url, headers? }).
+  // Nimbalyst hands us its internal servers in HTTP shape ({ type: 'http', url, headers? });
+  // user-configured remote servers may also arrive as 'sse'.
   // OpenCode wants HTTP/remote shape ({ type: 'remote', url, headers? }),
   // so we translate. Idempotent calls -- if the server is already
   // registered with the same name, the add is a no-op or replaces in place.

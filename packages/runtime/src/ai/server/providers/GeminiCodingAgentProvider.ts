@@ -376,7 +376,7 @@ export class GeminiCodingAgentProvider extends BaseAgentProvider {
         claudeSettingsEnvLoader: null,
       }).getMcpServersConfig({
         sessionId, workspacePath: documentContext?.mcpConfigWorkspacePath || workspacePath,
-        internalTransport: 'http', toolProxy: true, profile: isCoordinator ? 'meta-agent' : 'standard',
+        toolProxy: true, profile: isCoordinator ? 'meta-agent' : 'standard',
       });
       if (controller.signal.aborted) return;
       const prior = this.sessions.getSessionId(sessionId);

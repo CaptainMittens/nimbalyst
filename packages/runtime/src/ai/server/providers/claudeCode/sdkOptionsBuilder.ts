@@ -589,10 +589,10 @@ export async function buildSdkOptions(
     }),
     // The bundled claude binary runs a per-tool idle-timeout watchdog (default
     // 300s) over MCP servers whose transport is http/sse/ws. ALL Nimbalyst
-    // in-app MCP servers use SSE, and the interactive input tools
+    // in-app MCP servers use HTTP, and the interactive input tools
     // (PromptForUserInput, AskUserQuestion) block indefinitely waiting for the
     // human — so the watchdog aborts them at 300s and the prompt collapses
-    // (#758). Our SSE servers are local in-process, so a "hung" tool is our own
+    // (#758). Our HTTP servers are local in-process, so a "hung" tool is our own
     // bug rather than a flaky network the watchdog guards against; disable it
     // by default. A user-set value (settings/shell/process env) still wins.
     ...(sanitizedProcessEnv.CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT == null &&

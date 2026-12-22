@@ -60,7 +60,7 @@ export function resolveExtensionAgentRef(provider: string): ExtensionAgentRef | 
  * True for providers whose tools the HOST supplies as JSON schemas and executes
  * itself, rather than the agent discovering them over an MCP server.
  *
- * `claude-code` and `openai-codex` reach Nimbalyst's tools through the SSE MCP
+ * `claude-code` and `openai-codex` reach Nimbalyst's tools through the internal MCP
  * server, so the host threads them nothing. A tool-loop provider has no MCP
  * client at all: its "tool call" is JSON the model was asked to emit, and it
  * only knows about a tool if the host renders that tool's schema into the

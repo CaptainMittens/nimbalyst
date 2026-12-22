@@ -4,7 +4,7 @@ This document explains how Nimbalyst implements internal MCP (Model Context Prot
 
 ## Overview
 
-Nimbalyst runs MCP servers **inside the Electron main process** to provide AI capabilities without requiring external server processes. These servers use HTTP with Server-Sent Events (SSE) transport, listening only on localhost.
+Nimbalyst runs MCP servers **inside the Electron main process** to provide AI capabilities without requiring external server processes. Agents connect to these servers by Streamable HTTP. The servers listen only on localhost and still have a Server-Sent Events (SSE) route.
 
 ### Consolidated topology (one port, many endpoints)
 
@@ -42,7 +42,7 @@ Settings writes route through `SettingsControlService` (allow-list, deny-list fo
 │  (runtime/ai/server/providers/ClaudeCodeProvider)│
 │                                                   │
 │  - Manages MCP server configuration              │
-│  - Connects to internal MCP servers via HTTP/SSE │
+│  - Connects to internal MCP servers via HTTP     │
 └─────────────────────────────────────────────────┘
                       ↓ HTTP
 ┌─────────────────────────────────────────────────┐
@@ -50,7 +50,7 @@ Settings writes route through `SettingsControlService` (allow-list, deny-list fo
 │      (electron/src/main/mcp/httpServer.ts)       │
 │                                                   │
 │  - Listens on localhost:PORT                     │
-│  - Handles SSE connections                       │
+│  - Handles HTTP and SSE connections              │
 │  - Registers MCP tools                           │
 │  - Routes tool calls to services                 │
 └─────────────────────────────────────────────────┘
@@ -79,7 +79,7 @@ Settings writes route through `SettingsControlService` (allow-list, deny-list fo
 2. **Port Injection**: Server ports are injected into providers via static methods
 3. **Workspace Context**: Workspace paths are passed via query parameters
 4. **IPC Bridge**: Services coordinate with renderer via IPC handlers
-5. **SSE Transport**: MCP protocol uses Server-Sent Events over HTTP
+5. **Streamable HTTP**: Agents connect to internal servers by Streamable HTTP (`type: 'http'`)
 
 ### Collaborative document comments
 
@@ -463,6 +463,8 @@ app.on('before-quit', async (event) => {
 
 If your MCP server should be accessible to Claude Code, update `packages/runtime/src/ai/server/providers/ClaudeCodeProvider.ts`:
 
+The config below connects by Streamable HTTP, so your server must serve Streamable HTTP. The sample module in Step 1 shows only the SSE route.
+
 ```typescript
 export class ClaudeCodeProvider extends BaseAIProvider {
   // Add static port property
@@ -482,8 +484,8 @@ export class ClaudeCodeProvider extends BaseAIProvider {
     // Include your MCP server if it's started
     if (ClaudeCodeProvider.yourMcpServerPort !== null) {
       config['your-mcp-server'] = {
-        type: 'sse',
-        transport: 'sse',
+        type: 'http',
+        transport: 'http',
         url: `http://127.0.0.1:${ClaudeCodeProvider.yourMcpServerPort}/mcp?context=${encodeURIComponent(contextValue)}`
       };
       console.log('[CLAUDE-CODE] Your MCP server configured on port', ClaudeCodeProvider.yourMcpServerPort);
