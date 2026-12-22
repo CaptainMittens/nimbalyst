@@ -267,6 +267,7 @@ describe('resolveImmediateToolDecision', () => {
       // Make sure the tracker entries did not remove or break the core internal
       // tools (now on the eager `nimbalyst` server).
       expect(INTERNAL_MCP_TOOLS).toContain('mcp__nimbalyst__update_session_meta');
+      expect(INTERNAL_MCP_TOOLS).toContain('mcp__nimbalyst__super_loop_progress_update');
       expect(INTERNAL_MCP_TOOLS).toContain('mcp__nimbalyst__display_to_user');
       expect(INTERNAL_MCP_TOOLS).toContain('mcp__nimbalyst__capture_editor_screenshot');
     });

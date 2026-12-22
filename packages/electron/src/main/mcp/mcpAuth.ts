@@ -1,9 +1,7 @@
 /**
  * Per-launch bearer token authentication for the internal MCP HTTP servers.
  *
- * The Nimbalyst MCP HTTP servers (`httpServer`, `sessionNamingServer`,
- * `extensionDevServer`, `sessionContextServer`, `metaAgentServer`,
- * `superLoopProgressServer`) all listen on
+ * The Nimbalyst MCP HTTP servers (`httpServer` and `extensionDevServer`) listen on
  * 127.0.0.1 with no transport-level authentication. Without a bearer token, any
  * page open in the user's browser can fire a fetch at the localhost port and
  * trigger tool execution side effects, even though CORS prevents reading the
@@ -12,7 +10,7 @@
  * Why: every browser tab the user has open shares the loopback interface with
  * the MCP servers. Bearer-token auth (a known SDK feature on the Claude Agent
  * SDK and Codex SDK) is the standard mitigation. The token is generated in
- * memory at startup, shared across all of these servers (same process), and
+ * memory at startup, shared by both servers (same process), and
  * plumbed to the SDK subprocesses through the existing `headers` field on the
  * MCP server config. It is never persisted -- it dies with the process.
  */

@@ -13,7 +13,7 @@ import type { SuperLoopConfig } from '../../shared/types/superLoop';
 import { GitWorktreeService } from '../services/GitWorktreeService';
 import { createWorktreeStore } from '../services/WorktreeStore';
 import { getDatabase } from '../database/initialize';
-import { wasProgressToolCalled, clearProgressToolCall } from '../mcp/superLoopProgressServer';
+import { wasProgressToolCalled, clearProgressToolCall } from '../mcp/tools/superLoopProgressTool';
 
 const logger = log.scope('SuperLoopHandlers');
 

@@ -43,6 +43,11 @@ import { setBackendToolsChangeNotifier } from "./backendToolRegistry";
 import { handleVoiceAgentSpeak, handleVoiceAgentStop, voiceToolSchemas } from "./tools/voiceToolHandlers";
 import { handleDisplayToUser, displayToolSchemas } from "./tools/displayToolHandler";
 import {
+  getSuperLoopProgressToolSchemas,
+  handleSuperLoopProgressUpdate,
+  SUPER_LOOP_PROGRESS_TOOL_NAME,
+} from "./tools/superLoopProgressTool";
+import {
   handleApplyDiff,
   handleApplyCollabDocEdit,
   handleCreateCollabDocComment,
@@ -430,6 +435,7 @@ export function createSharedMcpServer(
       ...displayToolSchemas,
       ...voiceToolSchemas,
       ...getInteractiveToolSchemas(sessionId),
+      ...getSuperLoopProgressToolSchemas(sessionId),
       ...trackerToolSchemas,
       ...feedbackToolSchemas,
       // Host surface (settings + session-context + meta-agent) on `/mcp/host`;
@@ -758,6 +764,9 @@ export function createSharedMcpServer(
 
         case "tracker_get_by_urn":
           return handleTrackerGetByUrn(args, workspacePath);
+
+        case SUPER_LOOP_PROGRESS_TOOL_NAME:
+          return await handleSuperLoopProgressUpdate(args, sessionId);
 
         case "feedback_anonymize_text":
           return handleFeedbackAnonymizeText(args, workspacePath);

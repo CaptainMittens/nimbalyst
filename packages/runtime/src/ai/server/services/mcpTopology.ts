@@ -128,6 +128,8 @@ export const CORE_TOOLS: readonly string[] = [
   // `developer_git_commit_proposal` has a first-party core handler (the
   // interactive commit widget in interactiveToolHandlers).
   'update_session_meta',
+  // Listed only for a session that runs a Super Loop iteration.
+  'super_loop_progress_update',
 ];
 
 /**
@@ -147,6 +149,7 @@ export const CORE_ALWAYS_LOAD_TOOLS: readonly string[] = [
   'PromptForUserInput',
   'display_to_user',
   'update_session_meta',
+  'super_loop_progress_update',
 ];
 
 /**

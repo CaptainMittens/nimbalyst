@@ -22,7 +22,6 @@ import {
 } from "../httpServer";
 import { setMcpAuthTokenForTest } from "../mcpAuth";
 import { shutdownExtensionDevServer, startExtensionDevServer } from "../extensionDevServer";
-import { setProgressUpdateFn, shutdownSuperLoopProgressServer, startSuperLoopProgressServer } from "../superLoopProgressServer";
 // The agents that call these servers still use SDK v1, so the tests over real HTTP do too.
 import { Client as V1Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -524,18 +523,13 @@ describe("Streamable HTTP over real sockets", () => {
   });
 });
 
-// One port each: `fetch` keeps the first server's sockets open, and a reused one is already closed.
-describe.each([
-  { name: "extensionDevServer", startPort: 39560, start: startExtensionDevServer, stop: shutdownExtensionDevServer, tool: "extension_reload" },
-  { name: "superLoopProgressServer", startPort: 39660, start: startSuperLoopProgressServer, stop: shutdownSuperLoopProgressServer, tool: "super_loop_progress_update" },
-])("$name", ({ startPort, start, stop, tool }) => {
+describe("extensionDevServer", () => {
   it("asks for the token, lists its tools over Streamable HTTP and answers 405 to a GET without a session", async () => {
     setMcpAuthTokenForTest("test-token");
-    setProgressUpdateFn(async () => {});
     const headers = { Authorization: "Bearer test-token" };
     const client = new V1Client({ name: "test-client", version: "1" });
     try {
-      const { port } = await start(startPort);
+      const { port } = await startExtensionDevServer(39560);
       const url = new URL(`http://127.0.0.1:${port}/mcp?sessionId=s`);
       const anonymous = await Promise.all([
         fetch(url, { headers: { Accept: "text/event-stream" } }),
@@ -543,14 +537,14 @@ describe.each([
       ]);
       expect(anonymous.map(({ status }) => status)).toEqual([401, 401]);
       await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers } }));
-      expect((await client.listTools()).tools.map(({ name }) => name)).toContain(tool);
+      expect((await client.listTools()).tools.map(({ name }) => name)).toContain("extension_reload");
 
       const response = await fetch(url, { headers: { ...headers, Accept: "text/event-stream" } });
       expect(response.status).toBe(405);
       expect(response.headers.get("allow")).toBe("POST, DELETE");
     } finally {
       await client.close();
-      await stop();
+      await shutdownExtensionDevServer();
       setMcpAuthTokenForTest(null);
     }
   });

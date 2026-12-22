@@ -20,6 +20,7 @@ import { feedbackToolSchemas } from '../tools/feedbackToolHandlers';
 import { voiceToolSchemas } from '../tools/voiceToolHandlers';
 import { getCollabIndexToolSchemas } from '../tools/collabIndexToolHandlers';
 import { getCollabReadToolSchemas } from '../tools/collabReadToolHandlers';
+import { superLoopProgressToolSchema } from '../tools/superLoopProgressTool';
 import { getRequestFeedbackToolSchemas } from '../tools/requestFeedbackToolHandler';
 
 /**
@@ -140,7 +141,8 @@ describe('MCP tool budget characterization (current first-party surface)', () =>
   // here; `update_session_meta` (session-naming) is likewise excluded and is
   // covered by the routing tests.
   it('every first-party core/trackers/situational topology tool has a real schema', () => {
-    const builtInNames = new Set(collectCurrentFirstPartySchemas().map((t) => t.name));
+    // The progress tool is not in the ordinary surface: only a Super Loop session lists it.
+    const builtInNames = new Set([...collectCurrentFirstPartySchemas(), superLoopProgressToolSchema].map((t) => t.name));
     const guardedServers = new Set([MCP_CORE, MCP_TRACKERS, MCP_SITUATIONAL]);
     // These tools live on guarded servers but their schemas are defined in host
     // modules (settingsServer / sessionNamingServer) that can't be imported in

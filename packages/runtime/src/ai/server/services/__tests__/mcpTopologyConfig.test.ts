@@ -41,6 +41,7 @@ describe('Topology descriptor', () => {
       'PromptForUserInput',
       'display_to_user',
       'update_session_meta',
+      'super_loop_progress_update',
     ]);
 
     expect(CORE_ALWAYS_LOAD_TOOLS).not.toContain('developer_git_commit_proposal');
