@@ -210,6 +210,18 @@ it("tracker_ready accepts a call with no arguments", async () => {
   expect(result.isError).toBe(false);
 });
 
+// The catch block logs the arguments. A call with no arguments must not fail in that log line.
+it("returns a tool's own error when a call with no arguments throws", async () => {
+  vi.spyOn(metaAgent, "dispatchMetaAgentTool").mockRejectedValue(new Error("the real tool error"));
+  const server = createSharedMcpServer("/project", "asking", { kind: "firstParty", configKey: "nimbalyst" });
+  try {
+    await withMcpClient(server, client => expect(client.callTool({ name: "list_worktrees" }))
+      .rejects.toThrow("the real tool error"));
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
 // Schemas from extensions that SDK v1 accepted.
 describe("validateProxyArguments", () => {
   it("accepts a draft-04 schema", () => {
@@ -517,7 +529,7 @@ describe.each([
   { name: "extensionDevServer", startPort: 39560, start: startExtensionDevServer, stop: shutdownExtensionDevServer, tool: "extension_reload" },
   { name: "superLoopProgressServer", startPort: 39660, start: startSuperLoopProgressServer, stop: shutdownSuperLoopProgressServer, tool: "super_loop_progress_update" },
 ])("$name", ({ startPort, start, stop, tool }) => {
-  it("lists its tools over Streamable HTTP and answers 405 to a GET without a session", async () => {
+  it("asks for the token, lists its tools over Streamable HTTP and answers 405 to a GET without a session", async () => {
     setMcpAuthTokenForTest("test-token");
     setProgressUpdateFn(async () => {});
     const headers = { Authorization: "Bearer test-token" };
@@ -525,6 +537,11 @@ describe.each([
     try {
       const { port } = await start(startPort);
       const url = new URL(`http://127.0.0.1:${port}/mcp?sessionId=s`);
+      const anonymous = await Promise.all([
+        fetch(url, { headers: { Accept: "text/event-stream" } }),
+        fetch(url, { method: "POST", body: "{}" }),
+      ]);
+      expect(anonymous.map(({ status }) => status)).toEqual([401, 401]);
       await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers } }));
       expect((await client.listTools()).tools.map(({ name }) => name)).toContain(tool);
 

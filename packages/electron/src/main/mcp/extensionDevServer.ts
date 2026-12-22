@@ -2699,7 +2699,7 @@ ${script}
     } catch (error) {
       if (error instanceof ProtocolError) throw error;
       console.error(`[MCP:nimbalyst-extension-dev] Tool "${name}" failed:`, error);
-      console.error(`[MCP:nimbalyst-extension-dev] Tool args:`, JSON.stringify(args).slice(0, 500));
+      console.error(`[MCP:nimbalyst-extension-dev] Tool args:`, JSON.stringify(args)?.slice(0, 500));
       throw error;
     }
   };

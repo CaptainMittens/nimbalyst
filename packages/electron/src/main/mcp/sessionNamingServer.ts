@@ -354,7 +354,7 @@ export async function dispatchSessionMetaTool(
   } catch (error) {
     if (error instanceof ProtocolError) throw error;
     console.error(`[SessionMeta MCP] Tool "${name}" failed:`, error);
-    console.error(`[SessionMeta MCP] Tool args:`, JSON.stringify(args).slice(0, 500));
+    console.error(`[SessionMeta MCP] Tool args:`, JSON.stringify(args)?.slice(0, 500));
     throw error;
   }
 }

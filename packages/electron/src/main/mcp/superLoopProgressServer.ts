@@ -16,6 +16,7 @@ import { randomUUID } from "crypto";
 import { cancelOnDisconnect } from "./cancelOnDisconnect";
 import { trackSessionActivity } from "./closeAbandonedSession";
 import { connectMcpTransport } from "./connectMcpTransport";
+import { requireMcpAuth } from "./mcpAuth";
 import { mcpProtocolError } from "./mcpProtocolError";
 import { refuseSessionlessGet } from "./refuseSessionlessGet";
 import type { SuperProgressFile, SuperLearning } from "../../shared/types/superLoop";
@@ -402,7 +403,7 @@ function createSuperLoopProgressMcpServer(aiSessionId: string): Server {
     } catch (error) {
       if (error instanceof ProtocolError) throw error;
       console.error(`[MCP:nimbalyst-super-loop-progress] Tool "${name}" failed:`, error);
-      console.error(`[MCP:nimbalyst-super-loop-progress] Tool args:`, JSON.stringify(args).slice(0, 500));
+      console.error(`[MCP:nimbalyst-super-loop-progress] Tool args:`, JSON.stringify(args)?.slice(0, 500));
       throw error;
     }
   });
@@ -481,6 +482,14 @@ async function tryCreateSuperLoopProgressServer(port: number): Promise<any> {
               "Content-Type, mcp-session-id, mcp-protocol-version",
           });
           res.end();
+          return;
+        }
+
+        // Issue #146: every non-OPTIONS request to /mcp must carry the
+        // per-launch bearer token.
+        if (pathname === "/mcp" && !requireMcpAuth(req)) {
+          res.writeHead(401);
+          res.end("Unauthorized");
           return;
         }
 

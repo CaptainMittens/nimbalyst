@@ -817,7 +817,7 @@ export function createSharedMcpServer(
       }
     } catch (error) {
       console.error(`[MCP:${serverName}] Tool "${name}" failed:`, error);
-      console.error(`[MCP:${serverName}] Tool args:`, JSON.stringify(args).slice(0, 500));
+      console.error(`[MCP:${serverName}] Tool args:`, JSON.stringify(args)?.slice(0, 500));
       throw error;
     }
     // Several tool modules type `content` as `{ type: string }`. The SDK checks each result before it sends it.
