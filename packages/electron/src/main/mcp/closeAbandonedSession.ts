@@ -1,6 +1,6 @@
 import type { ServerResponse } from "http";
 import { finished } from "node:stream";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { Transport } from "@modelcontextprotocol/server";
 
 export const ABANDONED_SESSION_GRACE_MS = 30 * 60 * 1000;
 

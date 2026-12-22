@@ -8,9 +8,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { ipcMain } from 'electron';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { Server, type CallToolResult, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
+import { toInteractiveCallExtra } from '../interactiveCallExtra';
 import { handleAskUserQuestion } from '../tools/askUserQuestionHandler';
 import { handleRequestUserInput } from '../tools/interactiveToolHandlers';
 import { countLiveInteractivePrompts } from '../tools/interactivePromptLiveness';
@@ -183,10 +182,10 @@ describe('connected AskUserQuestion lifecycle', () => {
       accept: 'application/json, text/event-stream', 'content-type': 'application/json',
       'mcp-session-id': sessionId, 'mcp-protocol-version': '2025-03-26',
     }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-      const result = await handleAskUserQuestion(request.params.arguments, sessionId, request, extra);
+    server.setRequestHandler('tools/call', async (request, ctx) => {
+      const result = await handleAskUserQuestion(request.params.arguments, sessionId, request, toInteractiveCallExtra(ctx));
       settlements++;
-      return result;
+      return result as CallToolResult;
     });
     try {
       await server.connect(transport);

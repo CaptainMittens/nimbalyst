@@ -272,6 +272,23 @@ describe('McpConfigService', () => {
       expect(compact['nimbalyst']).toEqual(expect.objectContaining(http));
     });
 
+    it('gives every internal nimbalyst server the http type', async () => {
+      mockDeps.extensionMcpServerNamesLoader = () => ['slides'];
+      service = new McpConfigService(mockDeps);
+      const config = await service.getMcpServersConfig({ sessionId: 'session123', workspacePath: '/test/workspace' });
+
+      const internal = Object.keys(config).filter(name => name.startsWith('nimbalyst'));
+      expect(internal).toEqual(expect.arrayContaining(['nimbalyst', 'nimbalyst-host', 'nimbalyst-slides', 'nimbalyst-extension-dev']));
+      expect(internal.filter(name => config[name].type !== 'http')).toEqual([]);
+    });
+
+    it('points the compact entry at the proxy endpoint', async () => {
+      service = new McpConfigService(mockDeps);
+      const config = await service.getMcpServersConfig({ workspacePath: '/test/workspace', toolProxy: true });
+
+      expect(config['nimbalyst'].url).toContain('/mcp/proxy');
+    });
+
     describe('Bearer-token plumbing (Issue #146)', () => {
       it('emits Authorization header on every nimbalyst-* server when mcpAuthToken is set', async () => {
         mockDeps.mcpAuthToken = 'token-abc123';

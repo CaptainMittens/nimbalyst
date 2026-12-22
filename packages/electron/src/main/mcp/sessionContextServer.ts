@@ -8,7 +8,8 @@
  * used to run was retired in Phase 7.
  */
 
-import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
+import { mcpProtocolError } from "./mcpProtocolError";
 import { database } from '../database/PGLiteDatabaseWorker';
 import { findSessionTreeRoot, readSessionSubtree } from '../services/sessionHierarchy';
 import { AISessionsRepository } from "@nimbalyst/runtime/storage/repositories/AISessionsRepository";
@@ -1486,13 +1487,13 @@ export async function dispatchSessionContextTool(
       }
 
       default:
-        throw new McpError(
-          ErrorCode.MethodNotFound,
+        throw mcpProtocolError(
+          ProtocolErrorCode.MethodNotFound,
           `Unknown tool: ${name}`
         );
     }
   } catch (error) {
-    if (error instanceof McpError) throw error;
+    if (error instanceof ProtocolError) throw error;
     console.error(`[Session Context MCP] Tool ${toolName} failed:`, error);
     const errorMessage =
       error instanceof Error ? error.message : String(error);

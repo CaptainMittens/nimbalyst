@@ -5,37 +5,27 @@
  * of each Super Loop iteration to report progress. The tool writes progress.json
  * (for persistence/crash recovery) and records that it was called (for verification).
  *
- * Follows the same SSE + StreamableHTTP dual transport pattern as sessionNamingServer.ts.
+ * Serves Streamable HTTP, like the unified server in httpServer.ts.
  */
 
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-  ErrorCode,
-  McpError,
-} from "@modelcontextprotocol/sdk/types.js";
+import { ProtocolError, ProtocolErrorCode, Server } from "@modelcontextprotocol/server";
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { createServer, IncomingMessage, ServerResponse } from "http";
 import { parse as parseUrl } from "url";
 import { randomUUID } from "crypto";
 import { cancelOnDisconnect } from "./cancelOnDisconnect";
 import { trackSessionActivity } from "./closeAbandonedSession";
+import { connectMcpTransport } from "./connectMcpTransport";
+import { mcpProtocolError } from "./mcpProtocolError";
+import { refuseSessionlessGet } from "./refuseSessionlessGet";
 import type { SuperProgressFile, SuperLearning } from "../../shared/types/superLoop";
 
 // ============================================================================
 // Transport Management
 // ============================================================================
 
-interface TransportMetadata {
-  transport: SSEServerTransport;
-  aiSessionId: string;
-}
-const activeTransports = new Map<string, TransportMetadata>();
-
 interface StreamableTransportMetadata {
-  transport: StreamableHTTPServerTransport;
+  transport: NodeStreamableHTTPServerTransport;
   aiSessionId: string;
 }
 const activeStreamableTransports = new Map<string, StreamableTransportMetadata>();
@@ -75,24 +65,6 @@ export function clearProgressToolCall(sessionId: string): void {
 // ============================================================================
 
 export function cleanupSuperLoopProgressServer() {
-  for (const [transportId, metadata] of activeTransports.entries()) {
-    try {
-      if (metadata.transport.onclose) {
-        metadata.transport.onclose();
-      }
-      const res = (metadata.transport as any).res;
-      if (res && !res.headersSent) {
-        res.end();
-      }
-    } catch (error) {
-      console.error(
-        `[Super Loop Progress MCP] Error closing transport ${transportId}:`,
-        error
-      );
-    }
-  }
-  activeTransports.clear();
-
   for (const [
     streamableTransportId,
     metadata,
@@ -239,7 +211,7 @@ function createSuperLoopProgressMcpServer(aiSessionId: string): Server {
     console.error("[MCP:nimbalyst-super-loop-progress] Server error:", error);
   };
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
+  server.setRequestHandler("tools/list", async () => {
     return {
       tools: [
         {
@@ -316,7 +288,7 @@ function createSuperLoopProgressMcpServer(aiSessionId: string): Server {
     };
   });
 
-  server.setRequestHandler(CallToolRequestSchema, async (request: any) => {
+  server.setRequestHandler("tools/call", async (request) => {
     const { name, arguments: args } = request.params;
 
     const toolName = name.replace(
@@ -384,7 +356,7 @@ function createSuperLoopProgressMcpServer(aiSessionId: string): Server {
         }
 
         const progressFile: SuperProgressFile = {
-          currentIteration,
+          currentIteration: currentIteration as number,
           phase,
           status,
           completionSignal: !!completionSignal,
@@ -425,10 +397,10 @@ function createSuperLoopProgressMcpServer(aiSessionId: string): Server {
         };
       }
     } else {
-      throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
+      throw mcpProtocolError(ProtocolErrorCode.MethodNotFound, `Unknown tool: ${name}`);
     }
     } catch (error) {
-      if (error instanceof McpError) throw error;
+      if (error instanceof ProtocolError) throw error;
       console.error(`[MCP:nimbalyst-super-loop-progress] Tool "${name}" failed:`, error);
       console.error(`[MCP:nimbalyst-super-loop-progress] Tool args:`, JSON.stringify(args).slice(0, 500));
       throw error;
@@ -512,7 +484,7 @@ async function tryCreateSuperLoopProgressServer(port: number): Promise<any> {
           return;
         }
 
-        // Handle SSE GET request to establish connection
+        // GET opens the notification stream of an existing session
         if (pathname === "/mcp" && req.method === "GET") {
           // Streamable HTTP GET (session established, uses Mcp-Session-Id header)
           if (mcpSessionIdHeader) {
@@ -539,78 +511,18 @@ async function tryCreateSuperLoopProgressServer(port: number): Promise<any> {
             return;
           }
 
-          // Extract AI session ID from query parameter
-          const aiSessionId = parsedUrl.query.sessionId as string;
-
-          if (!aiSessionId || typeof aiSessionId !== "string") {
-            res.writeHead(400);
-            res.end("Missing or invalid sessionId parameter");
-            return;
-          }
-
-          if (!updateProgressFn) {
-            res.writeHead(500);
-            res.end("Super Loop progress service not initialized");
-            return;
-          }
-
-          const server = createSuperLoopProgressMcpServer(aiSessionId);
-
-          // Create SSE transport
-          const transport = new SSEServerTransport("/mcp", res);
-          activeTransports.set(transport.sessionId, {
-            transport,
-            aiSessionId,
-          });
-
-          // Connect server to transport
-          server
-            .connect(transport)
-            .then(() => {
-              transport.onclose = () => {
-                activeTransports.delete(transport.sessionId);
-              };
-            })
-            .catch((error) => {
-              console.error("[Super Loop Progress MCP] Connection error:", error);
-              activeTransports.delete(transport.sessionId);
-              if (!res.headersSent) {
-                res.writeHead(500);
-                res.end();
-              }
-            });
+          refuseSessionlessGet(res);
         } else if (pathname === "/mcp" && req.method === "POST") {
-          // Legacy SSE POST flow: route to existing SSE transport if found
-          const legacyTransportSessionId = parsedUrl.query.sessionId as
+          const aiSessionId = parsedUrl.query.sessionId as
             | string
             | undefined;
 
           if (
-            legacyTransportSessionId !== undefined &&
-            typeof legacyTransportSessionId !== "string"
+            aiSessionId !== undefined &&
+            typeof aiSessionId !== "string"
           ) {
             res.writeHead(400);
             res.end("Invalid sessionId parameter");
-            return;
-          }
-
-          const legacyMetadata = legacyTransportSessionId
-            ? activeTransports.get(legacyTransportSessionId)
-            : undefined;
-
-          if (legacyMetadata && !mcpSessionIdHeader) {
-            try {
-              await legacyMetadata.transport.handlePostMessage(req, res);
-            } catch (error) {
-              console.error(
-                "[Super Loop Progress MCP] Error handling legacy SSE POST message:",
-                error
-              );
-              if (!res.headersSent) {
-                res.writeHead(500);
-                res.end("Internal server error");
-              }
-            }
             return;
           }
 
@@ -619,7 +531,7 @@ async function tryCreateSuperLoopProgressServer(port: number): Promise<any> {
 
           if (
             !mcpSessionIdHeader &&
-            legacyTransportSessionId &&
+            aiSessionId &&
             !isInitializePayload(parsedBody)
           ) {
             res.writeHead(404);
@@ -645,8 +557,7 @@ async function tryCreateSuperLoopProgressServer(port: number): Promise<any> {
               return;
             }
 
-            const aiSessionId = parsedUrl.query.sessionId as string;
-            if (!aiSessionId || typeof aiSessionId !== "string") {
+            if (!aiSessionId) {
               res.writeHead(400);
               res.end("Missing or invalid sessionId parameter");
               return;
@@ -659,7 +570,7 @@ async function tryCreateSuperLoopProgressServer(port: number): Promise<any> {
             }
 
             const server = createSuperLoopProgressMcpServer(aiSessionId);
-            const transport = new StreamableHTTPServerTransport({
+            const transport = new NodeStreamableHTTPServerTransport({
               sessionIdGenerator: () => randomUUID(),
               onsessioninitialized: (streamableSessionId) => {
                 activeStreamableTransports.set(streamableSessionId, {
@@ -669,13 +580,6 @@ async function tryCreateSuperLoopProgressServer(port: number): Promise<any> {
               },
             });
 
-            transport.onclose = () => {
-              const streamableSessionId = transport.sessionId;
-              if (streamableSessionId) {
-                activeStreamableTransports.delete(streamableSessionId);
-              }
-            };
-
             transport.onerror = (error) => {
               console.error(
                 "[Super Loop Progress MCP] Streamable transport error:",
@@ -683,7 +587,12 @@ async function tryCreateSuperLoopProgressServer(port: number): Promise<any> {
               );
             };
 
-            await server.connect(transport);
+            await connectMcpTransport(server, transport, () => {
+              const streamableSessionId = transport.sessionId;
+              if (streamableSessionId) {
+                activeStreamableTransports.delete(streamableSessionId);
+              }
+            });
             streamableMetadata = { transport, aiSessionId };
           }
 

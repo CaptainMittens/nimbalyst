@@ -8,7 +8,8 @@
  * standalone HTTP server it used to run was retired in Phase 7.
  */
 
-import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
+import { mcpProtocolError } from "./mcpProtocolError";
 
 // Store reference to the session manager functions (set once at startup)
 let updateSessionTitleFn:
@@ -348,10 +349,10 @@ export async function dispatchSessionMetaTool(
         isError: false,
       };
     } else {
-      throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
+      throw mcpProtocolError(ProtocolErrorCode.MethodNotFound, `Unknown tool: ${name}`);
     }
   } catch (error) {
-    if (error instanceof McpError) throw error;
+    if (error instanceof ProtocolError) throw error;
     console.error(`[SessionMeta MCP] Tool "${name}" failed:`, error);
     console.error(`[SessionMeta MCP] Tool args:`, JSON.stringify(args).slice(0, 500));
     throw error;

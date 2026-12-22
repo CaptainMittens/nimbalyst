@@ -1,25 +1,20 @@
 // @vitest-environment node
 /**
  * When the client connection drops, a tool handler still waiting on the user
- * must see `extra.signal` abort: that is how AskUserQuestion, RequestUserInput
+ * must see `ctx.mcpReq.signal` abort: that is how AskUserQuestion, RequestUserInput
  * and the commit proposal settle and release their waiter. Uses the real SDK
- * `Server` over an in-memory transport, whose `close()` fires `onclose` exactly
- * as `SSEServerTransport` does when its response stream closes.
+ * `Server` over an in-memory transport, whose `close()` fires `onclose` just as
+ * a DELETE or an abandoned session closes the HTTP transport.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { json } from "node:stream/consumers";
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import {
-  CallToolRequestSchema,
-  CallToolResultSchema,
-} from "@modelcontextprotocol/sdk/types.js";
+import { Server } from "@modelcontextprotocol/server";
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import { Client, InMemoryTransport, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { connectMcpTransport } from "../connectMcpTransport";
 import { cancelOnDisconnect } from "../cancelOnDisconnect";
 import { trackSessionActivity } from "../closeAbandonedSession";
@@ -33,10 +28,10 @@ describe("connectMcpTransport", () => {
     let handlerStarted!: () => void;
     const started = new Promise<void>((resolve) => (handlerStarted = resolve));
     let aborted = false;
-    server.setRequestHandler(CallToolRequestSchema, (_request, extra) => {
+    server.setRequestHandler("tools/call", (_request, ctx) => {
       handlerStarted();
       return new Promise((resolve) => {
-        extra.signal.addEventListener("abort", () => {
+        ctx.mcpReq.signal.addEventListener("abort", () => {
           aborted = true;
           resolve({ content: [] });
         });
@@ -52,7 +47,7 @@ describe("connectMcpTransport", () => {
     await client.connect(clientTransport);
 
     const call = client
-      .request({ method: "tools/call", params: { name: "wait", arguments: {} } }, CallToolResultSchema)
+      .request({ method: "tools/call", params: { name: "wait", arguments: {} } })
       .catch(() => undefined);
     await started;
 
@@ -87,18 +82,18 @@ describe("cancelOnDisconnect", () => {
       { name: "test", version: "1.0.0" },
       { capabilities: { tools: {} } },
     );
-    server.setRequestHandler(CallToolRequestSchema, (request, extra) => {
+    server.setRequestHandler("tools/call", (request, ctx) => {
       const { name } = request.params;
       const result = { content: [{ type: "text" as const, text: "ok" }] };
-      signals.set(name, extra.signal);
+      signals.set(name, ctx.mcpReq.signal);
       if (name === "now") return result;
       return new Promise<typeof result>((resolve) => {
         releases.set(name, () => resolve(result));
-        extra.signal.addEventListener("abort", () => resolve(result));
+        ctx.mcpReq.signal.addEventListener("abort", () => resolve(result));
       });
     });
 
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() });
+    const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() });
     await server.connect(transport);
     const onmessage = vi.fn(transport.onmessage!);
     transport.onmessage = onmessage;
@@ -150,6 +145,20 @@ describe("cancelOnDisconnect", () => {
     await expect(second).resolves.toMatchObject({ content: [{ type: "text", text: "ok" }] });
   });
 
+  it("cancels each call of a batch", () => {
+    const res = Object.assign(new EventEmitter(), { writableFinished: false }) as unknown as ServerResponse;
+    const onmessage = vi.fn();
+    const toolCall = (id: number) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "wait" } });
+    cancelOnDisconnect([toolCall(1), toolCall(2)], res, { onmessage });
+
+    res.emit("close");
+
+    expect(onmessage.mock.calls.map(([message]) => [message.method, message.params.requestId])).toEqual([
+      ["notifications/cancelled", 1],
+      ["notifications/cancelled", 2],
+    ]);
+  });
+
   it("sends no cancel after a normal finish", async () => {
     const { call, responses, onmessage } = await startHttpSession();
     await call("now");
@@ -166,7 +175,9 @@ describe("cancelOnDisconnect", () => {
  * the agent is gone. Real loopback sockets, with a grace time short enough to wait out.
  */
 describe("trackSessionActivity", () => {
-  const GRACE_MS = 200;
+  const GRACE_MS = 500;
+  /** Longer than the 1 s default of `waitFor`, which is only twice the grace time. */
+  const closes = { timeout: GRACE_MS * 8 };
   const pastGrace = () => new Promise((resolve) => setTimeout(resolve, GRACE_MS * 3));
   const ok = { content: [{ type: "text" as const, text: "ok" }] };
 
@@ -185,7 +196,7 @@ describe("trackSessionActivity", () => {
       { name: "test", version: "1.0.0" },
       { capabilities: { tools: {} } },
     );
-    server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    server.setRequestHandler("tools/call", async (request) => {
       if (request.params.name === "wait") {
         waitStarted();
         await released;
@@ -193,7 +204,7 @@ describe("trackSessionActivity", () => {
       return ok;
     });
 
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() });
+    const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() });
     const onClose = vi.fn();
     await connectMcpTransport(server, transport, onClose);
 
@@ -239,7 +250,7 @@ describe("trackSessionActivity", () => {
     httpServer.closeAllConnections();
     await client.close();
 
-    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), closes);
     await pastGrace();
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -268,7 +279,7 @@ describe("trackSessionActivity", () => {
     expect(onClose).not.toHaveBeenCalled();
     release();
     await expect(pending).resolves.toMatchObject(ok);
-    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), closes);
   });
 
   it("never closes a client that opened no GET stream", async () => {
@@ -304,6 +315,6 @@ describe("trackSessionActivity", () => {
     await (await fetch(url)).text();
     await fetch(url, { method: "POST" }).catch(() => undefined);
 
-    await vi.waitFor(() => expect(transport.close).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(transport.close).toHaveBeenCalledTimes(1), closes);
   });
 });

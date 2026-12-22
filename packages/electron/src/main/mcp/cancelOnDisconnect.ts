@@ -1,6 +1,5 @@
 import type { ServerResponse } from "http";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { isJSONRPCRequest } from "@modelcontextprotocol/sdk/types.js";
+import { isJSONRPCRequest, type Transport } from "@modelcontextprotocol/server";
 
 /**
  * Abort a POST's tool calls when its client goes away before the response is

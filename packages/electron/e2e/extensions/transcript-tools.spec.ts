@@ -1,6 +1,6 @@
 import { expect, test, type ElectronApplication } from '@playwright/test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createTempWorkspace, launchElectronApp, waitForAppReady } from '../helpers';
@@ -64,7 +64,7 @@ test('renders an extension tool widget and returns the submitted answer through 
 
   const url = new URL(`http://127.0.0.1:${port}/mcp/ext/${shortName}`);
   url.search = new URLSearchParams({ sessionId, workspacePath: workspace }).toString();
-  const transport = new SSEClientTransport(url, { requestInit: { headers: { Authorization: `Bearer ${token}` } } });
+  const transport = new StreamableHTTPClientTransport(url, { requestInit: { headers: { Authorization: `Bearer ${token}` } } });
   const client = new Client({ name: 'transcript-tools-e2e', version: '1.0.0' });
   await client.connect(transport);
   try {

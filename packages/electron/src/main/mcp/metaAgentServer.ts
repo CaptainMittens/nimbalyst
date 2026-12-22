@@ -164,7 +164,7 @@ export function setMetaAgentToolFns(fns: MetaAgentToolFns): void {
  * OpenAI-shaped tool definition. Mirrors the chat-completions function-calling
  * format that host-supplied tool loops (e.g. the Gemini provider's
  * ToolLoopProtocol) consume. Built-in providers ignore this — they discover the
- * same tools over the SSE MCP server instead.
+ * same tools over the MCP server instead.
  */
 export interface MetaAgentOpenAITool {
   type: "function";
@@ -188,7 +188,7 @@ const MODEL_ARG_GUIDANCE =
 
 /**
  * The single source-of-truth list of meta-agent tools, in MCP
- * `{ name, description, inputSchema }` shape. Both the SSE MCP server's
+ * `{ name, description, inputSchema }` shape. Both the MCP server's
  * ListTools handler (built-in providers) and `getMetaAgentOpenAITools`
  * (extension-agent providers) read from this so the two presentation paths
  * never drift.
@@ -513,12 +513,12 @@ export const META_AGENT_TOOL_DEFS: Array<{
  * Return the meta-agent tools in OpenAI function-calling shape so an
  * extension-agent backend (which renders tools as JSON in its system prompt)
  * can present them. Built-in providers do NOT use this — they connect to the
- * SSE MCP server and discover the tools via ListTools. The two paths share
+ * MCP server and discover the tools via ListTools. The two paths share
  * `META_AGENT_TOOL_DEFS` so descriptions stay in sync.
  */
 // Tool-loop meta-agents (e.g. Gemini) receive their meta-agent
 // tools through this OpenAI-shaped list. Built-in providers (claude-code,
-// openai-codex) instead discover tools over the SSE MCP server and are gated by
+// openai-codex) instead discover tools over the MCP server and are gated by
 // BaseAgentProvider.META_AGENT_ALLOWED_TOOLS, which deliberately OMITS
 // spawn_session. Extension-agent meta-agents mirror that established
 // tool allowlist; tree placement is independent of this provider policy. Mirror the
@@ -553,7 +553,7 @@ export function getMetaAgentOpenAITools(): MetaAgentOpenAITool[] {
 
 /**
  * Dispatch a parsed meta-agent tool call to the registered tool fns and return
- * its text result. Shared by the SSE MCP server's CallTool handler (built-in
+ * its text result. Shared by the MCP server's CallTool handler (built-in
  * providers) and the PrivilegedExtensionHost `toolExecutor` broker
  * (extension-agent providers) so the dispatch logic lives in exactly one place.
  *
