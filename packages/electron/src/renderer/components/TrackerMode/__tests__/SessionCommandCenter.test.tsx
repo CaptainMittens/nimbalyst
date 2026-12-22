@@ -1,5 +1,5 @@
 import React from 'react';
-import type { CreateWorkflowRequest } from '../../../../shared/runSheet';
+import type { CreateWorkflowRequest, SaveWorkflowDraftRequest } from '../../../../shared/runSheet';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Provider, createStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1012,6 +1012,52 @@ describe('AI Command Center', () => {
     expect(
       screen.getByRole('button', { name: /04 Release sign-off.*Waiting/ }).getAttribute('aria-current'),
     ).not.toBe('step');
+  });
+
+  it('opens a saved workflow, edits every part and saves it back without needing sessions', async () => {
+    const items = (extra = '') =>
+      '---\nrunSheet: {}\n---\n# Bug fix\n\n```steps\nstages: [started, done]\nitems:\n' +
+      '  - {id: find, title: Find, owner: reviewer}\n  - {id: step-3, title: Repair, dependsOn: [find]}\n' + extra + '```\n';
+    const drafts = [
+      { file: 'bug-fix.md', markdown: items() },
+      { file: 'odd.md', markdown: items('  - {id: loose, title: Loose}\n').replace('Bug fix', 'Odd shape') },
+    ];
+    let request: SaveWorkflowDraftRequest | undefined;
+    invoke.mockImplementation(async (channel, value) => {
+      if (channel === 'run-sheet:save-draft') {
+        request = value;
+        return { success: true, draft: { file: 'bug-fix.md', markdown: 'saved' } };
+      }
+      if (channel !== 'sessions:list') return { filePath: null };
+      const result = sessionList(value);
+      return value === '/two' ? { ...result, runSheets: { sheets: [], incomplete: false, drafts } } : result;
+    });
+    mount();
+    await screen.findByText('4 of 4 sessions');
+    const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+    click('Workflows');
+    expect((screen.getByRole('option', { name: /Odd shape/ }) as HTMLOptionElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Saved workflow'), { target: { value: '0' } });
+    expect((screen.getByLabelText('Workflow name') as HTMLInputElement).value).toBe('Bug fix');
+    expect((screen.getByLabelText('Workflow project') as HTMLSelectElement).value).toBe('/two');
+    expect((screen.getByRole('button', { name: 'Saved' }) as HTMLButtonElement).disabled).toBe(true);
+    click('Add next step');
+    fireEvent.change(screen.getByLabelText('Task name'), { target: { value: 'Verify' } });
+    fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Replay it' } });
+    fireEvent.change(screen.getByLabelText('Assigned session'), { target: { value: '' } });
+    click('Save workflow');
+    await screen.findByRole('button', { name: 'Saved' });
+    expect(request).toMatchObject({
+      workspacePath: '/two', title: 'Bug fix', draft: drafts[0],
+      tasks: [{ id: 'find', sessionId: 'reviewer' }, { id: 'step-3' }, { title: 'Verify', note: 'Replay it', sessionId: '' }],
+    });
+    expect(new Set(request!.tasks.map((t) => t.id)).size).toBe(3);
+    fireEvent.change(screen.getByLabelText('Workflow project'), { target: { value: '/one' } });
+    click('Save workflow');
+    await screen.findByRole('button', { name: 'Saved' });
+    expect(request).toMatchObject({ workspacePath: '/one', draft: undefined, template: 'saved' });
+    click('Start blank');
+    expect(screen.queryByText(/Unsaved edits will be lost/)).toBeNull();
   });
 
   it('creates a sheet from a draft, keeps instructions and waits for a separate scheduling action', async () => {

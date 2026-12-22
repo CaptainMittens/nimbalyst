@@ -1,7 +1,7 @@
 import type { SessionMeta } from '@nimbalyst/runtime/ai/adapters/sessionStore';
 import type { RunSheetStep } from '@nimbalyst/runtime/core/runSheetTypes';
 import { parseRunSheet, runSheetDependencies } from '@nimbalyst/runtime/core/runSheet';
-import type { ProjectRunSheets } from '../../../shared/runSheet';
+import type { ProjectRunSheets, WorkflowDraftFile } from '../../../shared/runSheet';
 import type { SessionControls } from '../../../shared/commandCenterControls';
 import type { InboxRequest } from '../../../shared/commandCenterRequests';
 import type { ReviewEntry } from '../../../shared/commandCenterRecap';
@@ -50,10 +50,16 @@ export interface BoardSession {
   checks: ReviewEntry['checks'];
 }
 
+export interface SavedWorkflow extends WorkflowDraftFile {
+  project: Project;
+  title: string;
+}
+
 export interface Snapshot {
   rows: BoardSession[];
   failed: Project[];
   partialSheets: Project[];
+  drafts: SavedWorkflow[];
   runningKnown: boolean;
   updated: Date;
 }
@@ -305,14 +311,18 @@ export async function readCommandCenter(projects: Project[], previous?: Snapshot
   const refreshed = new Set(projects.map((p) => p.path));
   const failed = previous?.failed.filter((p) => !refreshed.has(p.path)) ?? [];
   const partialSheets = previous?.partialSheets.filter((p) => !refreshed.has(p.path)) ?? [];
+  const drafts = previous?.drafts.filter((d) => !refreshed.has(d.project.path)) ?? [];
   const rows = lists.flatMap((list, index) => {
     const project = projects[index];
     if (list.status === 'fulfilled') {
       const rows = projectRows(project, list.value.sessions, running);
       if (attachPlans(rows, list.value.plans)) partialSheets.push(project);
+      for (const draft of list.value.plans?.drafts ?? [])
+        drafts.push({ ...draft, project, title: parseRunSheet(draft.markdown).title || draft.file });
       return rows;
     }
     failed.push(project);
+    drafts.push(...(previous?.drafts.filter((d) => d.project.path === project.path) ?? []));
     return [];
   });
   // Running IDs cover this whole window, even for a one-project metadata read.
@@ -330,5 +340,6 @@ export async function readCommandCenter(projects: Project[], previous?: Snapshot
       statuses.indexOf(a.activity) - statuses.indexOf(b.activity) ||
       b.meta.updatedAt - a.meta.updatedAt,
   );
-  return { rows, failed, partialSheets, runningKnown: running !== null, updated: new Date() };
+  drafts.sort((a, b) => a.title.localeCompare(b.title));
+  return { rows, failed, partialSheets, drafts, runningKnown: running !== null, updated: new Date() };
 }

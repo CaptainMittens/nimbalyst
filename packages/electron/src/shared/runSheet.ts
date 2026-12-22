@@ -3,12 +3,56 @@ export const RUN_SHEET_FEATURE_EXTENSION_ID = 'com.nimbalyst.planning';
 /** Folder, relative to a workspace or worktree root, that holds run sheets. */
 export const RUN_SHEET_DIR = 'nimbalyst-local/orchestration';
 
+/** Folder, relative to the workspace root, that holds saved workflows no chat has started. */
+export const WORKFLOW_DRAFT_DIR = 'nimbalyst-local/plans/workflows';
+
+/** A saved workflow file. `markdown` is the version the window last read. */
+export interface WorkflowDraftFile {
+  /** File name inside WORKFLOW_DRAFT_DIR. */
+  file: string;
+  markdown: string;
+}
+
 export interface CreateWorkflowRequest {
   workspacePath: string;
   coordinatorSessionId: string;
   title: string;
   layout: import('./visualWorkflow').WorkflowLayout;
-  tasks: Array<{ id: string; title: string; sessionId: string }>;
+  tasks: Array<
+    { id: string; title: string; sessionId: string } & Partial<
+      Pick<SaveWorkflowDraftRequest['tasks'][number], 'mode' | 'note' | 'automatic'>
+    >
+  >;
+  /** Start from this saved workflow and keep its notes and checklists. */
+  draft?: WorkflowDraftFile;
+  /** Text to start from when the workflow moved here from another project. */
+  template?: string;
+}
+
+export interface SaveWorkflowDraftRequest {
+  workspacePath: string;
+  title: string;
+  layout: import('./visualWorkflow').WorkflowLayout;
+  tasks: Array<{
+    id: string;
+    title: string;
+    /** Empty when nobody is assigned yet. */
+    sessionId: string;
+    mode: 'continue' | 'review';
+    note: string;
+    automatic: boolean;
+  }>;
+  /** The file to update. A new file is created without it. */
+  draft?: WorkflowDraftFile;
+  /** Text a new file starts from, such as a workflow from another project. */
+  template?: string;
+}
+export type SaveWorkflowDraftResult = { success: true; draft: WorkflowDraftFile } | { success: false; message: string };
+
+export interface StartWorkflowDraftRequest {
+  workspacePath: string;
+  sessionId: string;
+  file: string;
 }
 
 export interface RunSheetResolution {
@@ -21,6 +65,7 @@ export interface RunSheetResolution {
 export interface ProjectRunSheets {
   sheets: Array<{ coordinatorSessionId: string; markdown: string }>;
   incomplete: boolean;
+  drafts?: WorkflowDraftFile[];
 }
 
 /** Files examined in order, including missing sheets that would take precedence. */
@@ -40,6 +85,8 @@ export interface WorkflowMembership {
 export const RUN_SHEET_CHANNELS = {
   setMembership: 'run-sheet:set-membership',
   createWorkflow: 'run-sheet:create-workflow',
+  saveDraft: 'run-sheet:save-draft',
+  startDraft: 'run-sheet:start-draft',
   assignStep: 'run-sheet:assign-step',
   moveStep: 'run-sheet:move-step',
   checkLog: 'run-sheet:check-log',

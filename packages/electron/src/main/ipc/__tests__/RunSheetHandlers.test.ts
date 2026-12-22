@@ -1,14 +1,14 @@
 // @vitest-environment node
-import { mkdtemp, mkdir, writeFile, readFile, rename, symlink, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, realpath, rename, symlink, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { RUN_SHEET_CHANNELS, RUN_SHEET_DIR } from '../../../shared/runSheet';
+import { RUN_SHEET_CHANNELS, RUN_SHEET_DIR, WORKFLOW_DRAFT_DIR } from '../../../shared/runSheet';
 import { registerRunSheetHandlers } from '../RunSheetHandlers';
 import { getRunSheetSession } from '../../services/runSheet/runSheetService';
 import { dirtyEditorRegistry } from '../../services/DirtyEditorRegistry';
 import { historyManager } from '../../HistoryManager';
-import { parseRunSheet } from '@nimbalyst/runtime/core/runSheet';
+import { parseRunSheet, readRunSheetWorkflow } from '@nimbalyst/runtime/core/runSheet';
 import { planningContext } from '../../../shared/commandCenterHandoff';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 
@@ -320,6 +320,76 @@ it('requires the sending window and a current log reference in the resolved coor
     await writeFile(filePath, sheet.replace('api.log', 'replaced.log'));
     await expect(handler({}, request)).resolves.toBeNull();
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('saves, updates and starts a reusable workflow without touching notes, other files or a changed draft', async () => {
+  registerRunSheetHandlers();
+  const save = handlers.get(RUN_SHEET_CHANNELS.saveDraft)! as (event: unknown, request: unknown) => Promise<any>;
+  const start = handlers.get(RUN_SHEET_CHANNELS.startDraft)!;
+  const create = handlers.get(RUN_SHEET_CHANNELS.createWorkflow)!;
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'workflow-draft-')));
+  const folder = join(root, WORKFLOW_DRAFT_DIR);
+  try {
+    authorize.mockReturnValue(root);
+    vi.mocked(getRunSheetSession).mockImplementation(async (id) => ({
+      id, workspacePath: root, worktreePath: null, createdBySessionId: null, originalSpawnerSessionId: null,
+      isArchived: id === 'old',
+    }));
+    const lane = (id: string, independent = false) => ({ independent, tasks: [id] });
+    const task = (id: string) => ({ id, title: 'Task ' + id, sessionId: '', mode: 'continue', note: '', automatic: false });
+    const request = {
+      workspacePath: root, title: 'Bug fix!',
+      layout: [[lane('a')], [lane('b'), lane('c', true)]],
+      tasks: [task('a'), { ...task('b'), mode: 'review', note: 'Check it', sessionId: 'chat' }, task('c')],
+    };
+    expect(await save({}, { ...request, workspacePath: '/closed' })).toMatchObject({ success: false });
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, 'bug-fix.md'), 'My own note');
+    const first = await save({}, request);
+    expect(first).toMatchObject({ success: true, draft: { file: 'bug-fix-2.md' } });
+    expect(await readFile(join(folder, 'bug-fix.md'), 'utf8')).toBe('My own note');
+
+    const file = join(folder, 'bug-fix-2.md');
+    const noted = (await readFile(file, 'utf8')) + '\n## Handoffs\n\nKeep me.\n';
+    await writeFile(file, noted);
+    expect(await save({}, { ...request, draft: first.draft })).toMatchObject({ success: false });
+    expect(await readFile(file, 'utf8')).toBe(noted);
+    const second = await save({}, { ...request, title: 'Hotfix', draft: { file: 'bug-fix-2.md', markdown: noted } });
+    expect(second).toMatchObject({ success: true, draft: { file: 'bug-fix-2.md' } });
+    const text = await readFile(file, 'utf8');
+    expect(text).toContain('Keep me.');
+    expect(readRunSheetWorkflow(text)).toMatchObject({
+      title: 'Hotfix', items: [{ id: 'a' }, { mode: 'review', note: 'Check it', owner: 'chat' }, { id: 'c' }],
+    });
+    expect((await readdir(folder)).sort()).toEqual(['bug-fix-2.md', 'bug-fix.md']);
+
+    const begin = { workspacePath: root, sessionId: 'chat', file: 'bug-fix-2.md' };
+    for (const change of [{ file: '../bug-fix-2.md' }, { file: 'bug-fix.md' }, { sessionId: 'old' }])
+      expect(await start({}, { ...begin, ...change })).toMatchObject({ success: false });
+    expect(await start({}, begin)).toEqual({ success: true });
+    expect(await readFile(join(root, RUN_SHEET_DIR, 'chat.md'), 'utf8')).toBe(text);
+    expect(await readFile(file, 'utf8')).toBe(text);
+    expect(AISessionsRepository.updateMetadata).toHaveBeenLastCalledWith('chat', {
+      metadata: { workflowMembership: { coordinatorSessionId: 'chat', title: 'Hotfix' } },
+    });
+    expect(await start({}, begin)).toMatchObject({ success: false, message: expect.stringContaining('already has') });
+
+    const sheet = {
+      workspacePath: root, coordinatorSessionId: 'lead', title: 'Hotfix', layout: request.layout,
+      tasks: ['a', 'b', 'c'].map((id) => ({ id, title: 'Task ' + id, sessionId: id === 'a' ? 'lead' : 'chat', note: id === 'c' ? 'New note' : '' })),
+      draft: second.draft,
+    };
+    expect(await create({}, { ...sheet, draft: first.draft })).toMatchObject({ success: false });
+    expect(await create({}, sheet)).toEqual({ success: true });
+    const created = await readFile(join(root, RUN_SHEET_DIR, 'lead.md'), 'utf8');
+    expect(created).toContain('Keep me.');
+    expect(readRunSheetWorkflow(created)?.items).toMatchObject([{ owner: 'this' }, { note: '' }, { note: 'New note' }]);
+    const moved = await save({}, { ...request, title: 'Moved', template: text });
+    expect(moved).toMatchObject({ success: true, draft: { file: 'moved.md', markdown: expect.stringContaining('Keep me.') } });
+  } finally {
+    vi.mocked(getRunSheetSession).mockReset();
     await rm(root, { recursive: true, force: true });
   }
 });

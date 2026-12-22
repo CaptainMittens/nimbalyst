@@ -1,25 +1,39 @@
 import { safeHandle } from '../utils/ipcRegistry';
-import { mkdir, realpath } from 'node:fs/promises';
-import yaml from 'js-yaml';
-import { workflowLayout, workflowNodes } from '../../shared/visualWorkflow';
+import { mkdir, readdir, realpath } from 'node:fs/promises';
+import { layoutToStore, WORKFLOW_TASK_ID, workflowLayout, workflowNodes } from '../../shared/visualWorkflow';
 import {
   RUN_SHEET_CHANNELS,
   RUN_SHEET_DIR,
+  WORKFLOW_DRAFT_DIR,
   type RunSheetResolveRequest,
   type MoveStepRequest,
   type AssignStepRequest,
   type MoveStepResult,
+  type SaveWorkflowDraftResult,
   type WorkflowMembership,
 } from '../../shared/runSheet';
 import type { IpcMainInvokeEvent } from 'electron';
 import { getRunSheetSession, resolveRunSheet } from '../services/runSheet/runSheetService';
 import { projectFiles, broadcastProjectFileWrite } from '../services/projectFileAccess';
 import { sha256 } from '../services/ProjectFileService';
+import { HANDOFF_LIMIT } from '../../shared/commandCenterHandoff';
+import { slugify } from '../services/ActionPromptParser';
 import { z } from 'zod';
 import { listWindowsWithProject, resolveSenderRequestedWorkspace } from '../window/windowState';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
-import { readCheckLog, readProjectRunSheets, runSheetPathFor } from '../services/runSheet/runSheetDiscovery';
-import { parseRunSheet, moveRunSheetStep, assignRunSheetStep } from '@nimbalyst/runtime/core/runSheet';
+import {
+  readCheckLog,
+  readProjectRunSheets,
+  readWorkflowDrafts,
+  runSheetPathFor,
+  type RunSheetSessionRow,
+} from '../services/runSheet/runSheetDiscovery';
+import {
+  parseRunSheet,
+  moveRunSheetStep,
+  assignRunSheetStep,
+  writeRunSheetWorkflow,
+} from '@nimbalyst/runtime/core/runSheet';
 import * as path from 'node:path';
 
 function requireString(value: unknown, name: string): string {
@@ -120,20 +134,90 @@ const title = z
   .min(1)
   .max(160)
   .regex(/^[^\r\n\0]+$/);
+const draftFile = z.object({
+  file: z.string().regex(/^[^./\\\0][^/\\\0]*\.md$/),
+  markdown: moveRequest.shape.expected,
+});
 const createRequest = moveRequest.pick({ workspacePath: true, coordinatorSessionId: true }).extend({
   title,
   layout: workflowLayout,
   tasks: z
     .array(
       z.object({
-        id: z.string().regex(/^[-a-zA-Z0-9_]{1,64}$/),
+        id: z.string().regex(WORKFLOW_TASK_ID),
         title,
         sessionId: moveRequest.shape.coordinatorSessionId,
+        mode: z.enum(['continue', 'review']).default('continue'),
+        note: z.string().max(HANDOFF_LIMIT).default(''),
+        automatic: z.boolean().default(false),
+      }),
+    )
+    .min(2)
+    .max(100),
+  draft: draftFile.optional(),
+  template: draftFile.shape.markdown.optional(),
+});
+const saveDraftRequest = createRequest.omit({ coordinatorSessionId: true }).extend({
+  tasks: z
+    .array(
+      createRequest.shape.tasks.element.extend({
+        sessionId: z.string().regex(/^[^/\\\0]*$/),
       }),
     )
     .min(2)
     .max(100),
 });
+const startDraftRequest = moveRequest
+  .pick({ workspacePath: true })
+  .extend({ sessionId: moveRequest.shape.coordinatorSessionId, file: draftFile.shape.file });
+
+const BLANK_WORKFLOW =
+  '---\nrunSheet: {}\n---\n# New workflow\n\n```steps\nstages: [started, done]\nitems:\n  - id: step-1\n```\n';
+const DRAFT_CHANGED = 'This workflow changed in its file. Open it again before you save.';
+const isConflict = (error: unknown) =>
+  ['PROJECT_FILE_CONFLICT', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '');
+
+// The sheet parser drops a closing '#' from a heading and reads 'null' or '~'
+// as no title. Say so up front instead of failing the read-back check.
+function titleProblem(title: string, tasks: { title: string }[]) {
+  if (/(^|\s)#+$/.test(title)) return "The workflow name cannot end with ' #'. Remove the closing '#'.";
+  if (tasks.some((t) => t.title === 'null' || t.title === '~'))
+    return "A task title cannot be 'null' or '~'. Use a different title.";
+  return undefined;
+}
+
+// ProjectFileService expects an existing parent. Match sheet discovery's
+// no-symlink rule at each level before creating the next directory.
+async function ensureFolder(root: string, folder: string, allowed: () => boolean): Promise<boolean> {
+  let directory = await realpath(root);
+  for (const segment of folder.split('/')) {
+    directory = path.join(directory, segment);
+    try {
+      await mkdir(directory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    if ((await realpath(directory)) !== directory || !allowed()) return false;
+  }
+  return true;
+}
+
+async function writeNewSheet(
+  owner: RunSheetSessionRow,
+  workspacePath: string,
+  content: string,
+  allowed: () => boolean,
+): Promise<boolean> {
+  const root = owner.worktreePath || workspacePath;
+  if (!(await ensureFolder(root, RUN_SHEET_DIR, allowed))) return false;
+  const receipt = await projectFiles.write(root, {
+    actor: 'user',
+    label: 'Create workflow in Planning',
+    changes: [{ path: runSheetPathFor(owner, workspacePath), content, expectedSha256: null }],
+  });
+  broadcastProjectFileWrite(workspacePath, receipt);
+  return true;
+}
 
 // The renderer supplies task data only. Derive both the file path and the
 // prerequisites here so a break-off never becomes a required join by mistake.
@@ -144,13 +228,9 @@ async function createWorkflow(event: IpcMainInvokeEvent, raw: unknown): Promise<
     message: 'Check the workflow name, tasks and local session assignments.',
   };
   if (!parsed.success) return invalid;
-  const { workspacePath, coordinatorSessionId, title, layout, tasks } = parsed.data;
-  // The sheet parser drops a closing '#' from a heading and reads 'null' or '~'
-  // as no title. Say so up front instead of failing the read-back check.
-  if (/(^|\s)#+$/.test(title))
-    return { success: false, message: "The workflow name cannot end with ' #'. Remove the closing '#'." };
-  if (tasks.some((t) => t.title === 'null' || t.title === '~'))
-    return { success: false, message: "A task title cannot be 'null' or '~'. Use a different title." };
+  const { workspacePath, coordinatorSessionId, title, layout, tasks, draft, template } = parsed.data;
+  const named = titleProblem(title, tasks);
+  if (named) return { success: false, message: named };
   const allowed = () => resolveSenderRequestedWorkspace(event, workspacePath) === workspacePath;
   const nodes = workflowNodes(layout);
   if (!allowed() || nodes.length !== tasks.length || nodes.some((n, i) => n.id !== tasks[i].id)) return invalid;
@@ -173,19 +253,21 @@ async function createWorkflow(event: IpcMainInvokeEvent, raw: unknown): Promise<
       )
         return invalid;
     }
-    const items = tasks.map(({ id, title, sessionId }, i) => ({
-      id,
+    let base = template ?? BLANK_WORKFLOW;
+    if (draft) {
+      const current = (await readWorkflowDrafts(workspacePath)).drafts.find((d) => d.file === draft.file);
+      if (current?.markdown !== draft.markdown) return { success: false, message: DRAFT_CHANGED };
+      base = current.markdown;
+    }
+    const content = writeRunSheetWorkflow(base, {
       title,
-      owner: sessionId === owner.id ? 'this' : sessionId,
-      ...(nodes[i].parents.length ? { dependsOn: nodes[i].parents } : {}),
-    }));
-    const body = yaml.dump(
-      { stages: ['started', 'done'], items },
-      { lineWidth: -1, noRefs: true, forceQuotes: true },
-    );
-    const content = ['---', 'runSheet: {}', '---', '# ' + title, '', '```steps', body.trimEnd(), '```', ''].join(
-      '\n',
-    );
+      items: tasks.map(({ sessionId, ...task }, i) => ({
+        ...task,
+        owner: sessionId === owner.id ? 'this' : sessionId,
+        dependsOn: nodes[i].parents,
+      })),
+    });
+    if (!content) return invalid;
     const doc = parseRunSheet(content);
     if (
       !doc.isRunSheet ||
@@ -196,35 +278,95 @@ async function createWorkflow(event: IpcMainInvokeEvent, raw: unknown): Promise<
       !allowed()
     )
       return invalid;
-    const root = owner.worktreePath || workspacePath;
-    // ProjectFileService expects an existing parent. Match sheet discovery's
-    // no-symlink rule at each level before creating the next directory.
-    let directory = await realpath(root);
-    for (const segment of RUN_SHEET_DIR.split('/')) {
-      directory = path.join(directory, segment);
-      try {
-        await mkdir(directory);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      }
-      if ((await realpath(directory)) !== directory || !allowed()) return invalid;
-    }
-    const receipt = await projectFiles.write(root, {
-      actor: 'user',
-      label: 'Create workflow in Planning',
-      changes: [{ path: runSheetPathFor(owner, workspacePath), content, expectedSha256: null }],
-    });
-    broadcastProjectFileWrite(workspacePath, receipt);
+    if (!(await writeNewSheet(owner, workspacePath, content, allowed))) return invalid;
     return { success: true };
   } catch (error) {
-    const conflict = ['PROJECT_FILE_CONFLICT', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '');
     return {
       success: false,
-      message: conflict
+      message: isConflict(error)
         ? 'This session already has a sheet or unsaved changes. Choose a different coordinator.'
         : 'Could not create the sheet. Check the project and refresh before trying again.',
     };
   }
+}
+
+// Save builder work without a coordinator. Tasks may stay unassigned.
+async function saveDraft(event: IpcMainInvokeEvent, raw: unknown): Promise<SaveWorkflowDraftResult> {
+  const parsed = saveDraftRequest.safeParse(raw);
+  const invalid = { success: false as const, message: 'Check the workflow name and tasks. Nothing was saved.' };
+  if (!parsed.success) return invalid;
+  const { workspacePath, title, layout, tasks, draft, template } = parsed.data;
+  const named = titleProblem(title, tasks);
+  if (named) return { success: false, message: named };
+  const allowed = () => resolveSenderRequestedWorkspace(event, workspacePath) === workspacePath;
+  const nodes = workflowNodes(layout);
+  if (!allowed() || nodes.length !== tasks.length || nodes.some((n, i) => n.id !== tasks[i].id)) return invalid;
+  try {
+    const { drafts } = await readWorkflowDrafts(workspacePath);
+    if (draft && drafts.find((d) => d.file === draft.file)?.markdown !== draft.markdown)
+      return { success: false, message: DRAFT_CHANGED };
+    const items = tasks.map(({ sessionId, ...task }, i) => ({
+      ...task,
+      ...(sessionId ? { owner: sessionId } : {}),
+      dependsOn: nodes[i].parents,
+    }));
+    const markdown = writeRunSheetWorkflow(draft?.markdown ?? template ?? BLANK_WORKFLOW, {
+      title,
+      items,
+      layout: layoutToStore(layout, items),
+    });
+    if (!markdown || !(await ensureFolder(workspacePath, WORKFLOW_DRAFT_DIR, allowed))) return invalid;
+    // Never reuse a name, even one that holds an unrelated note.
+    const taken = new Set((await readdir(path.join(workspacePath, WORKFLOW_DRAFT_DIR))).map((n) => n.toLowerCase()));
+    const name = slugify(title).slice(0, 60);
+    let file = draft?.file ?? name + '.md';
+    for (let n = 2; !draft && taken.has(file); n += 1) file = name + '-' + n + '.md';
+    const receipt = await projectFiles.write(workspacePath, {
+      actor: 'user',
+      label: 'Save workflow',
+      changes: [
+        {
+          path: path.join(workspacePath, WORKFLOW_DRAFT_DIR, file),
+          content: markdown,
+          expectedSha256: draft ? sha256(draft.markdown) : null,
+        },
+      ],
+    });
+    broadcastProjectFileWrite(workspacePath, receipt);
+    return { success: true, draft: { file, markdown } };
+  } catch (error) {
+    if (!isConflict(error)) console.error('[runSheet] Failed to save workflow', error);
+    return {
+      success: false,
+      message: isConflict(error) ? DRAFT_CHANGED : 'Could not save the workflow. Try again.',
+    };
+  }
+}
+
+// The chat gets its own copy and coordinates it. The saved workflow stays unchanged.
+async function startDraft(event: IpcMainInvokeEvent, raw: unknown): Promise<MoveStepResult> {
+  const parsed = startDraftRequest.safeParse(raw);
+  const unavailable = { success: false as const, message: 'Session or workflow unavailable. Reopen the menu to refresh.' };
+  if (!parsed.success) return unavailable;
+  const { workspacePath, sessionId, file } = parsed.data;
+  const allowed = () => resolveSenderRequestedWorkspace(event, workspacePath) === workspacePath;
+  if (!allowed()) return unavailable;
+  try {
+    const owner = await getRunSheetSession(sessionId, workspacePath);
+    if (!owner || owner.id !== sessionId || owner.isArchived || owner.sessionType === 'workstream') return unavailable;
+    const draft = (await readWorkflowDrafts(workspacePath)).drafts.find((d) => d.file === file);
+    if (!draft || !allowed()) return unavailable;
+    if (!(await writeNewSheet(owner, workspacePath, draft.markdown, allowed))) return unavailable;
+  } catch (error) {
+    if (!isConflict(error)) console.error('[runSheet] Failed to start workflow', error);
+    return {
+      success: false,
+      message: isConflict(error)
+        ? 'This chat already has its own workflow. Start this one from another chat.'
+        : 'Could not start the workflow. Try again.',
+    };
+  }
+  return setMembership(event, { workspacePath, sessionId, coordinatorSessionId: sessionId });
 }
 
 const membershipRequest = moveRequest.pick({ workspacePath: true }).extend({
@@ -270,6 +412,8 @@ async function setMembership(event: IpcMainInvokeEvent, raw: unknown): Promise<M
 export function registerRunSheetHandlers(): void {
   safeHandle(RUN_SHEET_CHANNELS.setMembership, setMembership);
   safeHandle(RUN_SHEET_CHANNELS.createWorkflow, createWorkflow);
+  safeHandle(RUN_SHEET_CHANNELS.saveDraft, saveDraft);
+  safeHandle(RUN_SHEET_CHANNELS.startDraft, startDraft);
   const registerEdit = (channel: string, schema: z.ZodType<AssignStepRequest | MoveStepRequest>) => {
     safeHandle(channel, async (event, raw: unknown): Promise<MoveStepResult> => {
       const parsed = schema.safeParse(raw);

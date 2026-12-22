@@ -262,3 +262,24 @@ it('loads on demand, joins, switches and leaves for just this session, retaining
     vi.unstubAllGlobals();
   }
 });
+
+it('lists saved workflows and starts a copy in this chat', async () => {
+  const drafts = [{ file: 'bug-fix.md', markdown: '---\nrunSheet: {}\n---\n# Bug fix' }];
+  const invoke = vi.fn(async (channel: string, _request?: unknown) =>
+    channel === 'sessions:list'
+      ? { ...catalog(), runSheets: { sheets: [], incomplete: false, drafts } }
+      : { success: false, message: 'This chat already has its own workflow.' });
+  vi.stubGlobal('electronAPI', { invoke });
+  try {
+    render(<Provider store={createStore()}><SessionWorkflowPicker sessionId="chat" workspacePath="/project" /></Provider>);
+    fireEvent.click(screen.getByRole('button', { name: /^Session workflow/ }));
+    fireEvent.click(await screen.findByText('Bug fix'));
+    expect((await screen.findByRole('alert')).textContent).toContain('already has');
+    expect(invoke).toHaveBeenLastCalledWith('run-sheet:start-draft', {
+      workspacePath: '/project', sessionId: 'chat', file: 'bug-fix.md',
+    });
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+  }
+});

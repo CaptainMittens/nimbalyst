@@ -62,7 +62,7 @@ export interface ActionPromptParseResult {
 
 const COMBINING_DIACRITICAL_MARKS = /[̀-ͯ]/g;
 
-function slugify(label: string): string {
+export function slugify(label: string): string {
   return label
     .toLowerCase()
     .normalize('NFKD')

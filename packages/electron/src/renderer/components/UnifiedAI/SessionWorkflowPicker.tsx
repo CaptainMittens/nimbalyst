@@ -25,15 +25,18 @@ function WorkflowOptions({
   workspacePath,
   selected,
   choose,
+  start,
   onSelectedTitle,
 }: {
   workspacePath: string;
   selected?: string;
   choose: (id: string | null, title?: string) => void;
+  start: (file: string) => void;
   onSelectedTitle: (title: string) => void;
 }) {
   const store = useStore();
   const [choices, setChoices] = useState<{ id: string; title: string; owner: string }[]>([]);
+  const [drafts, setDrafts] = useState<{ file: string; title: string }[]>([]);
   const [notice, setNotice] = useState('Loading workflows…');
   const requestBuilder = useSetAtom(workflowBuilderRequestAtom);
   const setWindowMode = useSetAtom(setWindowModeAtom);
@@ -66,7 +69,12 @@ function WorkflowOptions({
           )
           .map((s) => [s.id, s])
       );
-      const { sheets, incomplete } = result.runSheets as ProjectRunSheets;
+      const { sheets, incomplete, drafts: saved = [] } = result.runSheets as ProjectRunSheets;
+      setDrafts(
+        saved
+          .map(({ file, markdown }) => ({ file, title: parseRunSheet(markdown).title || file }))
+          .sort((a, b) => a.title.localeCompare(b.title))
+      );
       const options = sheets
         .flatMap(({ coordinatorSessionId: id, markdown }) => {
           const owner = local.get(id);
@@ -83,7 +91,7 @@ function WorkflowOptions({
           ? 'Some workflows could not be read.'
           : selected && !joined
           ? 'The joined workflow is unavailable.'
-          : options.length
+          : options.length || saved.length
           ? ''
           : 'No saved workflows in this project.'
       );
@@ -156,6 +164,17 @@ function WorkflowOptions({
           </span>
         </DropDownItem>
       ))}
+      {drafts.map(({ file, title }) => (
+        <DropDownItem
+          key={file}
+          className={itemStyle}
+          title={title + ' · ' + file + ' · starts a copy in this chat'}
+          onClick={() => start(file)}
+        >
+          {title}
+          <span className="ml-2 text-nim-muted">Saved workflow</span>
+        </DropDownItem>
+      ))}
       {notice && (
         <p role="status" className="px-2 py-1 text-nim-muted">
           {notice}
@@ -187,13 +206,14 @@ export function SessionWorkflowPicker({ sessionId, workspacePath }: Props) {
       (coordinatorSessionId === (membership?.coordinatorSessionId ?? null) && title === membership?.title)
     )
       return;
+    await send(RUN_SHEET_CHANNELS.setMembership, { workspacePath, sessionId, coordinatorSessionId });
+  }
+
+  async function send(channel: string, request: object) {
+    setError('');
     setSaving(true);
     try {
-      const result: MoveStepResult = await window.electronAPI.invoke(RUN_SHEET_CHANNELS.setMembership, {
-        workspacePath,
-        sessionId,
-        coordinatorSessionId,
-      });
+      const result: MoveStepResult = await window.electronAPI.invoke(channel, request);
       if (!result.success) setError(result.message);
     } catch {
       setError('Could not save the workflow. Reopen the menu to try again.');
@@ -218,6 +238,7 @@ export function SessionWorkflowPicker({ sessionId, workspacePath }: Props) {
           workspacePath={workspacePath}
           selected={membership?.coordinatorSessionId}
           choose={choose}
+          start={(file) => send(RUN_SHEET_CHANNELS.startDraft, { workspacePath, sessionId, file })}
           onSelectedTitle={rememberTitle}
         />
       </DropDown>

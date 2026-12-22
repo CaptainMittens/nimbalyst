@@ -19,6 +19,8 @@ import {
   setStepChildDone,
   moveRunSheetStep,
   assignRunSheetStep,
+  readRunSheetWorkflow,
+  writeRunSheetWorkflow,
 } from '../runSheet';
 import type { RunSheetDoc } from '../runSheetTypes';
 
@@ -524,5 +526,80 @@ describe('scanMarkdownFences', () => {
       { language: 'ship', body: 'repos: []\n```', openLine: 0, bodyStartLine: 1, bodyEndLine: 3, closeLine: 3 },
       { language: 'decision', body: 'ask: Open?', openLine: 5, bodyStartLine: 6, bodyEndLine: 7, closeLine: null },
     ]);
+  });
+});
+
+describe('saved workflows', () => {
+  const SHEET = `---
+runSheet:
+  ask: [Direction]
+---
+# Feature
+
+Goal text.
+
+\`\`\`steps
+stages: [started, done]
+acceptedAt: done
+items:
+  # Agree this first
+  - id: scope
+    title: "01 · Scope"
+    stage: planned
+    steps:
+      - Record the result
+  - { id: build, title: Build, stage: planned, dependsOn: [scope] }
+\`\`\`
+
+## Notes
+
+# Not the title
+`;
+
+  it('saves every builder edit and leaves the rest of the sheet as written', () => {
+    for (const source of [SHEET, SHEET.replace(/\n/g, '\r\n')]) {
+      const { items } = readRunSheetWorkflow(source)!;
+      const edited = [
+        { ...items[0], owner: 'chat-1' },
+        { ...items[1], title: 'Build: part #1', mode: 'review' as const, note: 'Line one\nline two', automatic: true },
+        { id: 'step-3', title: 'true', dependsOn: ['build'], mode: 'continue' as const, note: '', automatic: false },
+      ];
+      const layout = [[{ independent: true, tasks: ['scope'] }]];
+      const saved = writeRunSheetWorkflow(source, { title: 'Renamed', items: edited, layout })!;
+      expect(readRunSheetWorkflow(saved)).toEqual({
+        title: 'Renamed', items: edited, layout: [[{ independent: 'true', tasks: ['scope'] }]],
+      });
+      expect(parseRunSheet(saved).steps[0].items[0]).toMatchObject({ stage: 'planned', steps: [{ title: 'Record the result' }] });
+      expect(saved).toContain('# Agree this first');
+      expect(saved.split('## Notes')[1]).toBe(source.split('## Notes')[1]);
+      expect(saved.split('# Renamed')[0]).toBe(source.split('# Feature')[0]);
+      expect(/[^\r]\n/.test(saved)).toBe(!source.includes('\r'));
+      const back = writeRunSheetWorkflow(saved, { title: 'Feature', items })!;
+      expect(readRunSheetWorkflow(back)).toEqual(readRunSheetWorkflow(source));
+    }
+  });
+
+  it('keeps handoff fields the builder does not show, helpers and blank lines in instructions', () => {
+    const source = SHEET.replace(
+      '    stage: planned\n    steps:',
+      '    owner: reviewer\n    collaborators: [sam]\n    handoff: { mode: continue, custom: keep } # why\n    steps:',
+    );
+    const { title, items } = readRunSheetWorkflow(source)!;
+    expect(writeRunSheetWorkflow(source, { title, items })).toMatch(/collaborators: .*sam[^]*mode: continue, custom: keep.*# why/);
+    for (const note of ['Check\n\n', '\n', ' lead', 'One\n\nTwo']) {
+      const edited = [{ ...items[0], note }, { ...items[1], note }];
+      const saved = writeRunSheetWorkflow(source, { title, items: edited })!;
+      expect(readRunSheetWorkflow(saved)?.items).toEqual(edited);
+      expect(saved).toContain('custom: keep');
+      expect(readRunSheetWorkflow(writeRunSheetWorkflow(saved, { title, items })!)?.items).toEqual(items);
+    }
+  });
+
+  it('refuses a sheet it cannot save completely', () => {
+    const { items } = readRunSheetWorkflow(SHEET)!;
+    const second = SHEET + '\n```steps\nstages: [done]\nitems: []\n```\n';
+    expect(writeRunSheetWorkflow(second, { title: 'Feature', items })).toBeNull();
+    expect(writeRunSheetWorkflow(SHEET, { title: 'Ends #', items })).toBeNull();
+    expect(readRunSheetWorkflow(SHEET.replace('id: build', 'id: scope'))).toBeNull();
   });
 });
