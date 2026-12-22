@@ -20,6 +20,7 @@ import {
 import { createServer, IncomingMessage, ServerResponse } from "http";
 import { parse as parseUrl } from "url";
 import { randomUUID } from "crypto";
+import { cancelOnDisconnect } from "./cancelOnDisconnect";
 import type { SuperProgressFile, SuperLearning } from "../../shared/types/superLoop";
 
 // ============================================================================
@@ -684,6 +685,7 @@ async function tryCreateSuperLoopProgressServer(port: number): Promise<any> {
             streamableMetadata = { transport, aiSessionId };
           }
 
+          cancelOnDisconnect(parsedBody, res, streamableMetadata.transport);
           try {
             await streamableMetadata.transport.handleRequest(
               req,

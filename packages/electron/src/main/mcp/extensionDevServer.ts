@@ -35,6 +35,7 @@ import { reuseOpenWorkspaceWindow } from "../window/reuseOpenWorkspaceWindow";
 import { getRestartSignalPath, getPackageRoot } from "../utils/appPaths";
 import { setActiveExtensionDevTools, type ExtensionDevToolHandlers } from "./mcpToolProxy";
 import { requireMcpAuth } from "./mcpAuth";
+import { cancelOnDisconnect } from "./cancelOnDisconnect";
 import { selectFocusedRestartSessions } from "./restartContinuationSelection";
 import { tailFile, grepTailFile } from "./logTail";
 import { app as electronApp } from "electron";
@@ -2969,6 +2970,7 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
             streamableMetadata = { transport, workspacePath };
           }
 
+          cancelOnDisconnect(parsedBody, res, streamableMetadata.transport);
           try {
             await streamableMetadata.transport.handleRequest(
               req,

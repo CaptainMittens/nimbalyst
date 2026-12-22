@@ -6,6 +6,7 @@ import { FIRST_PARTY_TOOL_TO_SERVER, MCP_CORE, MCP_EXTENSION_DEV, MCP_PROXY_TOOL
 import { extensionMcpToolFullName, sanitizeExtensionMcpToolName } from "@nimbalyst/runtime/ai/server/services/mcpTopology";
 import { activeExtensionDevTools, proxyToolSchemas, searchProxyCatalog, validateProxyArguments } from "./mcpToolProxy";
 import { connectMcpTransport } from "./connectMcpTransport";
+import { cancelOnDisconnect } from "./cancelOnDisconnect";
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
@@ -1289,6 +1290,7 @@ async function tryCreateServer(port: number): Promise<any> {
             streamableMetadata = { transport, nimbalystSessionId };
           }
 
+          cancelOnDisconnect(parsedBody, res, streamableMetadata.transport);
           try {
             await streamableMetadata.transport.handleRequest(
               req,
