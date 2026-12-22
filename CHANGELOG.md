@@ -25,14 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
-- Sign-in to a remote MCP server on another computer now needs an https address, and Settings says so when the address uses plain http
+- Sign-in to a remote MCP server now needs an https sign-in address, unless that address is on this computer, and Settings explains when sign-in stops for this reason
 - New Agent sessions start with the right pane open or closed as you last chose
 - Run Manager no longer requires developer mode
 - Claude Agent sessions that wait for your answer now free their memory after 5 minutes. The question stays open, and your answer continues the same conversation. Change the time in Settings > Agent Features.
 
 ### Fixed
 <!-- Bug fixes go here -->
-- Stopping an agent while it waits for your answer now also closes its waiting question
 - Claude Code chats now continue automatically when a resumed background agent finishes its work
 - Exporting an animation while it is still opening no longer saves an empty animation over your earlier export
 - An organization setup you discard with the header close no longer comes back the next time you open it when your account list finished loading just after the discard
