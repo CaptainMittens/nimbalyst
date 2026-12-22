@@ -101,17 +101,6 @@ async function getMetaSessionId(page: Page, workspaceId: string): Promise<string
 
 /**
  * Read the port of the shared MCP server from the test app.
- *
- * Args:
- *     page::Page
- *         The window of the test app.
- *
- * Returns:
- *     The port number.
- *
- * Throws:
- *     Error
- *         When the app reports no port.
  */
 async function getMcpServerPort(page: Page): Promise<number> {
   const result = await invokeElectron<{ success: boolean; port: number | null }>(
@@ -137,19 +126,6 @@ async function getMcpAuthToken(page: Page): Promise<string> {
 
 /**
  * Connect an MCP client to the meta-agent tools of one session.
- *
- * Args:
- *     port::number
- *         The port of the shared MCP server.
- *     sessionId::string
- *         The session that calls the tools.
- *     workspaceId::string
- *         The workspace folder of the session.
- *     authToken::string
- *         The per-launch bearer token.
- *
- * Returns:
- *     The connected client and its transport.
  */
 async function initializeMetaAgentMcp(port: number, sessionId: string, workspaceId: string, authToken: string): Promise<MetaAgentMcpClient> {
   // The meta-agent tools live on the shared server's `/mcp/host` endpoint.
@@ -287,10 +263,6 @@ async function createLinkedTestSession(options: {
 
 /**
  * Stand in for a live AskUserQuestion waiter, and keep the answer that it gets.
- *
- * Args:
- *     sessionId::string
- *         The session that waits for the answer.
  */
 async function registerAskUserQuestionFallback(sessionId: string): Promise<void> {
   const channel = `ask-user-question:${sessionId}`;
@@ -323,9 +295,6 @@ async function registerAskUserQuestionFallback(sessionId: string): Promise<void>
  *
  * `respond_to_prompt` answers a permission or plan prompt only through the
  * session's provider. A row from `test:insert-session` has none.
- *
- * Returns:
- *     The id of the new session.
  */
 async function createSessionWithProvider(): Promise<string> {
   const session = await invokeElectron<{ id: string }>(

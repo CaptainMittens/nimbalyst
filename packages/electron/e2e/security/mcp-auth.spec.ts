@@ -75,15 +75,6 @@ const INITIALIZE_PAYLOAD = {
 
 /**
  * Send one MCP `initialize` request to the shared server.
- *
- * Args:
- *     port::number
- *         The port of the shared MCP server.
- *     headers::Record<string, string>
- *         Extra request headers, for example `Authorization`.
- *
- * Returns:
- *     The HTTP response.
  */
 async function postInitialize(port: number, headers: Record<string, string>): Promise<Response> {
   // The `/mcp/host` endpoint takes sessionId and workspacePath on the URL when
