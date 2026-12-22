@@ -449,6 +449,8 @@ export class McpRemoteGateway {
     } catch (error) {
       // `server.close()` also closes the upstream connection, through `onclose`.
       void server.close().catch(() => undefined);
+      // The caller left during the wait: there is nobody to try another transport for.
+      if (res.destroyed) return false;
       // `sse-first` means try SSE, then Streamable HTTP, as mcp-remote does.
       if (route.descriptor.transportStrategy === 'sse-first' && !route.sseFirstFellBack) {
         route.sseFirstFellBack = true;

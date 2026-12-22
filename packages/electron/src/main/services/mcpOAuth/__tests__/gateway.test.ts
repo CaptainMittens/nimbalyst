@@ -623,16 +623,46 @@ describe('McpRemoteGateway security', () => {
     }
   });
 
+  it.each([
+    ['tries Streamable HTTP for a caller that still waits', 3000, 1],
+    ['sends nothing more for a caller that has left', 100, 0],
+  ])('when an sse-first server stays silent, %s', async (_what, callerWaitsMs, posts) => {
+    const methods: string[] = [];
+    const upstream = await startHttp((req, res) => {
+      methods.push(req.method ?? '');
+      if (req.method === 'POST') res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
+    });
+    try {
+      const streams = countStreams(upstream.server);
+      gateway = new McpRemoteGateway(manager, { sseConnectTimeoutMs: 500 });
+      const key = gateway.registerRoute(descriptorFor(`${upstream.base}/sse`, { requiresOAuth: false, transportStrategy: 'sse-first' }), 'sse');
+
+      const status = await fetch(`${gatewayBase}${GATEWAY_PATH_PREFIX}${key}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokenFor(key)}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'cli', version: '1' } } }),
+        signal: AbortSignal.timeout(callerWaitsMs),
+      }).then((response) => response.status, () => undefined);
+      await vi.waitFor(() => expect(streams.closed).toBeGreaterThanOrEqual(1), { timeout: 3000 });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+
+      expect(status).toBe(posts ? 200 : undefined);
+      expect(methods.filter((method) => method === 'POST')).toHaveLength(posts);
+    } finally {
+      await stopHttp(upstream.server);
+    }
+  });
+
   it('keeps an open SSE session working after the connection time limit has passed', async () => {
     const sse = await startSseServer({ ssePath: '/sse', authorizationServer: as1.base, acceptedTokens: () => as1.validAccessTokens });
     try {
-      gateway = new McpRemoteGateway(manager, { sseConnectTimeoutMs: 1000 });
+      gateway = new McpRemoteGateway(manager, { sseConnectTimeoutMs: 3000 });
       const descriptor = descriptorFor(sse.url);
       expect(await manager.authorize(descriptor, { timeoutMs: 5000 })).toEqual({ ok: true });
       const streams = countStreams(sse.server);
       const client = await connectClient(gateway.registerRoute(descriptor, 'sse'));
 
-      await new Promise((resolve) => setTimeout(resolve, 1200));
+      await new Promise((resolve) => setTimeout(resolve, 3200));
 
       expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['legacy-echo']);
       expect(streams).toEqual({ opened: 1, closed: 0 });
