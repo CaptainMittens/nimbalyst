@@ -312,21 +312,51 @@
     border-left-style: dashed;
   }
   & .wf-stage[data-stacked='true'] .wf-lane:last-child::before {
-    bottom: 50%;
+    bottom: auto;
+    height: 11px;
+  }
+  & .wf-stage[data-stacked='true'] .wf-kind {
+    position: relative;
+    line-height: 12px;
   }
   & .wf-stage[data-stacked='true'] .wf-kind::before {
     content: '';
     position: absolute;
     top: 50%;
-    left: -14px;
+    left: -21px;
     width: 15px;
     height: 10px;
     margin: -5px 0 0;
     background: currentColor;
     clip-path: polygon(0 40%, 55% 40%, 55% 0, 100% 50%, 55% 100%, 55% 60%, 0 60%);
   }
+  /* Required paths rejoin on the right: a stub per path, one rail and a bracket to the Join label. */
+  & .wf-stage[data-stacked='true']:has(.wf-tail) {
+    padding-right: 18px;
+  }
+  & .wf-stage[data-stacked='true']:has(.wf-tail)::after {
+    content: '';
+    position: absolute;
+    inset: auto 3px 0 50%;
+    height: 8px;
+    border: solid var(--path);
+    border-width: 0 2px 2px 0;
+    border-bottom-right-radius: 8px;
+  }
   & .wf-stage[data-stacked='true'] .wf-tail {
-    display: none;
+    position: absolute;
+    right: -15px;
+    bottom: 0;
+    width: 18px;
+    height: 36px;
+    border: solid var(--path);
+    border-width: 2px 2px 0 0;
+  }
+  & .wf-stage[data-stacked='true'] .wf-lane:has(.wf-tail) ~ .wf-lane::after {
+    content: '';
+    position: absolute;
+    inset: 0 -15px 0 auto;
+    border-left: 2px solid var(--path);
   }
   @container command-center (max-width:790px) {
     & .wf-grid {
