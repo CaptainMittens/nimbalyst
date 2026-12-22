@@ -4,17 +4,19 @@
  *
  * Checks beyond what the MCP SDK does on its own:
  *   - the authorization server metadata must name, as `issuer`, the URL it was
- *     fetched for (RFC 8414 section 3.3). The SDK binds to the discovery URL and
- *     deliberately does not check this.
+ *     fetched for (RFC 8414 section 3.3). The SDK's own check compares the text.
+ *     It accepts metadata without the trailing slash when the URL has one, but
+ *     refuses metadata with the slash when the URL has none. So it is switched
+ *     off below and `issuersMatch` checks every metadata document.
  *   - protected-resource metadata must describe this server (same origin, path
  *     at or above it).
  *   - every endpoint passes the no-downgrade rule.
  */
 import {
+  checkResourceAllowed,
   discoverOAuthServerInfo,
   extractResourceMetadataUrl,
-} from '@modelcontextprotocol/sdk/client/auth.js';
-import { checkResourceAllowed } from '@modelcontextprotocol/sdk/shared/auth-utils.js';
+} from '@modelcontextprotocol/client';
 import type { MCPRemoteConfigDescriptor } from '../MCPRemoteOAuth';
 import { assertNoDowngrade, assertNotRedirectedToPrivate, issuersMatch, sameOrigin } from './urlPolicy';
 import { McpOAuthError, type FetchLike, type PinnedAuthorizationServer } from './types';
@@ -47,12 +49,15 @@ export async function discoverForAuthorization(
   // The SDK reads a failed metadata request as "no metadata" and falls back to
   // default endpoints. Offline, that would pin made-up endpoints (and import
   // would trust them), so any request (or response body) that did not
-  // complete fails discovery. A clean 404 is still "no metadata".
+  // complete fails discovery. A clean 404 is still "no metadata". A 502 is
+  // not: it says nothing about whether the server publishes metadata.
   //
   // Every discovery request is also checked before it is sent: the SDK
   // fetches whatever authorization server the resource metadata names, and a
   // public server must not point it at the user's own machine or network.
   let requestFailed = false;
+  let authorizationServerAsked = false;
+  let badGateway = false;
   let refused: McpOAuthError | null = null;
   const trackingFetch: FetchLike = async (input, init) => {
     const target = typeof input === 'string' ? input : input.href;
@@ -72,6 +77,13 @@ export async function discoverForAuthorization(
       requestFailed = true;
       throw error;
     }
+    // The SDK asks for resource metadata first. From the first request for the
+    // authorization server's metadata on, every request serves that lookup,
+    // also a redirect to an address with another path.
+    authorizationServerAsked ||= /\/\.well-known\/(oauth-authorization-server|openid-configuration)/.test(new URL(target).pathname);
+    if (authorizationServerAsked && response.status === 502) {
+      badGateway = true;
+    }
     const nullBody = response.status === 204 || response.status === 304;
     return new Response(nullBody ? null : text, { status: response.status, statusText: response.statusText, headers: response.headers });
   };
@@ -81,6 +93,9 @@ export async function discoverForAuthorization(
     info = await discoverOAuthServerInfo(serverUrl, {
       resourceMetadataUrl: resourceMetadataUrl ? new URL(resourceMetadataUrl) : undefined,
       fetchFn: trackingFetch,
+      // Safe only because the `issuersMatch` check below runs before any use
+      // of the metadata.
+      skipIssuerMetadataValidation: true,
     });
   } catch (error) {
     if (refused) {
@@ -152,6 +167,9 @@ export async function discoverForAuthorization(
     // something we can pin.
     if (!sameOrigin(issuerUrl, serverUrl)) {
       throw new McpOAuthError('network', 'The authorization server does not publish OAuth metadata.');
+    }
+    if (badGateway) {
+      throw new McpOAuthError('network', 'The OAuth discovery documents could not be loaded.');
     }
     pinned = {
       issuer,

@@ -1,7 +1,7 @@
 // #1341: an interactive prompt blocks its MCP call for as long as the user
 // takes to answer. Claude Code's client arms an idle watchdog per call and
 // aborts when the server has sent neither a response nor a progress
-// notification for the idle window -- 300s for our `sse` servers:
+// notification for the idle window -- 300s for our HTTP servers:
 //
 //   MCP server "nimbalyst" tool "AskUserQuestion" sent no response or progress
 //   for 300s; aborting.

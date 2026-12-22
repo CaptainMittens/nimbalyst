@@ -3,21 +3,16 @@
  * This allows tools like Codex to use our MCP server via stdio
  */
 
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-  ErrorCode,
-  McpError
-} from '@modelcontextprotocol/sdk/types.js';
+import { ProtocolErrorCode, Server, type Tool } from '@modelcontextprotocol/server';
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+import { mcpProtocolError } from './mcpProtocolError';
 import { BrowserWindow } from 'electron';
 
 // Store document state
 let documentState: any = null;
 
 // Tool handlers - we'll need to import these from the main process
-const tools = [
+const tools: Tool[] = [
   {
     name: 'read_file',
     description: 'Read the contents of a file',
@@ -126,13 +121,13 @@ export async function startStdioMcpServer() {
   };
 
   // Register tool listing handler
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
+  server.setRequestHandler('tools/list', async () => {
     console.error('[MCP stdio] Listing tools');
     return { tools };
   });
 
   // Register tool call handler
-  server.setRequestHandler(CallToolRequestSchema, async (request: any) => {
+  server.setRequestHandler('tools/call', async (request) => {
     console.error('[MCP stdio] Tool call:', request.params.name);
 
     const { name, arguments: args } = request.params;
@@ -149,7 +144,7 @@ export async function startStdioMcpServer() {
       };
     } catch (error: any) {
       console.error('[MCP stdio] Tool error:', error);
-      throw new McpError(ErrorCode.InternalError, error.message);
+      throw mcpProtocolError(ProtocolErrorCode.InternalError, error.message);
     }
   });
 

@@ -5,9 +5,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { Provider, createStore } from 'jotai';
 import type { ModelSourceStatus } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
 import { ModelSelector } from '../ModelSelector';
+import { SettingsSidebar } from '../../Settings/SettingsSidebar';
+import { OpenCodeModelsSection } from '../../GlobalSettings/panels/OpenCodeModelsSection';
 import { AIInputControls } from '../AIInputControls';
 import { isOpenModelPickerShortcut } from '../AIInput';
-import { advancedSettingsAtom } from '../../../store/atoms/appSettings';
+import { advancedSettingsAtom, availableModelsAtom, setAIProviderSettingsAtom } from '../../../store/atoms/appSettings';
 import { settingAtom } from '../../../store/atoms/settingAtomFamily';
 import { modelCatalogChangeAtom, modelSourceStatusChangeAtom } from '../../../store/atoms/modelCatalogAtoms';
 import { store } from '@nimbalyst/runtime/store';
@@ -23,7 +25,8 @@ vi.mock('@nimbalyst/runtime/ui/icons/ProviderIcons', async (importOriginal) => (
   getProviderIcon: () => null,
 }));
 
-vi.mock('@nimbalyst/runtime/ai/server/types', () => ({
+vi.mock('@nimbalyst/runtime/ai/server/types', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@nimbalyst/runtime/ai/server/types')>(),
   isAgentProvider: () => false,
   shouldBlockStartedSessionProviderSwitch: () => false,
 }));
@@ -551,6 +554,201 @@ describe('model picker catalog freshness (#1895)', () => {
   const catalog = (name: string) => ({
     success: true,
     grouped: { 'antigravity-gemini-agent': [{ id: `antigravity-gemini-agent:${name}`, name, provider: 'antigravity-gemini-agent' }] },
+  });
+
+  const settings = (scope: 'application' | 'account' | 'project' = 'application', workspacePath?: string) => (
+    <SettingsSidebar
+      selectedCategory="notifications"
+      onSelectCategory={vi.fn()}
+      scope={scope}
+      workspacePath={workspacePath}
+      showDirectChatProviders={false}
+    />
+  );
+
+  it('scans from Application settings without a project and skips project-specific discovery', async () => {
+    const aiGetModels = vi.fn().mockResolvedValue({ ...catalog('Existing'), providers: { opencode: { enabled: true } } });
+    const aiGetAllModels = vi.fn().mockResolvedValue(catalog('Existing'));
+    const openCodeModelCatalogRefresh = vi.fn();
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true, value: { aiGetModels, aiGetAllModels, openCodeModelCatalogRefresh },
+    });
+    const view = renderModelSelector(settings('account'));
+    const scan = () => screen.queryByRole('button', { name: 'Detect & Add AI Models' });
+    expect(scan()).toBeNull();
+    view.rerender(settings('project', '/project'));
+    expect(scan()).toBeNull();
+    view.rerender(settings());
+    expect(aiGetModels).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Detect & Add AI Models' }));
+    await screen.findByText('No new models · 1 available');
+    expect(openCodeModelCatalogRefresh).not.toHaveBeenCalled();
+    expect(aiGetAllModels).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts new Settings models even when the chat allow-list stays unchanged', async () => {
+    const first = { provider: 'claude', id: 'claude:claude-mythos-a', name: 'Mythos A' };
+    const second = { provider: 'claude', id: 'claude:claude-mythos-b', name: 'Mythos B' };
+    const testStore = createStore();
+    testStore.set(setAIProviderSettingsAtom, { availableModels: { claude: [first] } });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true, value: {
+        aiGetModels: async () => ({ success: true, grouped: { claude: [first] } }),
+        aiGetAllModels: async () => ({ success: true, grouped: { claude: [first, second] } }),
+      },
+    });
+    renderModelSelector(settings(), true, testStore);
+    fireEvent.click(screen.getByRole('button', { name: 'Detect & Add AI Models' }));
+    await screen.findByText('Added 1 model · 1 available in chat');
+    expect(testStore.get(availableModelsAtom).claude).toEqual([first, second]);
+  });
+
+  it('reports a context update and refreshes the same selected model in chat', async () => {
+    const id = 'claude-code:custom/claude-mythos-5-2';
+    const row = (name: string, contextWindow: number) => ({
+      success: true, grouped: { 'claude-code': [{ id, name, contextWindow, provider: 'claude-code' }] },
+    });
+    const before = row('Mythos 5.2', 200_000);
+    const after = row('Mythos 5.2 (1M)', 1_000_000);
+    const aiGetModels = vi.fn().mockResolvedValue(before);
+    const aiGetAllModels = vi.fn(async () => {
+      aiGetModels.mockResolvedValue(after);
+      return after;
+    });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels, aiGetAllModels } });
+    const onModelChange = vi.fn();
+    renderModelSelector(<>
+      {settings()}
+      <ModelSelector currentModel={id} onModelChange={onModelChange} />
+    </>, true, createStore());
+    await waitFor(() => expect(screen.getByTestId('model-picker').textContent).toContain('Mythos 5.2'));
+    fireEvent.click(screen.getByRole('button', { name: 'Detect & Add AI Models' }));
+    await screen.findByText('Updated 1 context window · 1 available');
+    await waitFor(() => expect(screen.getByTestId('model-picker').textContent).toContain('Mythos 5.2 (1M)'));
+    expect(onModelChange).not.toHaveBeenCalled();
+  });
+
+  it('requests live discovery and identifies providers that fell back to cached results', async () => {
+    const aiGetAllModels = vi.fn().mockResolvedValue({
+      ...catalog('Existing'), scanWarnings: ['Claude Agent', 'Codex'],
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true, value: { aiGetModels: vi.fn().mockResolvedValue(catalog('Existing')), aiGetAllModels },
+    });
+    renderModelSelector(settings('application', '/project'));
+    fireEvent.click(screen.getByRole('button', { name: 'Detect & Add AI Models' }));
+    await waitFor(() => expect(aiGetAllModels).toHaveBeenCalledWith({ discover: true }));
+    await screen.findByText(/Claude Agent, Codex/);
+    expect(screen.getByRole('status').textContent).not.toContain('No new models');
+  });
+
+  it('updates Settings and the mounted picker without switching the session or exposing hidden choices in chat', async () => {
+    const before = catalog('Original');
+    const after = catalog('New model');
+    const aiGetModels = vi.fn().mockResolvedValue(before);
+    const testStore = createStore();
+    const aiGetAllModels = vi.fn(async () => {
+      aiGetModels.mockResolvedValue(after);
+      return { success: true, grouped: { ...after.grouped, lmstudio: [{ id: 'lmstudio:hidden' }] } };
+    });
+    const openCodeModelCatalogRefresh = vi.fn();
+    const onModelChange = vi.fn();
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true, value: { aiGetModels, aiGetAllModels, openCodeModelCatalogRefresh },
+    });
+    renderModelSelector(<>
+      {settings('application', '/project')}
+      <ModelSelector currentModel="antigravity-gemini-agent:Original" onModelChange={onModelChange} />
+    </>, true, testStore);
+    fireEvent.click(screen.getByTestId('model-picker'));
+    await screen.findByRole('button', { name: 'Original' });
+    fireEvent.click(screen.getByRole('button', { name: 'Detect & Add AI Models' }));
+    await screen.findByText('Added 1 model · 1 available');
+    expect(aiGetAllModels).toHaveBeenCalledTimes(1);
+    expect(testStore.get(availableModelsAtom).lmstudio).toEqual([{ id: 'lmstudio:hidden' }]);
+    expect(openCodeModelCatalogRefresh).not.toHaveBeenCalled();
+    await screen.findByRole('button', { name: 'New model' });
+    expect(screen.queryByRole('button', { name: 'Original' })).toBeNull();
+    expect(onModelChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Detect & Add AI Models' }));
+    await screen.findByText('No new models · 1 available in chat');
+  });
+
+  it('counts distinct models across providers after OpenCode discovery, excluding aliases and unavailable rows', async () => {
+    const aiGetModels = vi.fn().mockResolvedValueOnce({
+      success: true, providers: { opencode: { enabled: true } }, grouped: { lmstudio: [{ id: 'shared' }] },
+    }).mockResolvedValue({
+      success: true,
+      grouped: {
+        lmstudio: [{ id: 'shared' }],
+        opencode: [
+          { id: 'shared' }, { id: 'v2' }, { id: 'v2' },
+          { id: 'latest', resolvedModelId: 'v2' }, { id: 'offline', unavailable: true },
+        ],
+      },
+    });
+    const aiGetAllModels = vi.fn().mockResolvedValue(catalog('Existing'));
+    const openCodeModelCatalogGet = vi.fn().mockResolvedValue({
+      success: true, catalog: { cacheStatus: 'ready', refreshedAt: 1, models: [] },
+    });
+    const openCodeModelCatalogRefresh = vi.fn(async () => {
+      const next = { success: true, catalog: {
+        cacheStatus: 'ready', refreshedAt: 2, models: [{ id: 'opencode:v2', name: 'Version 2', provider: 'opencode' }],
+      } };
+      openCodeModelCatalogGet.mockResolvedValue(next);
+      return next;
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true, value: { aiGetModels, aiGetAllModels, openCodeModelCatalogRefresh, openCodeModelCatalogGet },
+    });
+    renderModelSelector(<>
+      {settings('application', '/project')}
+      <OpenCodeModelsSection
+        workspacePath="/project" selectedModelId="" hiddenModels={[]}
+        onSelectModel={vi.fn()} onVisibilityToggle={vi.fn()} onSetVisibilityForModels={vi.fn()}
+      />
+    </>);
+    await waitFor(() => expect(openCodeModelCatalogGet).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Detect & Add AI Models' }));
+    await screen.findByText('Added 2 models · 3 available');
+    await screen.findByRole('checkbox', { name: /Version 2/ });
+    expect(openCodeModelCatalogRefresh).toHaveBeenCalledBefore(aiGetAllModels);
+  });
+
+  it('only starts project discovery on request and continues when OpenCode fails', async () => {
+    const aiGetModels = vi.fn().mockResolvedValue({ ...catalog('Existing'), providers: { opencode: { enabled: true } } });
+    const aiGetAllModels = vi.fn().mockResolvedValue(catalog('Existing'));
+    let finish!: (value: unknown) => void;
+    const openCodeModelCatalogRefresh = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true, value: { aiGetModels, aiGetAllModels, openCodeModelCatalogRefresh },
+    });
+    renderModelSelector(settings('application', '/project'));
+    expect(aiGetModels).not.toHaveBeenCalled();
+    const button = screen.getByRole('button', { name: 'Detect & Add AI Models' });
+    fireEvent.click(button);
+    await waitFor(() => expect(openCodeModelCatalogRefresh).toHaveBeenCalledWith({ workspacePath: '/project' }));
+    fireEvent.click(button);
+    expect(openCodeModelCatalogRefresh).toHaveBeenCalledTimes(1);
+    finish({ success: false, error: 'Not connected' });
+    await screen.findByText(/OpenCode could not refresh/);
+    expect(aiGetAllModels).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('status').textContent).toContain('1 available');
+  });
+
+  it('allows retry after a failed scan and explains an empty catalog', async () => {
+    const aiGetModels = vi.fn().mockRejectedValueOnce(new Error('IPC unavailable'))
+      .mockResolvedValue({ success: true, grouped: {} });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true, value: { aiGetModels, aiGetAllModels: vi.fn().mockResolvedValue({ success: true, grouped: {} }) },
+    });
+    renderModelSelector(settings('application', '/project'));
+    const button = screen.getByRole('button', { name: 'Detect & Add AI Models' });
+    fireEvent.click(button);
+    await screen.findByText(/Could not detect models/);
+    fireEvent.click(button);
+    await screen.findByText(/No models found/);
+    expect(screen.queryByText(/Could not detect models/)).toBeNull();
   });
 
   it('re-reads the catalog when the menu opens', async () => {

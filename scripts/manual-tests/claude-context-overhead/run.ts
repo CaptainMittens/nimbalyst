@@ -30,7 +30,7 @@ interface EndpointDescriptor {
 }
 
 interface McpServerConfig {
-  type: "sse";
+  type: "http";
   url: string;
   headers: { Authorization: string };
 }
@@ -254,7 +254,7 @@ if (profile.coreMcp || profile.platformMcp || profile.extensionMcp) {
   )}&sessionId=${encodeURIComponent(sessionId)}`;
   const headers = { Authorization: `Bearer ${descriptor.token}` };
   const makeConfig = (port: number, endpoint: string): McpServerConfig => ({
-    type: "sse",
+    type: "http",
     url: `http://127.0.0.1:${port}${endpoint}?${query}`,
     headers,
   });

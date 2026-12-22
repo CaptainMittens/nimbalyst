@@ -231,7 +231,6 @@ import { takeLateAnswersForRunningTurn } from './services/ai/requestUserInputOrp
 import { ExtensionDevService } from './services/ExtensionDevService';
 import { MetaAgentService } from './services/MetaAgentService';
 import { notificationService } from './services/NotificationService';
-// SuperLoopProgressService import removed - server disabled (leaking into non-super-loop sessions)
 import { registerMockupHandlers } from './ipc/MockupHandlers';
 import { registerOffscreenEditorHandlers } from './ipc/OffscreenEditorHandlers';
 import { initVoiceModeService } from './services/voice/VoiceModeService';
@@ -2820,7 +2819,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     initDictationService();
     registerWalkthroughHandlers();
 
-    // Start MCP SSE server
+    // Start MCP server
     markStart('mcp-servers');
 
     // Generate the per-launch bearer token before any MCP server starts.
@@ -2848,7 +2847,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     try {
         const result = await startMcpHttpServer(3456);
         mcpHttpServer = result.httpServer;
-        logger.mcp.info('MCP SSE server started on port', result.port);
+        logger.mcp.info('MCP server started on port', result.port);
 
         // Store the actual port for providers to use
         (global as any).mcpServerPort = result.port;
@@ -2917,7 +2916,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
             );
         });
     } catch (error) {
-            logger.mcp.error('Failed to start MCP SSE server:', error);
+            logger.mcp.error('Failed to start MCP server:', error);
     }
 
     // Session metadata fns injection (MCP consolidation Phase 7: no standalone

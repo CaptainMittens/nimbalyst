@@ -34,6 +34,13 @@ export type InteractivePromptSettleReason =
   | 'user-responded'
   | 'client-abandoned'
   /**
+   * The app closed the `claude` process of a session that waited too long for
+   * the answer. The waiter comes down and nothing else changes: no tool result
+   * reaches the process, the card stays answerable and the session keeps its
+   * waiting marks. A late answer resumes the session (#1116).
+   */
+  | 'wait-released'
+  /**
    * The user started a new turn instead of answering. The question is closed
    * for good: no later answer can resume the session with it.
    */

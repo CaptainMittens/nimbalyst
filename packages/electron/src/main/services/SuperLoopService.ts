@@ -29,7 +29,7 @@ import {
   type SuperPhase,
   type SuperIteration,
 } from '../../shared/types/superLoop';
-import { SuperLoopProgressService } from './SuperLoopProgressService';
+import { registerSuperLoopSession, unregisterSuperLoopSession } from '../mcp/tools/superLoopProgressTool';
 
 const logger = log.scope('SuperLoopService');
 
@@ -559,25 +559,26 @@ export class SuperLoopService {
     // Generate the super loop prompt based on current phase
     const prompt = this.generateSuperLoopPrompt(phase);
 
-    // Register session with the progress service so the MCP tool can find the worktree path
-    const progressService = SuperLoopProgressService.getInstance();
-    progressService.registerSession(sessionId, runner.worktreePath);
+    // Give this session the progress tool before its agent starts
+    registerSuperLoopSession(sessionId, (progress) => this.writeProgressFile(runner.worktreePath, progress));
 
-    // Send the prompt to Claude Code
-    // This needs to be done via the renderer process which handles the AI communication
-    // We'll emit an event that the renderer can listen to and process
-    this.emitIterationPrompt(superLoopId, sessionId, prompt, runner.worktreePath, runner.workspaceId);
+    let result: { success: boolean };
+    try {
+      // Send the prompt to Claude Code
+      // This needs to be done via the renderer process which handles the AI communication
+      // We'll emit an event that the renderer can listen to and process
+      this.emitIterationPrompt(superLoopId, sessionId, prompt, runner.worktreePath, runner.workspaceId);
 
-    // Inject progress snapshot at START of iteration (after prompt is emitted so the
-    // snapshot messages don't exist when the renderer loads the session for ai:sendMessage)
-    await this.injectProgressSnapshot(sessionId, runner.worktreePath, 'iteration-start', iterationNumber, superLoopId);
+      // Inject progress snapshot at START of iteration (after prompt is emitted so the
+      // snapshot messages don't exist when the renderer loads the session for ai:sendMessage)
+      await this.injectProgressSnapshot(sessionId, runner.worktreePath, 'iteration-start', iterationNumber, superLoopId);
 
-    // Wait for the session to complete
-    // The renderer will call back when the session is done
-    const result = await this.waitForSessionComplete(sessionId);
-
-    // Unregister session from progress service
-    progressService.unregisterSession(sessionId);
+      // Wait for the session to complete
+      // The renderer will call back when the session is done
+      result = await this.waitForSessionComplete(sessionId);
+    } finally {
+      unregisterSuperLoopSession(sessionId);
+    }
 
     if (result.success) {
       // Inject progress snapshot at END of iteration
@@ -810,9 +811,8 @@ export class SuperLoopService {
 
   /**
    * Atomically write progress.json with backup.
-   * Public so SuperLoopProgressService can delegate writes from the MCP tool.
    */
-  async writeProgressFile(worktreePath: string, progress: SuperProgressFile): Promise<void> {
+  private async writeProgressFile(worktreePath: string, progress: SuperProgressFile): Promise<void> {
     const progressPath = path.join(worktreePath, '.superloop', 'progress.json');
     const tmpPath = progressPath + '.tmp';
     const backupPath = progressPath + '.bak';

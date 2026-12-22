@@ -24,6 +24,8 @@ export interface SessionMeta {
   agentRole?: AgentRole;
   /** Selected Harness role label, included only in Command Center snapshots. */
   harnessRole?: string;
+  /** Explicit workflow participation, independent of task assignments. */
+  workflowCoordinatorSessionId?: string;
   createdBySessionId?: string | null;
   workspaceId: string;
   worktreeId: string | null;

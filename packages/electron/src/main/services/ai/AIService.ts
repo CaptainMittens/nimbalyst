@@ -1,4 +1,5 @@
 import { reservePromptAnswer } from './PromptAnswerReservation';
+import { findPlanWaiter, PLAN_HAS_NO_WAITER } from './planAnswerWaiter';
 import { sessionInbox } from './sessionInboxService';
 import { resolveProviderApiKey } from './resolveProviderApiKey';
 import { SAVED_CREDENTIAL, withoutProviderConfigCredentials } from '../../../shared/providerCredentials';
@@ -110,6 +111,10 @@ import { dispatchQueuedPromptToClaudeCli } from './claudeCliQueueDispatch';
 import { publishQueuedPromptClaim } from './queuedPromptClaimEvents';
 import { broadcastStoppedPrompts } from './stopSessionQueuedWork';
 import { canDispatchIntoDrain, isLeadTurnPending } from './drainFollowUp';
+import { endReleasedWait, isWaitReleased } from './waitRelease';
+import { hasPersistedAskUserQuestion } from './questionTerminalResultLookup';
+import { configureLateAnswerWindow, resumeWithLateAskUserQuestionAnswer } from './requestUserInputOrphanedAnswer';
+import { wireWaitRelease } from './waitReleaseWiring';
 import { hasLiveInteractivePrompt } from '../../mcp/tools/interactivePromptLiveness';
 import { isCommitProposalInFlight } from '@nimbalyst/runtime/ai/server/commitProposalInFlight';
 import { deferInterruptDuringCommit, deferUserSendNowDuringCommit } from './commitInterruptDeferral';
@@ -265,6 +270,12 @@ export class AIService {
       this.cachedNormalizedProviderSettings = null;
       scheduleMobileSettingsSync();
     });
+
+    // A late answer from the phone starts its turn through the project window.
+    configureLateAnswerWindow((workspacePath) => findWindowByWorkspace(workspacePath));
+
+    // Close the process of a session that waits long on a question card.
+    wireWaitRelease();
 
     // Initialize SessionStateManager with the database worker
     // Import dynamically to avoid circular dependencies
@@ -566,9 +577,17 @@ export class AIService {
    * `running`, so the renderer's 15s processing reconcile puts the spinner back
    * a few seconds after every click. Clearing the state here means one click
    * always stops the session, whichever way the turn ended.
+   *
+   * A released session has no turn and no process. Its Stop ends the wait with one
+   * idle step and does nothing more.
+   *
+   * Args:
+   *     sessionId::string
+   *         The session that the user stopped.
    */
   private async forceSessionIdleOnCancel(sessionId: string): Promise<void> {
     try {
+      if (await endReleasedWait(sessionId)) return;
       const stateManager = getSessionStateManager();
       if (!shouldForceIdleOnCancel(stateManager.getSessionState(sessionId))) return;
       await stateManager.interruptSession(sessionId);
@@ -848,6 +867,14 @@ export class AIService {
       }
     }
 
+    // A refused plan answer is not saved, so the plan stays pending.
+    const planWaiter = promptType === 'exit_plan_mode_request'
+      ? findPlanWaiter(session.provider, sessionId, promptId)
+      : null;
+    if (promptType === 'exit_plan_mode_request' && !planWaiter) {
+      return { success: false, error: PLAN_HAS_NO_WAITER };
+    }
+
     if (promptType === 'permission_request' || promptType === 'ask_user_question_request') {
       const answer = promptType === 'permission_request' ? response : { answers: response.answers ?? response, cancelled: response.cancelled === true };
       if (!reservePromptAnswer(sessionId, promptType === 'permission_request' ? 'permission' : 'question', promptId, answer)) return { success: false, error: 'This prompt was already answered or delivery is unknown.' };
@@ -908,16 +935,7 @@ export class AIService {
         ? provider.resolveAskUserQuestion(promptId, response.answers || response, sessionId, respondedBy)
         : false;
 
-      const { rows: askRequestRows } = await database.query<{ id: string }>(
-        `SELECT id
-         FROM ai_agent_messages
-         WHERE session_id = $1
-           AND content LIKE '%"type":"ask_user_question_request"%'
-           AND content LIKE $2
-         LIMIT 1`,
-        [sessionId, `%"questionId":"${promptId}"%`]
-      );
-      const hasPersistedQuestionRequest = askRequestRows.length > 0;
+      const hasPersistedQuestion = await hasPersistedAskUserQuestion(sessionId, promptId);
 
       const askUserQuestionChannel = `ask-user-question-response:${sessionId}:${promptId}`;
       const hasAskUserQuestionWaiter = ipcMain.listenerCount(askUserQuestionChannel) > 0;
@@ -943,21 +961,39 @@ export class AIService {
         });
       }
 
-      return resolved || hasAskUserQuestionWaiter || hasSessionFallbackWaiter || hasPersistedQuestionRequest
+      // A question that no live waiter holds (its Claude Code process was released
+      // while it waited) gets the answer as one new turn. Only `claude-code` does this,
+      // and only for a question with a saved call row. An unknown id stays "not found".
+      if (
+        !resolved && !hasAskUserQuestionWaiter && !hasSessionFallbackWaiter
+        && hasPersistedQuestion && !response.cancelled && session.provider === 'claude-code'
+      ) {
+        const outcome = await resumeWithLateAskUserQuestionAnswer({
+          sessionId,
+          questionId: promptId,
+          answers: response.answers || response,
+          session,
+        });
+        return outcome === 'already-answered'
+          ? { success: false, error: 'Question already answered' }
+          : { success: true };
+      }
+
+      // A cancel that no live waiter took ends the wait of a released session.
+      // It does nothing for a session with no release mark or for an unknown id.
+      if (
+        !resolved && !hasAskUserQuestionWaiter && !hasSessionFallbackWaiter
+        && hasPersistedQuestion && response.cancelled
+      ) {
+        await endReleasedWait(sessionId);
+      }
+
+      return resolved || hasAskUserQuestionWaiter || hasSessionFallbackWaiter || hasPersistedQuestion
         ? { success: true }
         : { success: false, error: 'Question not found' };
     }
 
-    const provider = ProviderFactory.getProvider(session.provider as AIProviderType, sessionId);
-    if (!provider) {
-      return { success: false, error: 'Provider not found' };
-    }
-
-    if (typeof (provider as any).resolveExitPlanModeConfirmation !== 'function') {
-      return { success: false, error: 'Provider does not support ExitPlanMode responses' };
-    }
-
-    (provider as any).resolveExitPlanModeConfirmation(promptId, response, sessionId, respondedBy);
+    planWaiter?.resolveExitPlanModeConfirmation(promptId, response, sessionId, respondedBy);
     if (response.approved) {
       await AISessionsRepository.updateMetadata(sessionId, { mode: 'agent' });
     }
@@ -1243,7 +1279,7 @@ export class AIService {
       resolveLiveWindow: findWindowByWorkspace,
       resolveSessionTitle: async (id) => (await AISessionsRepository.get(id))?.title ?? undefined,
       canBypassChainGuard: () => canDispatchIntoDrain(sessionId),
-      isLeadTurnPending: () => isLeadTurnPending(sessionId),
+      isLeadTurnPending: () => isLeadTurnPending(sessionId) || isWaitReleased(sessionId),
       onAfterSettled: async () => {
         try {
           const { AISessionsRepository } = await import('@nimbalyst/runtime/storage/repositories/AISessionsRepository');

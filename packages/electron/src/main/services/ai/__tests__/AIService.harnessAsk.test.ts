@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 /**
  * A harness ask needs a person. An agent answers prompts through the shared
@@ -11,11 +11,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  * `getPendingPromptReason` in later tasks; this test only needs the shape.
  */
 
-const { getProvider, reservePromptAnswer, dbQuery, getSession } = vi.hoisted(() => ({
+const { getProvider, reservePromptAnswer, dbQuery, getSession, lateAnswer, endWait, listenerCount } = vi.hoisted(() => ({
   getProvider: vi.fn(),
   reservePromptAnswer: vi.fn(() => true),
-  dbQuery: vi.fn(async () => ({ rows: [] })),
+  dbQuery: vi.fn(async (_sql: string, _params?: unknown[]): Promise<{ rows: Array<{ content: string }> }> => ({ rows: [] })),
   getSession: vi.fn(),
+  lateAnswer: vi.fn(async () => 'resumed'),
+  endWait: vi.fn(async (_id: string) => true),
+  listenerCount: vi.fn((_channel: string) => 0),
 }));
 
 // Import-cost trims, copied from aiServiceIpcChannels.test.ts. The method under
@@ -23,7 +26,7 @@ const { getProvider, reservePromptAnswer, dbQuery, getSession } = vi.hoisted(() 
 vi.mock('electron', async () => ({
   app: (await import('../../../../../test-stubs/privateUserData')).testApp,
   BrowserWindow: { getAllWindows: () => [] },
-  ipcMain: { on: vi.fn(), handle: vi.fn(), listenerCount: () => 0, emit: vi.fn() },
+  ipcMain: { on: vi.fn(), handle: vi.fn(), listenerCount, emit: vi.fn() },
 }));
 vi.mock('../../../utils/ipcRegistry', () => ({
   safeHandle: () => {},
@@ -64,6 +67,16 @@ vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
 }));
 vi.mock('../PromptAnswerReservation', () => ({ reservePromptAnswer }));
 vi.mock('../../../database/PGLiteDatabaseWorker', () => ({ database: { query: dbQuery } }));
+
+vi.mock('../requestUserInputOrphanedAnswer', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../requestUserInputOrphanedAnswer')>()),
+  resumeWithLateAskUserQuestionAnswer: lateAnswer,
+}));
+
+vi.mock('../waitRelease', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../waitRelease')>()),
+  endReleasedWait: endWait,
+}));
 
 import { AIService } from '../AIService';
 
@@ -126,5 +139,138 @@ describe('respondToInteractivePrompt and a harness ask', () => {
 
     expect(reservePromptAnswer).not.toHaveBeenCalled();
     expect(dbQuery).not.toHaveBeenCalled();
+  });
+});
+
+describe('respondToInteractivePrompt and a plan approval', () => {
+  const approve = () => AIService.prototype.respondToInteractivePrompt.call({}, {
+    sessionId: SESSION_ID, promptId: PROMPT_ID, promptType: 'exit_plan_mode_request',
+    response: { approved: true }, respondedBy: 'desktop',
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getSession.mockResolvedValue({ id: SESSION_ID, provider: 'claude-code' });
+  });
+
+  // A saved answer hides the prompt, so a refused one must save nothing.
+  it.each([
+    ['no provider is running', null],
+    ['the provider takes no plan answers', {}],
+    ['the agent stopped and no longer waits', { hasPendingExitPlanModeConfirmation: () => false, resolveExitPlanModeConfirmation: vi.fn() }],
+  ])('saves nothing when %s, so the plan stays pending', async (_label, provider) => {
+    getProvider.mockReturnValue(provider);
+
+    expect(await approve()).toEqual({ success: false, error: expect.stringContaining('no longer waits for this plan') });
+
+    expect(dbQuery).not.toHaveBeenCalled();
+  });
+
+  it('saves and delivers the approval when the agent waits for it', async () => {
+    const resolveExitPlanModeConfirmation = vi.fn();
+    getProvider.mockReturnValue({ hasPendingExitPlanModeConfirmation: (id: string) => id === PROMPT_ID, resolveExitPlanModeConfirmation });
+
+    expect(await approve()).toEqual({ success: true });
+
+    expect(dbQuery).toHaveBeenCalledOnce();
+    expect(resolveExitPlanModeConfirmation).toHaveBeenCalledExactlyOnceWith(PROMPT_ID, { approved: true }, SESSION_ID, 'desktop');
+  });
+});
+
+/** The raw `claude-code` assistant row that production saves for an AskUserQuestion call. */
+const QUESTION_ROW = {
+  content: JSON.stringify({
+    type: 'assistant',
+    message: {
+      id: 'msg_1',
+      type: 'message',
+      role: 'assistant',
+      model: 'claude-opus-5-5',
+      content: [{
+        type: 'tool_use',
+        id: PROMPT_ID,
+        name: 'mcp__nimbalyst__AskUserQuestion',
+        input: { questions: [{ question: 'Q', header: 'Next step', multiSelect: false, options: [] }] },
+      }],
+    },
+  }),
+};
+
+/** Returns the saved rows that hold every LIKE pattern of a SELECT, as the database does. */
+function selectLike(sql: string, params: unknown[] = [], saved: Array<{ content: string }>) {
+  if (!sql.trim().startsWith('SELECT')) return [];
+  const patterns = [...sql.matchAll(/LIKE '([^']*)'/g)].map((match) => match[1]!)
+    .concat(params.filter((param): param is string => typeof param === 'string' && param.includes('%')));
+  return saved.filter((row) => patterns.every((pattern) => pattern.split('%').every((part) => row.content.includes(part))));
+}
+
+describe('respondToInteractivePrompt and a question with no live waiter', () => {
+  const answer = (response: Record<string, unknown> = { answers: { Q: 'A' } }) => AIService.prototype.respondToInteractivePrompt.call({}, {
+    sessionId: SESSION_ID, promptId: PROMPT_ID, promptType: 'ask_user_question_request',
+    response, respondedBy: 'desktop',
+  });
+  const cancelled = { answers: {}, cancelled: true };
+  let savedRows: Array<{ content: string }> = [];
+  beforeEach(() => {
+    vi.clearAllMocks();
+    listenerCount.mockReturnValue(0);
+    reservePromptAnswer.mockReturnValue(true);
+    getSession.mockResolvedValue({ id: SESSION_ID, provider: 'claude-code', workspacePath: '/ws' });
+    getProvider.mockReturnValue({});
+    savedRows = [QUESTION_ROW];
+    dbQuery.mockImplementation(async (sql: string, params?: unknown[]) => ({ rows: selectLike(sql, params, savedRows) }));
+  });
+  afterEach(() => { dbQuery.mockReset(); dbQuery.mockResolvedValue({ rows: [] }); });
+
+  it('starts the session again with the answer of a parent session', async () => { // spec test 9
+    expect(await answer()).toEqual({ success: true });
+    expect(lateAnswer.mock.calls).toEqual([[{
+      sessionId: SESSION_ID, questionId: PROMPT_ID, answers: { Q: 'A' },
+      session: expect.objectContaining({ provider: 'claude-code', workspacePath: '/ws' }),
+    }]]);
+  });
+
+  it('keeps Question not found for an id with no saved question row', async () => {
+    savedRows = [];
+    expect(await answer()).toEqual({ success: false, error: 'Question not found' });
+    expect(lateAnswer).not.toHaveBeenCalled();
+  });
+
+  it('refuses an answer to a question that has its final result', async () => {
+    lateAnswer.mockResolvedValueOnce('already-answered');
+    expect(await answer()).toEqual({ success: false, error: 'Question already answered' });
+  });
+
+  it('starts no late-answer turn for a session of another provider', async () => { // spec rule 1
+    getSession.mockResolvedValue({ id: SESSION_ID, provider: 'openai-codex', workspacePath: '/ws' });
+    await answer();
+    expect(lateAnswer).not.toHaveBeenCalled();
+  });
+
+  it('ends the released wait when a parent session cancels a question with a saved row', async () => {
+    expect(await answer(cancelled)).toEqual({ success: true });
+    expect(endWait).toHaveBeenCalledExactlyOnceWith(SESSION_ID);
+    expect(lateAnswer).not.toHaveBeenCalled();
+  });
+
+  it('does not end the wait for a cancel of an id with no saved question row', async () => {
+    savedRows = [];
+    expect(await answer(cancelled)).toEqual({ success: false, error: 'Question not found' });
+    expect(endWait).not.toHaveBeenCalled();
+  });
+
+  it('does not end the wait for an answer that is not cancelled, on a session of another provider', async () => {
+    getSession.mockResolvedValue({ id: SESSION_ID, provider: 'openai-codex', workspacePath: '/ws' });
+    expect(await answer()).toEqual({ success: true });
+    expect(endWait).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an answer waiter', `ask-user-question-response:${SESSION_ID}:${PROMPT_ID}`],
+    ['a session fallback waiter', `ask-user-question:${SESSION_ID}`],
+  ])('does not end the wait when %s took the cancel', async (_label, channel) => {
+    listenerCount.mockImplementation((name: string) => (name === channel ? 1 : 0));
+    expect(await answer(cancelled)).toEqual({ success: true });
+    expect(endWait).not.toHaveBeenCalled();
   });
 });

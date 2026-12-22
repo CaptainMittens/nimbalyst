@@ -1,6 +1,5 @@
 import { expect, test, type ElectronApplication } from '@playwright/test';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createTempWorkspace, launchElectronApp, waitForAppReady } from '../helpers';
@@ -64,7 +63,7 @@ test('renders an extension tool widget and returns the submitted answer through 
 
   const url = new URL(`http://127.0.0.1:${port}/mcp/ext/${shortName}`);
   url.search = new URLSearchParams({ sessionId, workspacePath: workspace }).toString();
-  const transport = new SSEClientTransport(url, { requestInit: { headers: { Authorization: `Bearer ${token}` } } });
+  const transport = new StreamableHTTPClientTransport(url, { requestInit: { headers: { Authorization: `Bearer ${token}` } } });
   const client = new Client({ name: 'transcript-tools-e2e', version: '1.0.0' });
   await client.connect(transport);
   try {
@@ -76,7 +75,7 @@ test('renders an extension tool widget and returns the submitted answer through 
     // Keep the response observable even if the widget never renders.
     const answerPromise = client.callTool({
       name: toolName('choose'), arguments: { label: 'second' }, _meta: { 'claudecode/toolUseId': callId('choose') },
-    }, undefined, { timeout: 12_000 }).then(result => ({ result }), (error: unknown) => ({ error }));
+    }, { timeout: 12_000 }).then(result => ({ result }), (error: unknown) => ({ error }));
     const approve = page.getByRole('button', { name: 'Approve second', exact: true });
     await Promise.race([
       expect(approve).toBeEnabled({ timeout: 5_000 }),

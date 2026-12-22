@@ -4,13 +4,7 @@
  * Nimbalyst coding agent today, the voice bridge later, or a third-party agent)
  * gets the same surface.
  */
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-  ErrorCode,
-  McpError,
-} from '@modelcontextprotocol/sdk/types.js';
+import { Server, ProtocolError, ProtocolErrorCode, type Tool } from '@modelcontextprotocol/server';
 import type { MemoryEngine } from '../engine.js';
 import { buildProjectSearchResponse, buildPublicEngineStatus } from '../searchResponse.js';
 
@@ -105,29 +99,34 @@ function jsonResult(data: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
 }
 
+/** Clients already receive the SDK v1 `MCP error <code>: ` prefix in the message; v2 no longer adds it. */
+function protocolError(code: ProtocolErrorCode, message: string): ProtocolError {
+  return new ProtocolError(code, `MCP error ${code}: ${message}`);
+}
+
 export function createMcpServer(engine: MemoryEngine): Server {
   const server = new Server(
     { name: 'nimbalyst-memory-engine', version: '0.1.0' },
     { capabilities: { tools: {} } }
   );
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS as unknown as object[] }));
+  server.setRequestHandler('tools/list', async () => ({ tools: TOOLS as unknown as Tool[] }));
 
-  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+  server.setRequestHandler('tools/call', async (req) => {
     const { name } = req.params;
     const args = (req.params.arguments ?? {}) as Record<string, unknown>;
     try {
       switch (name) {
         case 'search_project_knowledge': {
           const query = String(args.query ?? '');
-          if (!query) throw new McpError(ErrorCode.InvalidParams, 'query is required');
+          if (!query) throw protocolError(ProtocolErrorCode.InvalidParams, 'query is required');
           const k = typeof args.k === 'number' ? args.k : 5;
           const chunks = await engine.search(query, k);
           return jsonResult(buildProjectSearchResponse(chunks, engine.status().retrieval));
         }
         case 'expand': {
           const sourcePath = String(args.sourcePath ?? '');
-          if (!sourcePath) throw new McpError(ErrorCode.InvalidParams, 'sourcePath is required');
+          if (!sourcePath) throw protocolError(ProtocolErrorCode.InvalidParams, 'sourcePath is required');
           const headingPath = Array.isArray(args.headingPath)
             ? (args.headingPath as unknown[]).map(String)
             : [];
@@ -135,12 +134,12 @@ export function createMcpServer(engine: MemoryEngine): Server {
         }
         case 'read_doc': {
           const p = String(args.path ?? '');
-          if (!p) throw new McpError(ErrorCode.InvalidParams, 'path is required');
+          if (!p) throw protocolError(ProtocolErrorCode.InvalidParams, 'path is required');
           return jsonResult(await engine.readDoc(p));
         }
         case 'remember': {
           const text = String(args.text ?? '');
-          if (!text) throw new McpError(ErrorCode.InvalidParams, 'text is required');
+          if (!text) throw protocolError(ProtocolErrorCode.InvalidParams, 'text is required');
           const written = await engine.remember({
             text,
             category: args.category != null ? String(args.category) : null,
@@ -166,10 +165,10 @@ export function createMcpServer(engine: MemoryEngine): Server {
           return jsonResult(buildPublicEngineStatus(engine.status()));
         }
         default:
-          throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
+          throw protocolError(ProtocolErrorCode.MethodNotFound, `Unknown tool: ${name}`);
       }
     } catch (err) {
-      if (err instanceof McpError) throw err;
+      if (err instanceof ProtocolError) throw err;
       const message = err instanceof Error ? err.message : String(err);
       return { content: [{ type: 'text' as const, text: `Error: ${message}` }], isError: true };
     }

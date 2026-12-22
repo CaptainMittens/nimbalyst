@@ -107,8 +107,11 @@ import { registerInteractivePromptHandlers } from '../ipc/registerInteractivePro
 import { registerTurnControlHandlers } from '../ipc/registerTurnControlHandlers';
 import { registerSettingsHandlers } from '../ipc/registerSettingsHandlers';
 import { registerModelHandlers } from '../ipc/registerModelHandlers';
+import { getProviderCredentials } from '../../credentials/providerCredentials';
+import * as claudeDiscovery from '../claudeModelDiscovery';
 import { registerProjectSettingsHandlers } from '../ipc/registerProjectSettingsHandlers';
 import { registerExtensionChatHandlers } from '../ipc/registerExtensionChatHandlers';
+import { ClaudeProvider } from '@nimbalyst/runtime/ai/server/providers/ClaudeProvider';
 import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
 import { OpenAICompatibleProvider } from '@nimbalyst/runtime/ai/server/providers/OpenAICompatibleProvider';
 import { LMSTUDIO_DEFAULT_BASE_URL } from '@nimbalyst/runtime/ai/server/providers/lmStudioDefaults';
@@ -123,7 +126,6 @@ import type { AIModel } from '@nimbalyst/runtime/ai/server/types';
 import type { ProviderConfig } from '../../../../shared/settings/keys';
 import { createModelCatalogSettingsHooks } from '../modelCatalogSettings';
 import type { ModelChecksDeps } from '../modelChecks';
-import { getProviderCredentials } from '../../credentials/providerCredentials';
 import { windows, windowStates } from '../../../window/windowState';
 import type { AIServiceContext } from '../ipc/AIServiceContext';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
@@ -283,6 +285,51 @@ const REGISTRARS: Record<string, (ctx: AIServiceContext) => void> = {
 describe('AIService IPC registrars', () => {
   beforeEach(() => {
     registered.length = 0;
+  });
+
+  it('only scans Claude on request and shares new models between Settings and the filtered chat catalog', async () => {
+    const credentials = vi.spyOn(getProviderCredentials(), 'availableKeys').mockReturnValue({ anthropic: 'test-key' });
+    const discover = vi.spyOn(claudeDiscovery, 'discoverClaudeModels').mockImplementation(async provider =>
+      ['a', 'b'].map(name => ({
+        provider, name, id: provider === 'claude' ? 'claude:claude-mythos-' + name : 'claude-code:custom/claude-mythos-' + name,
+      })));
+    const measure = vi.spyOn(claudeDiscovery, 'discoverClaudeWindows').mockResolvedValue(
+      new Map([['claude-mythos-a', 1_000_000], ['claude-mythos-b', 200_000]]));
+    // The model detection of Claude Chat would call the real API with the test key.
+    const chatList = vi.spyOn(ClaudeProvider, 'getModels').mockResolvedValue([]);
+    const settings = {
+      claude: { enabled: true }, 'claude-code': { enabled: true, hiddenModels: ['claude-code:custom/claude-mythos-b'] },
+      'antigravity-gemini-agent': { enabled: false }, 'cursor-agent': { enabled: false }, 'grok-build': { enabled: false },
+    };
+    try {
+      registerModelHandlers({ getNormalizedProviderSettings: () => settings } as unknown as AIServiceContext);
+      const all = handlers.get('ai:getAllModels')!;
+      const event = { sender: senderWindow.webContents };
+      await all(event);
+      expect(discover).not.toHaveBeenCalled();
+      expect(measure).not.toHaveBeenCalled();
+      const scan = await all(event, { discover: true });
+      expect(discover).toHaveBeenCalledWith('claude', 'test-key');
+      expect(discover).toHaveBeenCalledWith('claude-code', undefined);
+      expect(scan.scanWarnings).toEqual([]);
+      for (const provider of ['claude', 'claude-code']) {
+        expect(scan.grouped[provider].filter((m: { id: string }) => m.id.includes('mythos-'))).toHaveLength(2);
+      }
+      const chat = await handlers.get('ai:getModels')!(event);
+      const measured = expect.objectContaining({ id: 'claude-code:custom/claude-mythos-a', name: 'a (1M)', contextWindow: 1_000_000 });
+      expect(scan.grouped['claude-code']).toContainEqual(measured);
+      expect(chat.grouped['claude-code']).toContainEqual(measured);
+      expect(measure).toHaveBeenCalledTimes(1);
+      expect(chat.grouped['claude-code']).not.toContainEqual(expect.objectContaining({ id: 'claude-code:custom/claude-mythos-b' }));
+      expect(discover).toHaveBeenCalledTimes(2);
+    } finally {
+      ModelRegistry.clearCache();
+      ModelRegistry.resetClaudeScansForTests();
+      chatList.mockRestore();
+      discover.mockRestore();
+      measure.mockRestore();
+      credentials.mockRestore();
+    }
   });
 
   it('starts each extension prompt with the concrete model from that run, including when only the model is set', async () => {
@@ -734,6 +781,23 @@ describe('model catalog handlers', () => {
     expect(response.success).toBe(true);
     expect(clearCache).not.toHaveBeenCalled();
     expect(getAllModels).toHaveBeenCalledTimes(1);
+  });
+
+  // "Detect & Add AI Models" is a click too, so it checks while the automatic checks are off
+  // (this setup turns them off). A provider that fails still serves its saved list, and only
+  // its status tells the button about the failure.
+  it('ai:getAllModels with discover: true checks the sources, clears nothing, and names a failed one', async () => {
+    const clearCache = vi.spyOn(ModelRegistry, 'clearCache').mockImplementation(() => undefined);
+    const getAllModels = vi.spyOn(ModelRegistry, 'getAllModels').mockResolvedValue([]);
+    const detect = vi.fn(async () => { throw new Error('offline'); });
+    registerDetectionSource('claude-code', () => ({ provider: 'claude-code', getCacheKey: () => 'k', detect }));
+
+    const response = await handlers.get('ai:getAllModels')!({ sender: {} }, { discover: true });
+
+    expect(clearCache).not.toHaveBeenCalled();
+    expect(detect).toHaveBeenCalledTimes(1);
+    expect(getAllModels.mock.calls[0][3]).toMatchObject({ forceRefresh: true, discoverClaude: expect.any(Function) });
+    expect(response.scanWarnings).toEqual(['Claude Agent']);
   });
 
   // The registry keeps one cache slot per provider, and a slot answers only a read with an

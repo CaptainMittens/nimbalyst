@@ -5,12 +5,14 @@ const mocks = vi.hoisted(() => {
   const provider = {
     resolveAskUserQuestion: vi.fn(() => true),
     rejectAskUserQuestion: vi.fn(),
+    hasPendingExitPlanModeConfirmation: vi.fn((_requestId: string) => true),
     resolveExitPlanModeConfirmation: vi.fn(),
     resolveToolPermission: vi.fn(),
   };
 
   return {
     provider,
+    planAnswered: vi.fn(async (_sessionId: string, _promptId: string) => false),
     deliverCodex: vi.fn(async () => ({ success: true, delivery: 'queued' })),
     getProvider: vi.fn(),
     getSession: vi.fn(),
@@ -24,6 +26,11 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock('../PromptAnswerReservation', () => ({ reservePromptAnswer: () => true }));
+
+vi.mock('../questionTerminalResultLookup', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../questionTerminalResultLookup')>()),
+  hasPersistedPlanAnswer: mocks.planAnswered,
+}));
 
 vi.mock('../codexQuestionDelivery', () => ({ deliverCodexQuestionAnswer: mocks.deliverCodex }));
 
@@ -289,6 +296,43 @@ describe('MobileSessionControlHandler', () => {
       'mobile',
     );
     expect(mocks.onPromptResolved).toHaveBeenCalledWith('session-1');
+  });
+
+  // A saved answer hides the plan everywhere, so an answer with no waiter must save nothing.
+  // The phone cannot see the refusal itself, so the chat carries the reason to it.
+  it('leaves a plan open and says why in the chat when the agent no longer waits for it', async () => {
+    mocks.getSession.mockResolvedValue({ provider: 'claude-code' });
+    mocks.getProvider.mockReturnValue(mocks.provider);
+    mocks.provider.hasPendingExitPlanModeConfirmation.mockReturnValueOnce(false);
+
+    resolveVoicePromptResponse('session-1', {
+      promptType: 'exit_plan_mode', promptId: 'call_plan_old', response: { approved: true },
+    });
+
+    await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalledTimes(1));
+    const row = mocks.createMessage.mock.calls[0][0];
+    expect(row).toMatchObject({ sessionId: 'session-1', source: 'claude-code', direction: 'output', hidden: false });
+    expect(JSON.parse(row.content)).toEqual({
+      type: 'system', subtype: 'informational', level: 'warning',
+      content: expect.stringContaining('no longer waits for this plan'),
+    });
+    expect(mocks.provider.resolveExitPlanModeConfirmation).not.toHaveBeenCalled();
+    expect(mocks.onPromptResolved).not.toHaveBeenCalled();
+  });
+
+  it('writes no refusal for a second answer to a plan that a person already answered', async () => {
+    mocks.getSession.mockResolvedValue({ provider: 'claude-code' });
+    mocks.getProvider.mockReturnValue(mocks.provider);
+    mocks.provider.hasPendingExitPlanModeConfirmation.mockReturnValueOnce(false);
+    mocks.planAnswered.mockResolvedValueOnce(true);
+
+    resolveVoicePromptResponse('session-1', {
+      promptType: 'exit_plan_mode', promptId: 'call_plan_done', response: { approved: true },
+    });
+
+    await vi.waitFor(() => expect(mocks.planAnswered).toHaveBeenCalledWith('session-1', 'call_plan_done'));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(mocks.createMessage).not.toHaveBeenCalled();
   });
 
   it('persists before waking provider and IPC consumers', async () => {

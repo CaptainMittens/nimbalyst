@@ -126,7 +126,6 @@ export class McpConfigService {
       sessionId?: string;
       workspacePath?: string;
       profile?: 'standard' | 'meta-agent';
-      internalTransport?: 'http' | 'sse';
       /**
        * Per-server tool allowlist (key = config key, e.g. `nimbalyst-host`).
        * When set, only the listed Nimbalyst servers are passed, each with
@@ -161,7 +160,6 @@ export class McpConfigService {
     // exposed via MCP — they're chat-provider IPC only.
     if (this.deps.mcpServerPort !== null && workspacePath) {
       const port = this.deps.mcpServerPort;
-      const transport = options.internalTransport ?? 'sse';
       const wsParam = `workspacePath=${encodeURIComponent(workspacePath)}`;
       const sessParam = sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : '';
       const query = `?${wsParam}${sessParam}`;
@@ -190,8 +188,8 @@ export class McpConfigService {
       // for clients that don't honour progress notifications.
       if (allowed(MCP_CORE)) {
         config[MCP_CORE] = {
-          type: transport,
-          transport,
+          type: 'http',
+          transport: 'http',
           url: endpointUrl('/mcp/core', MCP_CORE),
           tool_timeout_sec: INTERACTIVE_TOOL_TIMEOUT_SEC,
           timeout: INTERACTIVE_TOOL_TIMEOUT_SEC * 1000,
@@ -215,8 +213,8 @@ export class McpConfigService {
       })();
       if (!trackersKilled && allowed(MCP_TRACKERS)) {
         config[MCP_TRACKERS] = {
-          type: transport,
-          transport,
+          type: 'http',
+          transport: 'http',
           url: endpointUrl('/mcp/trackers', MCP_TRACKERS),
           ...(authHeaders ? { headers: { ...authHeaders } } : {}),
         };
@@ -240,8 +238,8 @@ export class McpConfigService {
       const excludeSettings = isMetaAgent || settingsKilled;
       if (allowed(MCP_HOST)) {
         config[MCP_HOST] = {
-          type: transport,
-          transport,
+          type: 'http',
+          transport: 'http',
           url:
             endpointUrl('/mcp/host', MCP_HOST) +
             (excludeSettings ? '&hostExcludeSettings=1' : ''),
@@ -257,8 +255,8 @@ export class McpConfigService {
       // retired legacy monolith.
       if (allowed(MCP_SITUATIONAL)) {
         config[MCP_SITUATIONAL] = {
-          type: transport,
-          transport,
+          type: 'http',
+          transport: 'http',
           url: endpointUrl('/mcp/situational', MCP_SITUATIONAL),
           ...(authHeaders ? { headers: { ...authHeaders } } : {}),
         };
@@ -278,8 +276,8 @@ export class McpConfigService {
           if (!shortName) continue;
           const interactive = typeof server !== 'string' && server.interactive;
           config[extensionServerConfigKey(shortName)] = {
-            type: 'sse',
-            transport: 'sse',
+            type: 'http',
+            transport: 'http',
             url: endpointUrl(extensionServerEndpointPath(shortName)),
             ...(interactive ? {
               tool_timeout_sec: INTERACTIVE_TOOL_TIMEOUT_SEC,
@@ -306,8 +304,8 @@ export class McpConfigService {
     if (!isMetaAgent && !toolAllowlist && this.deps.extensionDevServerPort !== null) {
       const params = workspacePath ? `?workspacePath=${encodeURIComponent(workspacePath)}` : '';
       config['nimbalyst-extension-dev'] = {
-        type: 'sse',
-        transport: 'sse',
+        type: 'http',
+        transport: 'http',
         url: `http://127.0.0.1:${this.deps.extensionDevServerPort}/mcp${params}`,
         ...(authHeaders ? { headers: { ...authHeaders } } : {}),
       };
@@ -350,13 +348,12 @@ export class McpConfigService {
           (toolAllowlist[key] ?? []).filter(name => FIRST_PARTY_TOOL_TO_SERVER.get(name) === key));
         proxyUrl.searchParams.set('tools', names.join(','));
       }
-      const transport = options.internalTransport ?? 'sse';
       let proxyKey = MCP_CORE;
       for (let suffix = 1; Object.hasOwn(config, proxyKey); suffix++) {
         proxyKey = suffix === 1 ? 'nimbalyst-compact' : `nimbalyst-compact-${suffix}`;
       }
       config[proxyKey] = {
-        type: transport, transport, url: proxyUrl.toString(),
+        type: 'http', transport: 'http', url: proxyUrl.toString(),
         tool_timeout_sec: INTERACTIVE_TOOL_TIMEOUT_SEC, timeout: INTERACTIVE_TOOL_TIMEOUT_SEC * 1000,
         ...(authHeaders ? { headers: { ...authHeaders } } : {}),
       };

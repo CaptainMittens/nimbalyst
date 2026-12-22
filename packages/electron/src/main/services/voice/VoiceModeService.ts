@@ -57,6 +57,7 @@ import { createVoiceSessionHandoff } from './voiceSessionHandoff';
 import { getAgentWorkflowService } from '../AgentWorkflowService';
 import { loadFreshVoiceCommandContext } from './voiceCommandContext';
 import { ensureVoiceMicrophoneAccess } from './microphoneAccess';
+import { answerPlanThroughRenderer } from './voicePlanAnswer';
 import {
   captureActiveVoiceWindow,
   sanitizeVoiceUiContext,
@@ -1090,12 +1091,14 @@ export function initVoiceModeService() {
               response = { answer: params.answer };
             }
 
-            send('voice-mode:respond-to-prompt', {
+            const answer = {
               sessionId: currentSessionId(),
               promptId: params.promptId,
               promptType: params.promptType,
               response,
-            });
+            };
+            if (params.promptType === 'exit_plan_mode_request') return await answerPlanThroughRenderer(window, answer);
+            send('voice-mode:respond-to-prompt', answer);
             return { success: true };
           } catch (error) {
             console.error('[VoiceModeService] Failed to respond to prompt:', error);

@@ -45,7 +45,8 @@ afterEach(() => {
   ModelRegistry.clearCache();
 });
 
-const asked = (provider: string) => vendor.mock.calls.filter(([name]) => name === provider);
+// The registry adds a callback of its own as the last argument, which is not part of the question.
+const asked = (provider: string) => vendor.mock.calls.filter(([name]) => name === provider).map(call => call.slice(0, 4));
 
 interface PickerCase {
   name: string;

@@ -10,6 +10,11 @@ import { dirtyEditorRegistry } from '../../services/DirtyEditorRegistry';
 import { historyManager } from '../../HistoryManager';
 import { parseRunSheet } from '@nimbalyst/runtime/core/runSheet';
 import { planningContext } from '../../../shared/commandCenterHandoff';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+
+vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
+  AISessionsRepository: { updateMetadata: vi.fn() },
+}));
 
 const { handlers, authorize, resolve } = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, request: unknown) => Promise<unknown>>(),
@@ -32,6 +37,40 @@ vi.mock('../../services/DirtyEditorRegistry', () => ({ dirtyEditorRegistry: { is
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+it('joins a saved workflow without editing tasks and permits leaving even after the sheet disappears', async () => {
+  registerRunSheetHandlers();
+  const joinWorkflow = handlers.get(RUN_SHEET_CHANNELS.setMembership)!;
+  const root = await mkdtemp(join(tmpdir(), 'workflow-join-'));
+  const request = { workspacePath: '/project', sessionId: 'member', coordinatorSessionId: 'lead' };
+  try {
+    authorize.mockReturnValue('/project');
+    vi.mocked(getRunSheetSession).mockImplementation(async id => id === 'elsewhere' ? null : {
+      id, workspacePath: '/project', createdBySessionId: null, originalSpawnerSessionId: null,
+      worktreeId: 'branch', worktreePath: root, isArchived: id === 'old',
+    });
+    await mkdir(join(root, RUN_SHEET_DIR), { recursive: true });
+    const file = join(root, RUN_SHEET_DIR, 'lead.md');
+    const sheet = '---\nrunSheet: {}\n---\n# Release\n\n```steps\nitems: [{id: publish, owner: this}]\n```\n';
+    await writeFile(file, sheet);
+    for (const change of [{ workspacePath: '/closed' }, { sessionId: 'old' }, { sessionId: 'elsewhere' },
+      { coordinatorSessionId: 'elsewhere' }, { coordinatorSessionId: 'missing' }]) {
+      expect(await joinWorkflow({}, { ...request, ...change })).toMatchObject({ success: false });
+    }
+    expect(AISessionsRepository.updateMetadata).not.toHaveBeenCalled();
+    expect(await joinWorkflow({}, request)).toEqual({ success: true });
+    expect(AISessionsRepository.updateMetadata).toHaveBeenCalledWith('member', {
+      metadata: { workflowMembership: { coordinatorSessionId: 'lead', title: 'Release' } },
+    });
+    expect(await readFile(file, 'utf8')).toBe(sheet);
+    await rename(file, file + '.bak');
+    expect(await joinWorkflow({}, { ...request, coordinatorSessionId: null })).toEqual({ success: true });
+    expect(AISessionsRepository.updateMetadata).toHaveBeenLastCalledWith('member', { metadata: { workflowMembership: null } });
+  } finally {
+    vi.mocked(getRunSheetSession).mockReset();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 it('creates a Planning sheet only for local participants, preserves joins and never replaces an existing file', async () => {

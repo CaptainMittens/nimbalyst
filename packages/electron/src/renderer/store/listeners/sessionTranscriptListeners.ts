@@ -99,9 +99,11 @@ export function initSessionTranscriptListeners(): () => void {
     window.electronAPI.on('ai:streamResponse', (data: {
       sessionId: string;
       isComplete?: boolean;
+      waitReleased?: boolean;
     }) => {
-      const { sessionId, isComplete } = data;
-      if (!sessionId || !isComplete) return;
+      const { sessionId, isComplete, waitReleased } = data;
+      // A wait release parks the turn. Awaiters wait for the completion of the resumed turn.
+      if (!sessionId || !isComplete || waitReleased) return;
 
       // Signal stream completion so awaiters (e.g. superLoopBlockedFeedback) unblock
       store.set(streamCompletionSignalAtom(sessionId), (prev) => prev + 1);

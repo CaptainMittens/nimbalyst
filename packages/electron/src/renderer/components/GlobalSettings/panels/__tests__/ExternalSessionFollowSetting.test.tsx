@@ -47,9 +47,11 @@ import { registerSettingsChangeListener } from '../../../../store/atoms/settingA
 
 afterEach(cleanup);
 
+// The listener registers once per file, so both tests share the callback it captured.
+let changed!: (event: { key: string; value: unknown }) => void;
+
 it('persists child reporting and external following in Agent Features via main-process broadcasts, not in Advanced', async () => {
   const settingsSet = vi.fn().mockResolvedValue(undefined);
-  let changed!: (event: { key: string; value: unknown }) => void;
   const originalApi = window.electronAPI;
   window.electronAPI = { ...originalApi, settingsSet,
     terminal: { ...originalApi?.terminal, getAvailableShells: vi.fn().mockResolvedValue([]) },
@@ -89,6 +91,34 @@ it('persists child reporting and external following in Agent Features via main-p
     act(() => changed({ key: 'app.externalSessionFollowEnabled', value: false }));
     expect(checkbox.checked).toBe(false);
     expect(settingsSet).toHaveBeenCalledTimes(2);
+  } finally {
+    window.electronAPI = originalApi;
+  }
+});
+
+it('persists the wait release minutes in Agent Features', async () => {
+  const settingsSet = vi.fn().mockResolvedValue(undefined);
+  const originalApi = window.electronAPI;
+  window.electronAPI = { ...originalApi, settingsSet,
+    terminal: { ...originalApi?.terminal, getAvailableShells: vi.fn().mockResolvedValue([]) },
+    claudeCode: { ...originalApi?.claudeCode, getSettings: vi.fn().mockResolvedValue({}) },
+    agentWorkflows: { ...originalApi?.agentWorkflows, getSettings: vi.fn().mockResolvedValue({
+      sourceSettings: { workspaceClaudeCompatibilityEnabled: false, includeProjectClaudeSources: false, includeUserClaudeSources: false, extensionWorkflowsEnabled: false },
+      exportSettings: { codexEnabled: false, claudeGeneratedExtensionWorkflowsEnabled: false },
+    }) },
+    invoke: vi.fn(async (channel: string) => channel === 'attachment-staging:get-settings' ? { mode: 'temp' } : null), onSettingsChanged: (callback: typeof changed) => { changed = callback; return () => {}; } } as typeof window.electronAPI;
+  try {
+    registerSettingsChangeListener();
+    await act(async () => { render(<Provider store={store}><AgentFeaturesPanel /></Provider>); });
+    // Wait release: the control writes the minutes as a number, and 0 means Never.
+    const waitRelease = screen.getByTestId<HTMLSelectElement>('wait-release-minutes-select');
+    expect(waitRelease.value).toBe('5');
+    expect([...waitRelease.options].map((option) => [option.value, option.textContent])).toEqual([['5', '5 minutes'], ['15', '15 minutes'], ['60', '60 minutes'], ['0', 'Never']]);
+    fireEvent.change(waitRelease, { target: { value: '0' } });
+    expect(settingsSet).toHaveBeenLastCalledWith('ai.waitReleaseMinutes', 0);
+    act(() => changed({ key: 'ai.waitReleaseMinutes', value: 0 }));
+    expect(waitRelease.value).toBe('0');
+    act(() => changed({ key: 'ai.waitReleaseMinutes', value: 5 }));
   } finally {
     window.electronAPI = originalApi;
   }

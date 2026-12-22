@@ -10,6 +10,7 @@ import {
   type ModelSourceState,
   type ModelSourceStatus,
   type SavedModelList,
+  type SavedModelScan,
 } from './types';
 
 /**
@@ -48,6 +49,9 @@ export interface ModelCatalogPersistence {
   loadAll(): { lists: SavedModelList[]; firstSeen: FirstSeenRecord[] };
   saveList(record: SavedModelList): void;
   saveFirstSeen(record: FirstSeenRecord): void;
+  /** A host without these two forgets the Settings scans at a restart. */
+  loadScans?(): SavedModelScan[];
+  saveScan?(record: SavedModelScan): void;
 }
 
 export interface DetectedModelCatalogDeps {
@@ -95,6 +99,8 @@ interface ProviderEntry {
   stored: SavedModelList | null;
   /** The last check found that `list` was saved under another cache key. */
   listIsForOtherKey: boolean;
+  /** The cache key that the last check read, also when the check then failed. Null before the first one. */
+  lastKey: string | null;
   firstSeen: FirstSeenRecord | null;
   /** The last check or report in this run. Null before the first one. */
   lastAttempt: Attempt | null;
@@ -126,6 +132,8 @@ const inertDeps: DetectedModelCatalogDeps = {
 
 let deps: DetectedModelCatalogDeps = inertDeps;
 const entries = new Map<string, ProviderEntry>();
+/** Settings scans by scope. */
+const scans = new Map<string, SavedModelScan>();
 const sources = new Map<string, SourceFactory>();
 /** One detection per provider at a time (`runDetection`). */
 const detectionsInFlight = new Map<string, Promise<DetectionResult>>();
@@ -148,6 +156,7 @@ let drainingBackgroundQueue = false;
 export function configureDetectedModelCatalog(next: DetectedModelCatalogDeps): void {
   deps = next;
   entries.clear();
+  scans.clear();
   const stored = callHost<ReturnType<ModelCatalogPersistence['loadAll']>>(
     'loadAll',
     { lists: [], firstSeen: [] },
@@ -161,12 +170,16 @@ export function configureDetectedModelCatalog(next: DetectedModelCatalogDeps): v
   for (const record of stored.firstSeen) {
     getEntry(record.provider).firstSeen = record;
   }
+  for (const scan of callHost<SavedModelScan[]>('loadScans', [], () => next.persistence.loadScans?.() ?? [])) {
+    scans.set(scan.scope, scan);
+  }
 }
 
 /** Test-only reset of all module state, sources included. */
 export function resetDetectedModelCatalogForTests(): void {
   deps = inertDeps;
   entries.clear();
+  scans.clear();
   sources.clear();
   detectionsInFlight.clear();
   checksInFlight.clear();
@@ -281,6 +294,7 @@ function recordFailedRun(
   entry.checking = false;
   const before = servedModels(entry);
   if (cacheKey !== undefined) {
+    entry.lastKey = cacheKey;
     entry.listIsForOtherKey = entry.list !== null && entry.list.cacheKey !== cacheKey;
   }
   const state = recordCheckFailure(provider, error, now);
@@ -436,6 +450,7 @@ export function recordReportedList(
       !isDeepStrictEqual(stored.models, records));
   entry.list = list;
   entry.listIsForOtherKey = false;
+  entry.lastKey = options.cacheKey;
   if (needsSave) {
     const saved = callHost('saveList', false, () => {
       deps.persistence.saveList(list);
@@ -473,6 +488,27 @@ export function recordCheckFailure(
 
 export function getCatalogState(provider: string, now: number = Date.now()): CatalogState {
   return buildState(provider, entries.get(provider) ?? newEntry(), now);
+}
+
+/** Keep what a Settings scan found, so that a restart does not lose it. */
+export function recordScan(scan: Omit<SavedModelScan, 'version' | 'cacheKey'>): void {
+  const record: SavedModelScan = { version: 1, ...scan, cacheKey: currentKey(scan.provider) };
+  scans.set(scan.scope, record);
+  callHost('saveScan', undefined, () => deps.persistence.saveScan?.(record));
+}
+
+/** The last scan of this scope, or undefined when a check found another install or login since then. */
+export function getRecordedScan(scope: string): SavedModelScan | undefined {
+  const scan = scans.get(scope);
+  if (!scan) return undefined;
+  const key = currentKey(scan.provider);
+  return key === null || scan.cacheKey === null || key === scan.cacheKey ? scan : undefined;
+}
+
+/** The key of the last check, else of the saved list. Null when neither exists. */
+function currentKey(provider: string): string | null {
+  const entry = entries.get(provider);
+  return entry?.lastKey ?? entry?.list?.cacheKey ?? null;
 }
 
 /** The user picked a model. This clears its New tag when it had one. */
@@ -540,6 +576,7 @@ function newEntry(): ProviderEntry {
     list: null,
     stored: null,
     listIsForOtherKey: false,
+    lastKey: null,
     firstSeen: null,
     lastAttempt: null,
     checking: false,

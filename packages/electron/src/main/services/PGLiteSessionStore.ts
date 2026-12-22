@@ -85,6 +85,7 @@ function sessionListMetadataSql(commandCenter = false): string {
   const extra = [`'nestedHasUnread', s.metadata->'metadata'->'hasUnread'`];
   // Only the display label. Never load snapshots, paths or rules into the list.
   if (commandCenter) extra.push(`'harnessRole', s.metadata->'harness'->'picker'->'role'`);
+  if (commandCenter) extra.push(`'workflowCoordinatorSessionId', s.metadata->'workflowMembership'->'coordinatorSessionId'`);
   return `${buildMetadataProjectionSql('s.metadata', SESSION_LIST_METADATA_KEYS, extra)} AS metadata`;
 }
 /** Search reads only token usage from metadata. */
@@ -1019,6 +1020,8 @@ export function createPGLiteSessionStore(
           ...(options?.includeDailyUsage && { dailyUsage: readDailyUsage(metadata.tokenUsage?.dailyUsage, row.id) }),
           ...(options?.includeRecap && typeof metadata.harnessRole === 'string' && metadata.harnessRole.trim()
             ? { harnessRole: metadata.harnessRole.trim() } : {}),
+          ...(options?.includeRecap && typeof metadata.workflowCoordinatorSessionId === 'string'
+            ? { workflowCoordinatorSessionId: metadata.workflowCoordinatorSessionId } : {}),
           ...(options?.includeRecap && { recap: { updatedAt: toMillis(row.updated_at)!, error: row.status === 'error' } }),
         } satisfies SessionMeta & { hasPendingInteractivePrompt?: boolean; phase?: string; tags?: string[]; linkedTrackerItemIds?: string[] };
       });

@@ -181,10 +181,12 @@ function createMobileBridgeHost(sessionId: string): InteractiveWidgetHost {
 
     async exitPlanModeApprove(requestId: string) {
       postToNative({ type: 'interactive_response', sessionId, action: 'exitPlanModeApprove', requestId });
+      return { pending: true as const };
     },
 
     async exitPlanModeDeny(requestId: string, feedback?: string) {
       postToNative({ type: 'interactive_response', sessionId, action: 'exitPlanModeDeny', requestId, feedback });
+      return { pending: true as const };
     },
 
     async gitCommit(proposalId: string, files: string[], message: string) {

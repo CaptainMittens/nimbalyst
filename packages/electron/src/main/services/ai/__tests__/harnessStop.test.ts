@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   callLog: [] as string[],
+  released: new Set<string>(),
   metadata: {} as Record<string, unknown>,
   session: { id: 's1', provider: 'opencode', workspacePath: '/workspace', providerConfig: {} as Record<string, unknown>, messages: [{ role: 'assistant', content: 'Existing turn', timestamp: 1 }] },
   stack: { layers: [] as unknown[] },
@@ -22,8 +23,9 @@ const mocks = vi.hoisted(() => ({
   startTurn: vi.fn(),
   isStopped: (_id: string): boolean => false,
   providerFactory: { getProvider: vi.fn(), createProvider: vi.fn() },
+  endReleasedWait: vi.fn(async (id: string) => mocks.released.delete(id)),
   stateManager: {
-    startSession: vi.fn(), updateActivity: vi.fn(), endSession: vi.fn(),
+    startSession: vi.fn(), updateActivity: vi.fn(), endSession: vi.fn(), interruptSession: vi.fn(),
     isSessionActive: vi.fn(() => false), getSessionState: vi.fn(() => undefined),
   },
 }));
@@ -86,6 +88,11 @@ vi.mock('../../RepositoryManager', () => ({
   getQueuedPromptsStore: () => ({
     failAllPendingForSession: async (...args: unknown[]) => { mocks.callLog.push('queue'); return mocks.failAllPendingForSession(...(args as [])); },
   }),
+}));
+vi.mock('../waitRelease', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../waitRelease')>()),
+  isWaitReleased: (id: string) => mocks.released.has(id),
+  endReleasedWait: mocks.endReleasedWait,
 }));
 vi.mock('../queuedPromptDispatcher', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../queuedPromptDispatcher')>()),
@@ -215,6 +222,7 @@ describe('harness stop and resume', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.callLog.length = 0;
+    mocks.released.clear();
     for (const key of Object.keys(mocks.metadata)) delete mocks.metadata[key];
     mocks.stack = { layers: [] };
     mocks.onGetHarness = null;
@@ -345,5 +353,22 @@ describe('harness stop and resume', () => {
     await expect(ai.tryDispatchNextQueuedPrompt('s1', '/workspace', null, 'test')).resolves.toBe(false);
     expect(logger.main.warn).toHaveBeenCalledWith(expect.stringContaining('provider lookup failed'), expect.any(Error));
     expect(mocks.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('13 a released session keeps the queue chain closed after its turn', async () => {
+    const ai = Object.create(AIService.prototype);
+    await ai.tryDispatchNextQueuedPrompt('s1', '/workspace', null, 'test');
+    const [options] = mocks.dispatch.mock.calls[0] as unknown as [{ isLeadTurnPending: () => boolean }];
+    expect(options.isLeadTurnPending()).toBe(false);
+    mocks.released.add('s1');
+    expect(options.isLeadTurnPending()).toBe(true);
+  });
+
+  it('14 Stop ends a released wait with one idle step', async () => { // spec test 14
+    mocks.released.add('s1');
+    const ai = Object.create(AIService.prototype);
+    await ai.forceSessionIdleOnCancel('s1');
+    expect(mocks.endReleasedWait).toHaveBeenCalledWith('s1');
+    expect(mocks.stateManager.interruptSession).not.toHaveBeenCalled();
   });
 });

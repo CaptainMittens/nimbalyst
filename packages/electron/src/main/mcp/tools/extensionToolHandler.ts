@@ -1,6 +1,7 @@
 import { BrowserWindow } from "electron";
 import { resolve } from 'node:path';
-import { McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
+import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
+import { mcpProtocolError } from "../mcpProtocolError";
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { extensionMcpToolFullName, isEligibleExtensionTranscriptWidget, sanitizeExtensionMcpToolName } from '@nimbalyst/runtime/ai/server/services/mcpTopology';
 import { findWindowIdForWorkspacePath, getAvailableBackendTools, getAvailableExtensionTools, documentStateBySession } from "../mcpWorkspaceResolver";
@@ -78,7 +79,7 @@ async function executeExtensionTool(
     }
   }
   if (!extensionTool) {
-    throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${originalName}`);
+    throw mcpProtocolError(ProtocolErrorCode.MethodNotFound, `Unknown tool: ${originalName}`);
   }
 
   // Execute extension tool via IPC to renderer

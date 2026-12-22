@@ -885,3 +885,221 @@ describe('McpOAuthManager commits checked inside the store write', () => {
     expect((await manager.getStatus(descriptor)).state).toBe('authorized');
   });
 });
+
+describe('McpOAuthManager provider answers', () => {
+  const json = (status: number, value: unknown) => new Response(JSON.stringify(value), {
+    status, headers: { 'Content-Type': 'application/json' },
+  });
+
+  function managerWith(fetchFn: (input: string | URL, init?: RequestInit) => Promise<Response>, openExternal?: (url: string) => Promise<void>) {
+    const logged: unknown[] = [];
+    const browser = fakeBrowser();
+    const store = new McpOAuthCredentialStore(path.join(tempRoot, 'store'), codec);
+    const manager = new McpOAuthManager({
+      store,
+      fetchFn,
+      openExternal: openExternal ?? browser.openExternal,
+      legacyAuthDir: () => tempRoot,
+      platform: 'darwin',
+      log: (...entry) => { logged.push(entry); },
+    });
+    return { manager, store, browser, logged };
+  }
+
+  async function signedInToken(manager: McpOAuthManager, descriptor: MCPRemoteConfigDescriptor) {
+    expect(await manager.authorize(descriptor, { timeoutMs: 5000 })).toEqual({ ok: true });
+    const key = manager.bindingKeyFor(descriptor);
+    const token = await manager.getAccessToken(key);
+    if (!token.ok) throw new Error('expected token');
+    return { key, accessToken: token.accessToken };
+  }
+
+  it.each(['invalid_client', 'unauthorized_client'])('a refresh answered with %s asks for sign-in and drops the client', async (code) => {
+    const descriptor = descriptorFor(rs.mcpUrl);
+    const { manager, store } = createManager();
+    const { key, accessToken } = await signedInToken(manager, descriptor);
+    as1.options.refreshError = code;
+
+    expect(await manager.getAccessToken(key, { rejectedToken: accessToken })).toEqual({ ok: false, errorType: 'token_exchange' });
+
+    expect(await manager.getStatus(descriptor)).toEqual({ state: 'needs_reauthorization', reason: 'token_exchange' });
+    const stored = await store.load(key);
+    expect(stored.status === 'present' && stored.binding.clientRejected).toBe(true);
+  });
+
+  it('a refresh answered with an unknown code changes nothing, and the code the server sent is not logged', async () => {
+    const descriptor = descriptorFor(rs.mcpUrl);
+    const { manager, logged } = managerWith((input, init) => fetch(input, init));
+    const { key, accessToken } = await signedInToken(manager, descriptor);
+    as1.options.refreshError = 'raw-server-text';
+
+    expect(await manager.getAccessToken(key, { rejectedToken: accessToken })).toEqual({ ok: false, errorType: 'network' });
+
+    expect((await manager.getStatus(descriptor)).state).toBe('authorized');
+    expect(JSON.stringify(logged)).toContain('Token refresh failed');
+    expect(JSON.stringify(logged)).not.toContain('raw-server-text');
+  });
+
+  it.each([
+    ['invalid_client_metadata', 'dynamic_registration_unsupported'],
+    ['raw-server-text', 'network'],
+  ])('a registration answered with %s fails as %s before the browser opens', async (code, errorType) => {
+    as1.options.registrationError = code;
+    const { manager, browser } = createManager();
+
+    const result = await manager.authorize(descriptorFor(rs.mcpUrl), { timeoutMs: 5000 });
+
+    expect(result).toMatchObject({ ok: false, errorType });
+    expect(JSON.stringify(result)).not.toContain('raw-server-text');
+    expect(browser.opened).toHaveLength(0);
+  });
+
+  it.each(['metadata', 'advertised URL'])('accepts an issuer that differs only by one trailing slash in the %s', async (slashIn) => {
+    if (slashIn === 'metadata') {
+      as1.metadata.issuer = `${as1.base}/`;
+    } else {
+      rs.authorizationServers = [`${as1.base}/`];
+    }
+    const { manager } = createManager();
+
+    expect(await manager.authorize(descriptorFor(rs.mcpUrl), { timeoutMs: 5000 })).toEqual({ ok: true });
+  });
+
+  it.each(['HTTP 502', 'a network error'])('stops when the authorization server metadata answers with %s, and registers nowhere', async (failure) => {
+    const { manager, browser } = managerWith(async (input, init) => {
+      const url = new URL(String(input));
+      // The server is its own authorization server, the one case with default endpoints.
+      if (url.pathname.startsWith('/.well-known/oauth-protected-resource')) return new Response('', { status: 404 });
+      if (url.pathname.startsWith('/.well-known/')) {
+        if (failure === 'HTTP 502') return new Response('', { status: 502 });
+        throw new TypeError('fetch failed');
+      }
+      return fetch(input, init);
+    });
+
+    const result = await manager.authorize(descriptorFor(rs.mcpUrl), { timeoutMs: 5000 });
+
+    expect(result).toMatchObject({ ok: false, errorType: 'network' });
+    expect(rs.requests.filter((r) => r.path === '/register')).toHaveLength(0);
+    expect(browser.opened).toHaveLength(0);
+  });
+
+  it('stops when a same-origin redirect of the authorization server metadata ends in HTTP 502, and registers nowhere', async () => {
+    const { manager } = managerWith(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/.well-known/oauth-authorization-server') {
+        return new Response('', { status: 302, headers: { Location: `${url.origin}/metadata` } });
+      }
+      if (url.pathname === '/metadata') return new Response('', { status: 502 });
+      if (url.pathname.startsWith('/.well-known/')) return new Response('', { status: 404 });
+      return fetch(input, init);
+    });
+
+    const result = await manager.authorize(descriptorFor(rs.mcpUrl), { timeoutMs: 5000 });
+
+    expect(result).toMatchObject({ ok: false, errorType: 'network' });
+    expect(rs.requests.filter((r) => r.path === '/register')).toHaveLength(0);
+  });
+
+  it('signs in when one metadata address answers HTTP 502 and the next one has a valid document', async () => {
+    as1.metadata = { jwks_uri: `${as1.base}/jwks`, subject_types_supported: ['public'], id_token_signing_alg_values_supported: ['RS256'] };
+    const { manager } = managerWith(async (input, init) => {
+      if (new URL(String(input)).pathname === '/.well-known/oauth-authorization-server') return new Response('', { status: 502 });
+      return fetch(input, init);
+    });
+
+    expect(await manager.authorize(descriptorFor(rs.mcpUrl), { timeoutMs: 5000 })).toEqual({ ok: true });
+  });
+
+  it('requires iss on the callback when only an OpenID document advertises it', async () => {
+    as1.metadata = {
+      authorization_response_iss_parameter_supported: true,
+      jwks_uri: `${as1.base}/jwks`, subject_types_supported: ['public'], id_token_signing_alg_values_supported: ['RS256'],
+    };
+    const { manager } = managerWith(async (input, init) => {
+      if (new URL(String(input)).pathname === '/.well-known/oauth-authorization-server') return new Response('', { status: 404 });
+      return fetch(input, init);
+    });
+
+    expect(await manager.authorize(descriptorFor(rs.mcpUrl), { timeoutMs: 5000 })).toMatchObject({ ok: false, errorType: 'callback_validation' });
+    expect(as1.tokenRequests()).toHaveLength(0);
+
+    as1.options.sendIss = true;
+    expect(await manager.authorize(descriptorFor(rs.mcpUrl), { timeoutMs: 5000 })).toEqual({ ok: true });
+  });
+
+  it('keeps its error types when a token request gets HTTP 200 with an error body', async () => {
+    const descriptor = descriptorFor(rs.mcpUrl);
+    let refused = 'none';
+    const { manager } = managerWith(async (input, init) => {
+      if (new URL(String(input)).pathname === '/token' && String(init?.body).includes(`grant_type=${refused}`)) {
+        return json(200, { error: 'invalid_grant', error_description: 'raw-server-text' });
+      }
+      return fetch(input, init);
+    });
+    refused = 'authorization_code';
+    const exchange = await manager.authorize(descriptor, { timeoutMs: 5000 });
+    expect(exchange).toMatchObject({ ok: false, errorType: 'token_exchange' });
+    expect(JSON.stringify(exchange)).not.toContain('raw-server-text');
+
+    refused = 'refresh_token';
+    const { key, accessToken } = await signedInToken(manager, descriptor);
+    expect(await manager.getAccessToken(key, { rejectedToken: accessToken })).toEqual({ ok: false, errorType: 'network' });
+    expect((await manager.getStatus(descriptor)).state).toBe('authorized');
+  });
+
+  /** The loopback fakes, reached as `<scheme>://mcp.example.com` and `<scheme>://auth.example.com`. */
+  function onAnotherComputer(scheme: 'http' | 'https') {
+    const auth = `${scheme}://auth.example.com`;
+    as1.metadata = {
+      issuer: auth, authorization_endpoint: `${auth}/authorize`, token_endpoint: `${auth}/token`,
+      registration_endpoint: `${auth}/register`, revocation_endpoint: `${auth}/revoke`,
+    };
+    rs.prmResource = `${scheme}://mcp.example.com/mcp`;
+    rs.authorizationServers = [auth];
+    const local = (url: string) => url.replace(auth, as1.base).replace(`${scheme}://mcp.example.com`, rs.base);
+    const browser = fakeBrowser();
+    const bundle = managerWith((input, init) => fetch(local(String(input)), init), (url) => browser.openExternal(local(url)));
+    return { ...bundle, browser, descriptor: descriptorFor(`${scheme}://mcp.example.com/mcp`) };
+  }
+
+  it('signs in to an https server on another computer', async () => {
+    const { manager, descriptor } = onAnotherComputer('https');
+
+    expect(await manager.authorize(descriptor, { timeoutMs: 5000 })).toEqual({ ok: true });
+  });
+
+  it('refuses a plain http token address on another computer before it registers or opens the browser, and says https is needed', async () => {
+    const { manager, browser, descriptor } = onAnotherComputer('http');
+    const { triggerMcpRemoteOAuth } = await import('../../MCPRemoteOAuth');
+    const { setMcpOAuthForTest } = await import('..');
+    setMcpOAuthForTest({ manager });
+    try {
+      const result = await triggerMcpRemoteOAuth({ type: 'http', url: descriptor.serverUrl, oauth: { authTimeoutSeconds: 5 } });
+
+      // `error` is the text the settings panel shows.
+      expect(result).toMatchObject({ success: false, errorType: 'insecure_endpoint', error: expect.stringMatching(/must use https/) });
+    } finally {
+      setMcpOAuthForTest({ manager: null });
+    }
+    expect(browser.opened).toHaveLength(0);
+    expect(as1.requests.filter((r) => r.method === 'POST')).toHaveLength(0);
+  });
+
+  it('a saved sign-in with a plain http token address on another computer says so at refresh, and is kept', async () => {
+    const descriptor = descriptorFor(rs.mcpUrl);
+    const { manager, store } = createManager();
+    const { key, accessToken } = await signedInToken(manager, descriptor);
+    const stored = await store.load(key);
+    if (stored.status !== 'present') throw new Error('expected a record');
+    const { binding } = stored;
+    await store.saveIfGeneration(
+      { ...binding, asMetadata: { ...binding.asMetadata, token_endpoint: 'http://auth.example.com/token' } },
+      binding.generation,
+    );
+
+    expect(await manager.getAccessToken(key, { rejectedToken: accessToken })).toEqual({ ok: false, errorType: 'insecure_endpoint' });
+
+    expect((await manager.getStatus(descriptor)).state).toBe('authorized');
+  });
+});

@@ -1,5 +1,4 @@
-import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { Server, Transport } from "@modelcontextprotocol/server";
 
 /**
  * Connect an MCP server to a transport, running `onClose` when it closes.
@@ -8,7 +7,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
  * whatever the transport already holds and wraps it with its own close logic,
  * which aborts every in-flight request handler. Assigning `onclose` afterwards
  * replaces that wrapper: cleanup still runs, but a tool handler waiting on
- * `extra.signal` (AskUserQuestion, RequestUserInput, the commit proposal) never
+ * `ctx.mcpReq.signal` (AskUserQuestion, RequestUserInput, the commit proposal) never
  * aborts, so its waiter and the session's pending-prompt state leak (#1557).
  */
 export function connectMcpTransport(

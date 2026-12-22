@@ -140,6 +140,7 @@ export function CommandCenterAssignments({ row, task, records, select, refresh }
                         {meta.title}
                         <small>
                           {meta.provider} · {meta.id.slice(0, 8)}
+                          {meta.workflowCoordinatorSessionId === task.coordinatorSessionId && ' · Workflow participant'}
                         </small>
                       </span>
                     </label>

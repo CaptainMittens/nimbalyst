@@ -3,11 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PassThrough } from 'node:stream';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { Server, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node';
 
 const LIMIT = 10 * 1024 * 1024;
 const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: {
@@ -65,7 +63,7 @@ async function stdioFixture() {
 // adapter, without loading Electron, native modules or provider credentials.
 describe('SDK transport boundaries', () => {
   it('rejects misleading media through the actual Node HTTP adapter on loopback before dispatch', async () => {
-    const transport = new StreamableHTTPServerTransport();
+    const transport = new NodeStreamableHTTPServerTransport();
     const server = new Server({ name: 'node-fixture', version: '1' });
     cleanups.push(() => server.close());
     await server.connect(transport);
@@ -112,7 +110,7 @@ describe('SDK transport boundaries', () => {
   it('parses fragmented UTF-8/CRLF, multiple frames and a valid frame exactly at the unread limit', async () => {
     const { input, server, errors } = await stdioFixture();
     const texts: unknown[] = [];
-    server.setRequestHandler(CallToolRequestSchema, async req => {
+    server.setRequestHandler('tools/call', async req => {
       texts.push(req.params.arguments?.text);
       return { content: [] };
     });
@@ -134,9 +132,9 @@ describe('SDK transport boundaries', () => {
     const { input, server, errors, closed } = await stdioFixture();
     const dispatched = vi.fn();
     const aborted = vi.fn();
-    server.setRequestHandler(CallToolRequestSchema, async (_req, extra) => {
+    server.setRequestHandler('tools/call', async (_req, ctx) => {
       dispatched();
-      await new Promise<void>(resolve => extra.signal.addEventListener('abort', () => { aborted(); resolve(); }, { once: true }));
+      await new Promise<void>(resolve => ctx.mcpReq.signal.addEventListener('abort', () => { aborted(); resolve(); }, { once: true }));
       return { content: [] };
     });
     input.write(JSON.stringify(call(2)) + '\n');
@@ -170,7 +168,7 @@ describe('SDK transport boundaries', () => {
     await (await transport.handleRequest(request(initialize))).text();
     let answer!: () => void;
     const dispatched = vi.fn();
-    server.setRequestHandler(CallToolRequestSchema, async () => {
+    server.setRequestHandler('tools/call', async () => {
       dispatched();
       await new Promise<void>(resolve => { answer = resolve; });
       return { content: [{ type: 'text', text: 'answer' }] };

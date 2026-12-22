@@ -99,6 +99,7 @@ export function AgentFeaturesPanel() {
     settingAtom('ai.showMcpSessionStatus'),
   ) as [boolean, (value: boolean) => void];
   const [busySendBehavior, setBusySendBehavior] = useAtom(settingAtom('ai.busySendBehavior'));
+  const [waitReleaseMinutes, setWaitReleaseMinutes] = useAtom(settingAtom('ai.waitReleaseMinutes'));
 
   const [chatShowMessageTimes, setChatShowMessageTimes] = useAtom(
     settingAtom('ai.chatShowMessageTimes'),
@@ -378,6 +379,28 @@ export function AgentFeaturesPanel() {
             <option value="queue">Queue for after the turn</option>
             <option value="interrupt">Interrupt and send</option>
             <option value="steer">Send into the running turn</option>
+          </select>
+        </div>
+
+        <div className="agent-wait-release flex items-start justify-between gap-4 py-3">
+          <div className="flex-1 min-w-0">
+            <div className="text-sm font-medium text-[var(--nim-text)] leading-tight">
+              Free memory while a session waits for your answer
+            </div>
+            <div className="text-xs text-[var(--nim-text-muted)] leading-snug mt-0.5">
+              Claude Agent sessions only. After this time with no answer, Nimbalyst closes the process of the session. The question stays open, and your answer continues the same conversation.
+            </div>
+          </div>
+          <select
+            value={waitReleaseMinutes}
+            onChange={(e) => setWaitReleaseMinutes(Number(e.target.value) as typeof waitReleaseMinutes)}
+            className="py-1.5 px-3 rounded-md text-sm bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)]"
+            data-testid="wait-release-minutes-select"
+          >
+            <option value={5}>5 minutes</option>
+            <option value={15}>15 minutes</option>
+            <option value={60}>60 minutes</option>
+            <option value={0}>Never</option>
           </select>
         </div>
 

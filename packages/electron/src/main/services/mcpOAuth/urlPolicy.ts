@@ -93,8 +93,8 @@ export function assertNoDowngrade(target: string | URL, configuredServerUrl: str
 
 /**
  * Authorization server identifiers compare as parsed URLs, tolerating one
- * trailing slash. Same semantics as the MCP SDK's own comparison, so a value
- * the SDK would accept is never refused here.
+ * trailing slash. The MCP SDK compares plain strings, so this accepts every
+ * value that the SDK would accept, and some that it would refuse.
  */
 export function issuersMatch(a: string, b: string): boolean {
   let [x, y] = [a, b];

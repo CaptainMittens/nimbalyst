@@ -104,6 +104,7 @@ interface OpenAICodexProviderDeps {
 }
 
 interface OpenAICodexModelDiscoveryDeps {
+  onCatalogUnavailable?: () => void;
   loadSdkModule?: () => Promise<CodexSdkModuleLike>;
   /** Reads the bundled codex binary's `model/list` catalog. */
   listCatalogModels?: (apiKey?: string) => Promise<CodexCatalogModel[]>;
@@ -634,6 +635,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
     if (catalogModels.length > 0) {
       return OpenAICodexProvider.modelsFromCatalog(catalogModels, sdkModels, apiModels);
     }
+    deps?.onCatalogUnavailable?.();
     return OpenAICodexProvider.withUnknownDiscoveredModels(
       sdkModels,
       OpenAICodexProvider.getPreferredModels(sdkModels, apiModels),
@@ -949,7 +951,9 @@ export class OpenAICodexProvider extends BaseAgentProvider {
       return cached.ids;
     }
 
-    const openai = new OpenAI({ apiKey });
+    // Optional metadata must not leave a successful app-server scan waiting
+    // through the OpenAI client's long default request timeout and retries.
+    const openai = new OpenAI({ apiKey, timeout: 15_000, maxRetries: 0 });
     const response = await openai.models.list();
     const ids = new Set(response.data.map((model) => model.id));
 

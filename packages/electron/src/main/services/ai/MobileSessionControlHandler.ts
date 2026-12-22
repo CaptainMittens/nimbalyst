@@ -13,6 +13,7 @@ import {
   isToolPermissionProvider,
 } from '@nimbalyst/runtime/ai/server';
 import type { PermissionScope } from '@nimbalyst/runtime';
+import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { ipcMain, BrowserWindow } from 'electron';
 import { logger } from '../../utils/logger';
@@ -24,7 +25,8 @@ import {
   getToolPermissionResponseChannel,
 } from '../../mcp/tools/interactiveToolHandlers';
 import { deliverMobilePromptResponse, resolveSessionProvider } from './MobilePromptDelivery';
-import { isInteractivePromptClosed } from './questionTerminalResultLookup';
+import { findPlanWaiter, PLAN_HAS_NO_WAITER } from './planAnswerWaiter';
+import { hasPersistedPlanAnswer, isInteractivePromptClosed } from './questionTerminalResultLookup';
 import { handleGitCommitResponse } from './MobileGitCommitResponse';
 import { buildToolPermissionResponseRecord } from './claudeCliToolPermission';
 import { findWindowByWorkspace } from '../../window/WindowManager';
@@ -284,12 +286,14 @@ function handlePromptResponse(
 
     case 'exit_plan_mode': {
       const response = payload.response as ExitPlanModeResponse;
-      handleExitPlanModeResponse(
+      void handleExitPlanModeResponse(
         sessionId,
         payload.promptId,
         response,
         findWindowByWorkspace
-      );
+      ).catch((error) => {
+        log.error('[Mobile] ExitPlanMode response failed:', error);
+      });
       break;
     }
 
@@ -504,19 +508,41 @@ async function handleAskUserQuestionResponse(
 /**
  * Handle ExitPlanMode response from mobile
  */
-function handleExitPlanModeResponse(
+async function handleExitPlanModeResponse(
   sessionId: string,
   promptId: string,
   response: ExitPlanModeResponse,
   _findWindowByWorkspace: (workspacePath: string) => BrowserWindow | null | undefined
-): void {
+): Promise<void> {
   log.info('Handling ExitPlanMode response:', promptId, 'approved:', response.approved);
+
+  const { providerType } = await resolveSessionProvider(sessionId);
+  if (!findPlanWaiter(providerType, sessionId, promptId)) {
+    log.warn('[Mobile] ExitPlanMode: no agent waits for this plan, so it stays open:', promptId);
+    // The phone gets no reply to its message. The chat is what reaches it, so the
+    // reason goes there, except for a repeat of an answer that already counted.
+    if (await hasPersistedPlanAnswer(sessionId, promptId)) return;
+    await AgentMessagesRepository.create({
+      sessionId,
+      source: providerType ?? 'claude-code',
+      direction: 'output',
+      createdAt: new Date(),
+      content: JSON.stringify({
+        type: 'system',
+        subtype: 'informational',
+        level: 'warning',
+        content: PLAN_HAS_NO_WAITER,
+      }),
+      hidden: false,
+    });
+    return;
+  }
 
   // ExitPlanMode has no MCP-over-IPC waiter (the SDK's canUseTool promise is
   // resolved directly on the provider). It DOES have a durable record read by
   // MetaAgentService to know a pending plan prompt was answered, so we persist
   // an `exit_plan_mode_response` row matching the desktop shape (SessionHandlers).
-  void deliverMobilePromptResponse({
+  await deliverMobilePromptResponse({
     promptType: 'exit_plan_mode',
     sessionId,
     deliverToProvider: (provider) => {

@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useAtomValue } from 'jotai';
+import { modelDiscoveryPendingAtom } from '../../../store/atoms/modelCatalogAtoms';
 import type {
   AIModel,
   OpenCodeModelCatalogSnapshot,
@@ -65,12 +67,15 @@ export function describeCatalogStatus(
 }
 
 export function useOpenCodeModelCatalog(workspacePath?: string) {
+  const scanning = useAtomValue(modelDiscoveryPendingAtom);
   const [snapshot, setSnapshot] = useState<OpenCodeModelCatalogSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    // OpenCode keeps a separate workspace snapshot. Re-read it after a Settings scan.
+    if (scanning) return;
     if (!workspacePath) {
       setLoading(false);
       return;
@@ -95,7 +100,7 @@ export function useOpenCodeModelCatalog(workspacePath?: string) {
       }
     })();
     return () => { cancelled = true; };
-  }, [workspacePath]);
+  }, [workspacePath, scanning]);
 
   const refresh = useCallback(async () => {
     if (!workspacePath) return;

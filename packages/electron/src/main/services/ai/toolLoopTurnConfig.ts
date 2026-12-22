@@ -47,7 +47,7 @@ interface ToolLoopSession {
 
 export function resolveToolLoopTurnConfig(session: ToolLoopSession, effectiveWorkspacePath: string | undefined) {
   // Tools for providers whose tool loop the host feeds (extension agents). MCP-discovering providers (claude-code, openai-codex)
-  // find these same tools over the SSE MCP server, so they are threaded
+  // find these same tools over the internal MCP server, so they are threaded
   // nothing and their sendMessage call shape is unchanged. Gated on the
   // meta-agent server being up plus a session + workspace, mirroring
   // McpConfigService parity.
@@ -56,7 +56,7 @@ export function resolveToolLoopTurnConfig(session: ToolLoopSession, effectiveWor
   // child session (created agentRole='standard' by MetaAgentService) must
   // NOT get spawn tools, otherwise it can spawn grandchildren and trigger
   // exponential recursion. This mirrors claude-code/openai-codex, where only
-  // a button-created meta-agent gets the spawn tools over the SSE MCP server
+  // a button-created meta-agent gets the spawn tools over the internal MCP server
   // and its standard children cannot spawn. Gate tools and persona on the
   // SAME condition so they stay in lockstep.
   const isMetaAgentToolLoopSession =

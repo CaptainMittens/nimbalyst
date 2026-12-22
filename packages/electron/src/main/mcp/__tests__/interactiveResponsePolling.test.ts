@@ -79,6 +79,24 @@ describe("interactive response polling", () => {
     expect(poll("exec-67e90371")?.answers).toEqual({ ok: "stale" });
   });
 
+  it("takes an answer given before the wait started only when a Claude Code tool_use id names it", () => {
+    const poll = (id: string) => findFreshInteractiveResponse([
+      {
+        createdAt: new Date(1_000),
+        content: JSON.stringify({ type: "ask_user_question_response", questionId: id, answers: { Q: "early" } }),
+      },
+    ], {
+      expectedType: "ask_user_question_response",
+      idFields: ["questionId"],
+      acceptedIds: new Set([id]),
+      notBefore: 2_000,
+    });
+
+    expect(poll("toolu_early")?.answers).toEqual({ Q: "early" });
+    // Other ids can repeat or be guessed, so an old row can be another question's.
+    expect(poll("call_early")).toBeNull();
+  });
+
   it("ignores rows without a trustworthy creation time", () => {
     const response = findFreshInteractiveResponse([
       {

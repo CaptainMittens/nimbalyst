@@ -20,6 +20,7 @@ import { RUN_SHEET_CHANNELS, type CreateWorkflowRequest, type MoveStepResult } f
 
 interface Props {
   active: boolean;
+  onStartBlank?: () => void;
   projects: Project[];
   project: string;
   records: Map<string, BoardSession>;
@@ -120,7 +121,7 @@ function seed(source: Source, people: BoardSession[]) {
 }
 
 export function WorkflowBuilder(props: Props) {
-  const [source, open] = useState<Source>('starter');
+  const [source, open] = useState<Source>(props.onStartBlank ? 'blank' : 'starter');
   const [revision, reset] = useState(0);
   const [opened, setOpened] = useState(false);
   React.useEffect(() => {
@@ -129,6 +130,7 @@ export function WorkflowBuilder(props: Props) {
   if (!props.active && !opened) return null;
   return (
     <section aria-label="Workflow builder" className="cc-workflow" hidden={!props.active}>
+      {props.active && <WorkflowParticipants {...props} />}
       <Editor
         key={revision}
         {...props}
@@ -142,9 +144,38 @@ export function WorkflowBuilder(props: Props) {
   );
 }
 
+function WorkflowParticipants({ records, project, select }: Props) {
+  const groups = new Map<BoardSession, BoardSession[]>();
+  for (const row of records.values()) {
+    const id = row.meta.workflowCoordinatorSessionId;
+    if (!id || row.meta.remoteHostDeviceId || (project && row.project.path !== project)) continue;
+    const coordinator = records.get(sessionKey(row.project.path, id));
+    if (!coordinator?.coordinatedWorkflowTitle) continue;
+    const members = groups.get(coordinator) ?? [];
+    members.push(row);
+    groups.set(coordinator, members);
+  }
+  if (!groups.size) return null;
+  return (
+    <section className="cc-workflow-participants cc-board" aria-label="Workflow participants">
+      <h3>Workflow participants</h3>
+      {Array.from(groups, ([coordinator, members]) => (
+        <div className="cc-line" key={coordinator.key}>
+          <strong>{coordinator.coordinatedWorkflowTitle}</strong>
+          <small>{coordinator.project.name} · {coordinator.meta.title}</small>
+          {members.map(row => (
+            <button key={row.key} onClick={() => select(row.key)}>{row.meta.title} · {row.meta.provider}</button>
+          ))}
+        </div>
+      ))}
+    </section>
+  );
+}
+
 function Editor({
   source,
   replace,
+  onStartBlank,
   projects,
   project,
   records,
@@ -188,6 +219,14 @@ function Editor({
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const [result, report] = useState<HandoffResult>();
+  // Apply the shortcut before paint, even when a previous editor is mounted.
+  // Reuse Start blank's confirmation for unsaved drafts.
+  React.useLayoutEffect(() => {
+    if (!onStartBlank || busy) return;
+    onStartBlank();
+    if (result?.success) replace('blank');
+    else open('blank');
+  }, [onStartBlank, busy, result, replace, open]);
   const invalidate = useSetAtom(handoffRevisionAtom);
   const options = designing
     ? []

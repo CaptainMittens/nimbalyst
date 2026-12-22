@@ -21,6 +21,8 @@ export const INTERNAL_MCP_TOOLS: readonly string[] = [
   'mcp__nimbalyst__display_to_user',
   'mcp__nimbalyst__get_session_edited_files',
   'mcp__nimbalyst__developer_git_commit_proposal',
+  // Writes only the loop's own progress file. A loop has nobody to answer a prompt.
+  'mcp__nimbalyst__super_loop_progress_update',
   // git_log is served by the built-in Developer Tools extension, so it carries
   // the extension prefix (not core). Read-only → safe to auto-allow.
   'mcp__nimbalyst-developer__developer_git_log',

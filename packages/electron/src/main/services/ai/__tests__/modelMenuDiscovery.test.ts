@@ -1,5 +1,12 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveClaudeCodeModelVariant } from '@nimbalyst/runtime/ai/server/types';
+import { discoverClaudeModels, discoverClaudeWindows } from '../claudeModelDiscovery';
+
+const { query } = vi.hoisted(() => ({ query: vi.fn() }));
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query }));
+vi.mock('../claudeCliEnvironment', () => ({ buildLayeredClaudeCliEnvironment: async () => ({ PATH: '/app' }) }));
+vi.mock('@nimbalyst/runtime/electron/claudeCodeEnvironment', () => ({ resolveClaudeCodeExecutablePath: () => '/app/claude' }));
 
 const { windows } = vi.hoisted(() => ({ windows: [] as Array<{ isDestroyed: () => boolean; webContents: { send: ReturnType<typeof vi.fn> } }> }));
 vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => windows } }));
@@ -24,7 +31,67 @@ import {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   windows.length = 0;
+});
+
+describe('Claude catalog probes', () => {
+  it('reads every Anthropic SDK page with the configured API key, retaining individual versions', async () => {
+    const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(request instanceof Request ? request.url : String(request));
+      expect(new Headers(init?.headers).get('x-api-key')).toBe('test-key');
+      const first = !url.searchParams.has('after_id');
+      const id = first ? 'claude-mythos-a' : 'claude-mythos-b';
+      return Response.json({
+        data: [{ id, display_name: id, max_input_tokens: 100000, max_tokens: 8000 }],
+        has_more: first, first_id: id, last_id: id,
+      });
+    });
+    vi.stubGlobal('fetch', fetch);
+    await expect(discoverClaudeModels('claude')).rejects.toThrow('key missing');
+    expect(fetch).not.toHaveBeenCalled();
+    const models = await discoverClaudeModels('claude', 'test-key');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(models.map(m => m.id)).toEqual(['claude:claude-mythos-a', 'claude:claude-mythos-b']);
+    expect(models[1]).toMatchObject({ contextWindow: 100000, maxTokens: 8000 });
+  });
+
+  it('uses a local summary for each exact model and closes probes even on a partial failure', async () => {
+    const close = vi.fn();
+    const getContextUsage = vi.fn()
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce({ model: 'claude-mythos-5-2', rawMaxTokens: 1_000_000, maxTokens: 800_000 })
+      .mockResolvedValueOnce({ model: 'different', rawMaxTokens: 1_000_000 })
+      .mockResolvedValueOnce({ model: 'small', maxTokens: 200_000 });
+    query.mockReturnValue({ getContextUsage, close });
+    const windows = await discoverClaudeWindows(['failed', 'claude-mythos-5-2', 'unknown', 'small']);
+    expect(windows).toEqual(new Map([['claude-mythos-5-2', 1_000_000], ['small', 200_000]]));
+    expect(query).toHaveBeenCalledWith({ prompt: '', options: expect.objectContaining({
+      model: 'claude-mythos-5-2', persistSession: false, tools: [], strictMcpConfig: true,
+    }) });
+    expect(getContextUsage).toHaveBeenCalledWith({ detail: 'summary' });
+    expect(close).toHaveBeenCalledTimes(4);
+  });
+
+  it('preserves runnable SDK identifiers, skips known aliases and closes the probe on success or failure', async () => {
+    const close = vi.fn();
+    const supportedModels = vi.fn().mockResolvedValueOnce([
+      { value: 'default' }, { value: 'opus', resolvedModel: 'claude-opus-5-5' },
+      { value: 'claude-mythos-a', displayName: 'Mythos A' },
+      { value: 'claude-mythos-b', displayName: 'Mythos B' },
+      { value: 'sonnet', resolvedModel: 'claude-sonnet-next' },
+    ]).mockRejectedValueOnce(new Error('not signed in'));
+    query.mockReturnValue({ supportedModels, close });
+    const models = await discoverClaudeModels('claude-code');
+    expect(query).toHaveBeenCalledWith({
+      prompt: '', options: expect.objectContaining({ tools: [], persistSession: false, strictMcpConfig: true }),
+    });
+    expect(models.map(m => resolveClaudeCodeModelVariant(m.id, 'opus'))).toEqual([
+      'claude-mythos-a', 'claude-mythos-b', 'claude-sonnet-next',
+    ]);
+    await expect(discoverClaudeModels('claude-code')).rejects.toThrow('not signed in');
+    expect(close).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('installModelCatalogBroadcast', () => {

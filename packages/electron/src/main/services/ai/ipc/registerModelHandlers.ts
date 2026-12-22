@@ -8,16 +8,23 @@ import { safeSend } from '.././aiServiceUtils';
 import { claudeCliSessionSupportsPlugins } from '.././claudeCliLauncherSingleton';
 import { resolveProviderEnabled } from '.././modelEnablementFilter';
 import { listEnabledModels, registryModelsConfig } from '../enabledModelCatalog';
+import { discoverClaudeModels, discoverClaudeWindows } from '../claudeModelDiscovery';
 import { checkNow } from '../modelChecks';
 import { installModelCatalogBroadcast } from '../modelMenuDiscovery';
 import { type AIServiceContext } from './AIServiceContext';
 import { ProviderFactory } from '@nimbalyst/runtime/ai/server';
 import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
 import {
+  checkProvider,
   decorateCatalogRows,
+  getCatalogState,
   getModelSourceStatuses,
+  hasDetectionSource,
   markModelPicked,
+  requestExplicitCheck,
 } from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
+import type { ModelSourceState } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
+import { getProviderDisplayName } from '@nimbalyst/runtime/ai/modelLabels';
 import { modelFamilies } from '@nimbalyst/runtime/ai/modelFamilies';
 import { type AIModel, type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
 import { BrowserWindow } from 'electron';
@@ -60,6 +67,14 @@ function groupWithCatalog(models: AIModel[], listsFamilies: boolean): Record<str
   return grouped;
 }
 
+const FAILED_CHECKS: ReadonlySet<ModelSourceState> = new Set<ModelSourceState>(['needs-sign-in', 'cannot-reach', 'check-failed']);
+
+/** The provider name in the "Could not refresh" message of a scan. */
+function scanLabel(provider: AIProviderType): string {
+  if (provider === 'claude') return 'Claude API';
+  return provider === 'openai-codex' ? 'Codex' : getProviderDisplayName(provider);
+}
+
 /**
  * Model catalog and per-provider capability listings.
  *
@@ -77,8 +92,13 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
   // change, or after a "Check for models" click, passes `fresh: false`. It needs
   // only what the caches hold, and a clear there would make every provider ask its
   // tool again for one change.
-  safeHandle('ai:getAllModels', async (event, options?: { fresh?: boolean }) => {
-    if (options?.fresh !== false) ModelRegistry.clearCache();
+  //
+  // "Detect & Add AI Models" passes `discover: true`. It asks every enabled
+  // provider again and measures the Claude windows. It clears nothing, so a
+  // provider that fails keeps its last list.
+  safeHandle('ai:getAllModels', async (event, options?: { fresh?: boolean; discover?: boolean }) => {
+    const discover = options?.discover === true;
+    if (!discover && options?.fresh !== false) ModelRegistry.clearCache();
 
     // Settings lists OpenCode's discovered models as checkboxes, so this read
     // is scoped to the sending window's project too -- see ai:getModels.
@@ -110,11 +130,32 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
     if (providerSettings['lmstudio']?.enabled === true) enabledSet.add('lmstudio');
     if (providerSettings['openai-compatible']?.enabled === true) enabledSet.add('openai-compatible');
 
+    const scanWarnings = new Set<string>();
+    if (discover) {
+      // A click checks also while the automatic checks are off, as "Check now" does.
+      const withSource = [...enabledSet].filter(hasDetectionSource);
+      for (const provider of enabledSet) {
+        if (!hasDetectionSource(provider)) requestExplicitCheck(provider);
+      }
+      await Promise.all(withSource.map(provider => checkProvider(provider)));
+    }
     const allModels = await ModelRegistry.getAllModels(
       registryModelsConfig(providerSettings, apiKeys),
       workspacePath,
       enabledSet,
+      discover ? {
+        forceRefresh: true,
+        discoverClaude: discoverClaudeModels,
+        discoverClaudeWindows,
+        onFallback: provider => scanWarnings.add(scanLabel(provider)),
+      } : undefined,
     );
+    if (discover) {
+      // A provider that failed can still answer with its saved list, and then only the status tells.
+      for (const provider of enabledSet) {
+        if (FAILED_CHECKS.has(getCatalogState(provider).status.state)) scanWarnings.add(scanLabel(provider));
+      }
+    }
 
     // Append extension-contributed agent provider models (see ai:getModels).
     for (const agentEntry of getAgentProviderRegistry().list()) {
@@ -134,6 +175,7 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
     return {
       success: true,
       models: allModels,
+      scanWarnings: [...scanWarnings],
       grouped
     };
   });

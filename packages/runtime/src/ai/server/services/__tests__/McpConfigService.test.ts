@@ -208,8 +208,8 @@ describe('McpConfigService', () => {
       expect(config['nimbalyst-mcp']).toBeUndefined();
       expect(config['nimbalyst']).toEqual(
         expect.objectContaining({
-          type: 'sse',
-          transport: 'sse',
+          type: 'http',
+          transport: 'http',
           url: 'http://127.0.0.1:3000/mcp/core?workspacePath=%2Ftest%2Fworkspace&sessionId=session123',
         }),
       );
@@ -253,10 +253,40 @@ describe('McpConfigService', () => {
       });
 
       expect(config['nimbalyst-extension-dev']).toEqual({
-        type: 'sse',
-        transport: 'sse',
+        type: 'http',
+        transport: 'http',
         url: 'http://127.0.0.1:3002/mcp?workspacePath=%2Ftest%2Fworkspace'
       });
+    });
+
+    it('gives extension servers and the compact proxy entry Streamable HTTP', async () => {
+      mockDeps.extensionMcpServerNamesLoader = () => ['slides'];
+      service = new McpConfigService(mockDeps);
+      const options = { workspacePath: '/test/workspace' };
+      const http = { type: 'http', transport: 'http' };
+
+      const direct = await service.getMcpServersConfig(options);
+      expect(direct['nimbalyst-slides']).toEqual(expect.objectContaining(http));
+
+      const compact = await service.getMcpServersConfig({ ...options, toolProxy: true });
+      expect(compact['nimbalyst']).toEqual(expect.objectContaining(http));
+    });
+
+    it('gives every internal nimbalyst server the http type', async () => {
+      mockDeps.extensionMcpServerNamesLoader = () => ['slides'];
+      service = new McpConfigService(mockDeps);
+      const config = await service.getMcpServersConfig({ sessionId: 'session123', workspacePath: '/test/workspace' });
+
+      const internal = Object.keys(config).filter(name => name.startsWith('nimbalyst'));
+      expect(internal).toEqual(expect.arrayContaining(['nimbalyst', 'nimbalyst-host', 'nimbalyst-slides', 'nimbalyst-extension-dev']));
+      expect(internal.filter(name => config[name].type !== 'http')).toEqual([]);
+    });
+
+    it('points the compact entry at the proxy endpoint', async () => {
+      service = new McpConfigService(mockDeps);
+      const config = await service.getMcpServersConfig({ workspacePath: '/test/workspace', toolProxy: true });
+
+      expect(config['nimbalyst'].url).toContain('/mcp/proxy');
     });
 
     describe('Bearer-token plumbing (Issue #146)', () => {

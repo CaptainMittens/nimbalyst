@@ -1398,7 +1398,8 @@ export function initVoiceModeListeners(): () => void {
   cleanups.push(
     window.electronAPI.onAIStreamResponse((data: any) => {
       if (!isVoiceActive()) return;
-      if (!data.isComplete) return;
+      // A wait release parks the turn. The task is not finished; the resumed turn ends it.
+      if (!data.isComplete || data.waitReleased) return;
 
       const cb = getVoiceAgentTaskCompleteCallback();
       if (cb) cb(data);
@@ -1461,8 +1462,16 @@ export function initVoiceModeListeners(): () => void {
       promptId: string;
       promptType: string;
       response: any;
+      /** Set when the main process waits to hear what became of the answer. */
+      resultChannel?: string;
     }) => {
-      if (!isVoiceActive()) return;
+      const report = (result: { success: boolean; error?: string }): void => {
+        if (payload.resultChannel) window.electronAPI.send(payload.resultChannel, result);
+      };
+      if (!isVoiceActive()) {
+        report({ success: false, error: 'Voice mode is not active.' });
+        return;
+      }
 
       // Route the answer to the session that ASKED, not to whatever session
       // the voice agent currently targets: the user may well have switched
@@ -1483,6 +1492,7 @@ export function initVoiceModeListeners(): () => void {
         console.warn(
           `[voiceModeListeners] Dropping voice answer for ${payload.promptId}: not an announced question`,
         );
+        report({ success: false, error: 'This plan was not read out to the user yet.' });
         return;
       }
       const plan = voiceEventQueue.resolveAnswer(queued.eventId, VOICE_DEVICE_ID);
@@ -1490,6 +1500,7 @@ export function initVoiceModeListeners(): () => void {
         console.warn(
           `[voiceModeListeners] Dropping voice answer for ${payload.promptId}: ${plan.reason}`,
         );
+        report({ success: false, error: `The app did not take the answer: ${plan.reason}` });
         pumpVoiceEvents();
         return;
       }
@@ -1499,6 +1510,7 @@ export function initVoiceModeListeners(): () => void {
         console.warn(`[voiceModeListeners] Releasing voice answer claim for ${payload.promptId}: ${why}`);
         voiceEventQueue.releaseAnswer(claimedEventId, VOICE_DEVICE_ID);
         pumpVoiceEvents();
+        report({ success: false, error: why });
       };
       payload = { ...payload, sessionId: plan.target.sessionId };
       pumpVoiceEvents();
@@ -1705,7 +1717,7 @@ export function initVoiceModeListeners(): () => void {
       }
 
       // Use the respondToPromptAtom to persist and resolve the prompt. Its
-      // boolean is the persist result: the claim was taken before this ran, so
+      // result says if the answer was saved: the claim was taken before this ran, so
       // a failure here would otherwise leave the question permanently
       // unanswerable with nothing recorded.
       void Promise.resolve(
@@ -1715,8 +1727,9 @@ export function initVoiceModeListeners(): () => void {
           promptType: payload.promptType as any,
           response,
         }),
-      ).then((persisted) => {
-        if (persisted === false) releaseClaim('persisting the answer failed');
+      ).then((result) => {
+        if (result?.success === false) releaseClaim(result.error ?? 'persisting the answer failed');
+        else report({ success: true });
       });
     })
   );

@@ -198,7 +198,7 @@ export interface ToolCall {
  * OpenAI function-calling shaped tool definition threaded to extension-agent
  * providers so their tool loops (e.g. Gemini) can present the host's
  * meta-agent tools as JSON in the model prompt. Built-in providers ignore this
- * — they discover the same tools over an SSE MCP server instead. Optional and
+ * — they discover the same tools over an MCP server instead. Optional and
  * additive everywhere it appears so no built-in provider path is affected.
  */
 export interface AgentToolDefinition {
@@ -342,7 +342,7 @@ export function shouldBlockStartedSessionProviderSwitch(
  *
  * `haiku` is Haiku 5.5; `haiku-4-5` keeps Haiku 4.5 selectable.
  */
-export const CLAUDE_CODE_VARIANTS = ['fable', 'fable-5-1', 'fable-5', 'opus', 'opus-5', 'opus-4-8', 'opus-4-7', 'opus-4-6', 'sonnet', 'sonnet-5', 'sonnet-4-6', 'haiku', 'haiku-4-5'] as const;
+export const CLAUDE_CODE_VARIANTS = ['fable', 'fable-5-1', 'fable-5', 'opus', 'opus-5-5', 'opus-5', 'opus-4-8', 'opus-4-7', 'opus-4-6', 'sonnet', 'sonnet-5-5', 'sonnet-5', 'sonnet-4-6', 'haiku', 'haiku-4-5'] as const;
 
 let detectedClaudePinLookup: ((provider: string, variant: string) => string | undefined) | undefined;
 

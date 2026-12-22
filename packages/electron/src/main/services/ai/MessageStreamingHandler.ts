@@ -142,6 +142,7 @@ import {
 import { disableParentNotificationsAfterDirectTakeover } from './childSessionTakeover';
 import { installScopedProviderListener } from './providerListenerRegistry';
 import { shouldSettleUnterminatedTurn } from './sessionSettlePolicy';
+import { clearWaitReleased, isWaitReleased, noteReleasedTurnUnwound } from './waitRelease';
 import { captureTutorialMilestone } from '../tutorial/tutorialAnalytics';
 import { trackSendBlocked } from '../analytics/sendWallAnalytics';
 import { addNimAssetRoot } from '../../protocols/nimAssetProtocol';
@@ -1336,6 +1337,8 @@ export class MessageStreamingHandler {
     // done, end the session and play the completion sound.
     const onTeammatesAllCompleted = async (data: { sessionId: string }) => {
       if (!data.sessionId) return;
+      // A wait release closed the process on purpose; background work ending is no turn end.
+      if (isWaitReleased(data.sessionId)) return;
       // Only end the session if it's still tracked as active (lead deferred ending)
       if (stateManager.isSessionActive(data.sessionId)) {
         // Don't end the session if the lead is currently processing or about to
@@ -1368,6 +1371,8 @@ export class MessageStreamingHandler {
     // the deferred session. Mirrors onTeammatesAllCompleted. See NIM-1344 / #732.
     const onSubagentsDrainSettled = async (data: { sessionId: string }) => {
       if (!data.sessionId) return;
+      // A wait release closed the process on purpose; the drain ending is no turn end.
+      if (isWaitReleased(data.sessionId)) return;
       if (!stateManager.isSessionActive(data.sessionId)) return;
       const isLeadBusy = typeof (provider as any).isLeadBusy === 'function'
         && (provider as any).isLeadBusy();
@@ -1433,6 +1438,8 @@ export class MessageStreamingHandler {
 
     // Mark session as running/active
     const stateManager = getSessionStateManager();
+    // A new turn ends the release mark of the last wait; this turn ends in the normal way.
+    clearWaitReleased(session.id);
     await stateManager.startSession({
       sessionId: session.id,
       workspacePath: session.workspacePath || effectiveWorkspacePath,
@@ -2499,7 +2506,8 @@ export class MessageStreamingHandler {
             const isBedrockToolError = chunk.isBedrockToolError || isBedrockToolSearchError(errorMsg);
             const isServerError = chunk.isServerError || false;
 
-            safeSend(event, 'ai:error', {
+            // A released wait shows no error banner: its process closed on purpose.
+            if (!isWaitReleased(session.id)) safeSend(event, 'ai:error', {
               sessionId: session.id,
               message: errorMsg,
               // An agy sign-in error is Gemini's, not Claude's login.
@@ -2822,7 +2830,9 @@ export class MessageStreamingHandler {
               lastTextSection: lastTextSection.trim() || prevTextSection,
               isComplete: true,
               error: providerError,
-              autoContextPending: session.provider === 'claude-code'
+              autoContextPending: session.provider === 'claude-code',
+              // A wait release parks the turn: the renderer refreshes, but no iteration or reminder ends here.
+              ...(isWaitReleased(session.id) && { waitReleased: true }),
             });
 
             // Mark session as complete so UI shows agent is ready.
@@ -2840,8 +2850,10 @@ export class MessageStreamingHandler {
               && typeof (provider as any).willResumeAfterCompletion === 'function'
               && (provider as any).willResumeAfterCompletion());
             const queuedChainAlreadyActive = this.svc.sessionsProcessingQueue.has(session.id);
+            // A wait release closed the process on purpose. The turn is parked, not ended.
+            const waitReleased = isWaitReleased(session.id);
             let queuedContinuationScheduled = false;
-            if (!hasTeammates && !willResume && !queuedChainAlreadyActive) {
+            if (!waitReleased && !hasTeammates && !willResume && !queuedChainAlreadyActive) {
               queuedContinuationScheduled = await this.svc.tryDispatchNextQueuedPrompt(
                 session.id,
                 workspacePath,
@@ -2856,12 +2868,12 @@ export class MessageStreamingHandler {
                 // and wakes on the endSession below.
                 this.svc.requestQueueDrive(session.id, workspacePath, 'fifo-continuation');
               }
-            } else if (willResume && !hasTeammates && canDispatchIntoDrain(session.id)) {
+            } else if (!waitReleased && willResume && !hasTeammates && canDispatchIntoDrain(session.id)) {
               // Answered, but a background task keeps the turn draining: a prompt
               // queued earlier goes onto the live query instead of waiting for it.
               this.svc.requestQueueDrive(session.id, workspacePath, 'drain-follow-up');
             }
-            if (hasTeammates || willResume || queuedChainAlreadyActive || queuedContinuationScheduled) {
+            if (waitReleased || hasTeammates || willResume || queuedChainAlreadyActive || queuedContinuationScheduled) {
               const reason = hasTeammates
                 ? 'teammates still active'
                 : willResume
@@ -3047,7 +3059,7 @@ export class MessageStreamingHandler {
       // the outer catch, so nothing ended the session and it stayed 'running'
       // forever -- Cancel then no-ops, because the turn is already gone, while
       // the renderer's processing reconcile keeps re-asserting the spinner.
-      if (session?.id && shouldSettleUnterminatedTurn({
+      if (session?.id && !isWaitReleased(session.id) && shouldSettleUnterminatedTurn({
         sawComplete: sawCompleteChunk,
         providerError,
         alreadySettled: settledOnErrorChunk,
@@ -3096,7 +3108,8 @@ export class MessageStreamingHandler {
       // running; don't mark it idle.
       const liveState = endedSessionAtComplete ? stateManager.getSessionState(session.id) : undefined;
       const followUpRunning = !!liveState && (liveState.status === 'running' || liveState.isStreaming);
-      if (syncProvider && !this.svc.sessionsProcessingQueue.has(session.id) && !followUpRunning) {
+      // A released wait keeps its open prompt on the phone.
+      if (syncProvider && !isWaitReleased(session.id) && !this.svc.sessionsProcessingQueue.has(session.id) && !followUpRunning) {
         await publishTurnNotExecuting(syncProvider, session.id);
       }
 
@@ -3146,8 +3159,10 @@ export class MessageStreamingHandler {
         });
       }
 
-      // Mark session as error and end it
-      if (session?.id) {
+      // Mark session as error and end it. A released wait did not fail: its process
+      // closed on purpose, so the session keeps its waiting state and tells nobody.
+      const releasedAtError = !!session?.id && isWaitReleased(session.id);
+      if (session?.id && !releasedAtError) {
         await stateManager.updateActivity({
           sessionId: session.id,
           status: 'error'
@@ -3222,8 +3237,8 @@ export class MessageStreamingHandler {
           error: error instanceof Error ? error.message : 'Unknown error'
         });
 
-        // Send error to renderer
-        safeSend(event, 'ai:error', {
+        // Send error to renderer (a released wait shows no error banner)
+        if (!releasedAtError) safeSend(event, 'ai:error', {
           sessionId: session?.id,
           message: error instanceof Error ? error.message : 'Unknown error occurred'
         });
@@ -3245,6 +3260,8 @@ export class MessageStreamingHandler {
       // parked-generator case reaches neither exit and is covered by the
       // ticker's own expiry.
       stopTurnLiveness();
+      // The released turn is gone. A waiting resume may go on.
+      if (session?.id && isWaitReleased(session.id)) noteReleasedTurnUnwound(session.id);
       if (apiRetryTracker.onEnd() === null) safeSend(event, 'ai:apiRetry', { sessionId: session.id, retry: null });
       const turnsLeft = (this.turnsInFlight.get(session.id) ?? 1) - 1;
       if (turnsLeft > 0) this.turnsInFlight.set(session.id, turnsLeft);

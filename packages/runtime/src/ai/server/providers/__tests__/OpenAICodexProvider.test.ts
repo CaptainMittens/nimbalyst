@@ -417,13 +417,16 @@ describe('OpenAICodexProvider', () => {
 
   it('with no saved list the fallback list shows', async () => {
     useModelCatalog();
+    const onCatalogUnavailable = vi.fn();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const models = await OpenAICodexProvider.getModels(undefined, {
+      onCatalogUnavailable,
       listCatalogModels: async () => {
         throw new Error('codex app-server failed to start');
       },
     });
 
+    expect(onCatalogUnavailable).toHaveBeenCalledOnce();
     expect(models[0].id).toBe('openai-codex:gpt-6.2-sol');
     expect(models.map((model) => model.id)).toContain('openai-codex:gpt-5.4-mini');
     // The failure is no longer swallowed: Settings reads it from the status.

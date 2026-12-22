@@ -1872,6 +1872,50 @@ describe('ExitPlanModeWidget', () => {
     expect(screen.getByTestId('exit-plan-mode-widget').dataset.state).toBe('deferred');
   });
 
+  // A phone only sends the answer. The computer can still refuse it.
+  it('shows an answer as sent, not approved, until the result arrives', async () => {
+    const exitPlanModeApprove = vi.fn().mockResolvedValue({ pending: true });
+    setInteractiveWidgetHost('sent-plan', { exitPlanModeApprove } as unknown as InteractiveWidgetHost);
+    const card = (result?: string) => (
+      <JotaiProvider store={globalStore}>
+        <ExitPlanModeWidget
+          message={makeToolMessage('ExitPlanMode', { planFilePath: 'plan.md' }, result)}
+          isExpanded={false}
+          onToggle={() => {}}
+          sessionId="sent-plan"
+        />
+      </JotaiProvider>
+    );
+    const view = render(card());
+    await rtl.act(async () => { fireEvent.click(screen.getByTestId('exit-plan-mode-approve')); });
+    expect(screen.getByTestId('exit-plan-mode-widget').dataset.state).toBe('sent');
+    expect(screen.queryByTestId('exit-plan-mode-approve')).toBeNull();
+
+    // The result repeats the whole plan, so its words must not decide the answer.
+    view.rerender(card('User has approved your plan.\n## Approved Plan:\n1. Fix the missing error when a job is cancelled or denied'));
+    expect(screen.getByTestId('exit-plan-mode-widget').dataset.state).toBe('approved');
+  });
+
+  it('stays answerable and says why when the app refuses the answer', async () => {
+    const exitPlanModeApprove = vi.fn().mockRejectedValueOnce(new Error('The agent no longer waits for this plan.')).mockResolvedValue(undefined);
+    setInteractiveWidgetHost('refused-plan', { exitPlanModeApprove } as unknown as InteractiveWidgetHost);
+    render(
+      <JotaiProvider store={globalStore}>
+        <ExitPlanModeWidget
+          message={makeToolMessage('ExitPlanMode', { planFilePath: 'plan.md' })}
+          isExpanded={false}
+          onToggle={() => {}}
+          sessionId="refused-plan"
+        />
+      </JotaiProvider>
+    );
+    await rtl.act(async () => { fireEvent.click(screen.getByTestId('exit-plan-mode-approve')); });
+    expect(screen.getByTestId('exit-plan-mode-error').textContent).toBe('The agent no longer waits for this plan.');
+
+    await rtl.act(async () => { fireEvent.click(screen.getByTestId('exit-plan-mode-approve')); });
+    expect(screen.getByTestId('exit-plan-mode-widget').dataset.state).toBe('approved');
+  });
+
   it('shows plan file path as clickable link', () => {
     const message = makeToolMessage(
       'ExitPlanMode',

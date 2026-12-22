@@ -3,8 +3,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { MemoryEngine } from '../engine.js';
 import { SparseEmbedder } from '../embedders/sparseEmbedder.js';
 import { createMcpServer } from '../mcp/server.js';
@@ -169,6 +168,20 @@ describe('MCP server adapter (end-to-end over in-memory transport)', () => {
     };
     expect(status.chunks).toBeGreaterThan(0);
     expect(status.embedder.id).toBe('fake');
+    await engine.close();
+  });
+
+  it('keeps the protocol error codes and messages clients already receive', async () => {
+    const engine = await bootEngine();
+    const client = await connect(engine);
+    await expect(client.callTool({ name: 'read_doc', arguments: {} })).rejects.toMatchObject({
+      code: -32602,
+      message: 'MCP error -32602: path is required',
+    });
+    await expect(client.callTool({ name: 'nope', arguments: {} })).rejects.toMatchObject({
+      code: -32601,
+      message: 'MCP error -32601: Unknown tool: nope',
+    });
     await engine.close();
   });
 

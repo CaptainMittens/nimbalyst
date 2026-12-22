@@ -4,6 +4,7 @@ import { registerAskUserQuestionAnswerHandler } from './registerAskUserQuestionA
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { configureCodexQuestionDelivery, deliverCodexQuestionAnswer } from '../codexQuestionDelivery';
 import { configureRequestUserInputResume } from '../requestUserInputOrphanedAnswer';
+import { endReleasedWait } from '../waitRelease';
 import { TrayManager } from '../../../tray/TrayManager';
 import { safeHandle } from '../../../utils/ipcRegistry';
 import { logger } from '../../../utils/logger';
@@ -38,7 +39,7 @@ export function registerInteractivePromptHandlers(ctx: AIServiceContext): void {
     // Not a human turn: it must not supersede other open questions.
     ctx.sendMessageHandler(event, message, { promptOrigin: 'interactive-question' }, sessionId, workspacePath),
     sessionId => ctx.publishQueueStateToSync(sessionId),
-    (sessionId, workspacePath) => ctx.driveQueuedPrompts(sessionId, workspacePath, 'session-idle'),
+    (sessionId, workspacePath, reason = 'session-idle') => ctx.driveQueuedPrompts(sessionId, workspacePath, reason),
   );
   // Handle ExitPlanMode confirmation response from renderer
   safeHandle('ai:exitPlanModeConfirmResponse', async (event, requestId: string, sessionId: string, response: ExitPlanModeResponse) => {
@@ -228,6 +229,8 @@ export function registerInteractivePromptHandlers(ctx: AIServiceContext): void {
         answers: {},
         cancelled: true,
       });
+      // A released session has no process left. The cancel ends its wait with one idle step.
+      await endReleasedWait(resolvedSessionId);
       return { success: true, staleCleared: true };
     }
 

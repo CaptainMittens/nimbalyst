@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, expect, it, vi } from 'vitest';
+import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
 import { TranscriptToolCard, type TranscriptToolCardProps } from '@nimbalyst/runtime/ui/AgentTranscript/components/TranscriptToolCard';
 import { McpAppToolCardContext } from '@nimbalyst/runtime/ui/AgentTranscript/contributions/McpAppToolCardContext';
 import { McpAppCard, McpAppCardContent } from '../McpAppCard';
@@ -13,8 +14,11 @@ import { initWorkstreamState, mcpAppResource, workstreamStateAtom } from '../../
 
 const bridgeTheme = vi.hoisted(() => ({ initial: vi.fn(), update: vi.fn() }));
 const bridges = vi.hoisted(() => [] as { onsizechange?: (size: { height?: number }) => void }[]);
-vi.mock('@modelcontextprotocol/ext-apps/app-bridge', () => ({
-  AppBridge: class {
+// The mock cannot notice an SDK API change. The wire tests turn it off.
+const bridgeMode = vi.hoisted(() => ({ real: false }));
+vi.mock('@modelcontextprotocol/ext-apps/app-bridge', async importOriginal => {
+  const actual = await importOriginal<typeof import('@modelcontextprotocol/ext-apps/app-bridge')>();
+  class FakeAppBridge {
     oninitialized?: () => void;
     onsizechange?: (size: { height?: number }) => void;
     constructor(_client: unknown, _info: unknown, _capabilities: unknown, options: { hostContext: unknown }) {
@@ -27,8 +31,13 @@ vi.mock('@modelcontextprotocol/ext-apps/app-bridge', () => ({
     async sendToolResult() {}
     async teardownResource() {}
     async close() {}
-  },
-}));
+  }
+  return {
+    AppBridge: function (...args: ConstructorParameters<typeof actual.AppBridge>) {
+      return bridgeMode.real ? new actual.AppBridge(...args) : new (FakeAppBridge as any)(...args);
+    },
+  };
+});
 
 const display = {
   handle: 'handle', url: 'nim-preview://mcp-app/shell?handle=handle',
@@ -55,6 +64,7 @@ it('collapses the text result below a live app and preserves the history fallbac
 });
 
 afterEach(() => {
+  bridgeMode.real = false;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -474,4 +484,118 @@ it('scrolls the transcript with a wheel the app forwards, and only from its own 
   send({ type: MCP_APP_WHEEL, deltaY: 120, deltaMode: 0 }, guest);
   expect(transcript.scrollTop).toBe(168);
   view.unmount();
+});
+
+/** Joins a guest to the host as postMessage does: asynchronously, each side seeing the other as the source. */
+function guestWindow() {
+  const deliver = (data: unknown, source: Window) => queueMicrotask(() =>
+    window.dispatchEvent(Object.assign(new Event('message'), { data: structuredClone(data), source, origin: 'null' })));
+  const toHost = { postMessage: (data: unknown) => deliver(data, guest) } as unknown as Window;
+  const toGuest = vi.fn((data: unknown) => deliver(data, toHost));
+  const guest = { postMessage: toGuest } as unknown as Window;
+  vi.spyOn(HTMLIFrameElement.prototype, 'contentWindow', 'get').mockReturnValue(guest);
+  bridgeMode.real = true;
+  return { toHost, toGuest, post: (data: object) => toHost.postMessage(data, '*') };
+}
+
+const settle = () => act(() => new Promise<void>(resolve => setTimeout(resolve, 10)));
+
+it('connects a real app over the real bridge and passes nothing after a revoke', async () => {
+  const { toHost, toGuest, post } = guestWindow();
+  const text = (value: string) => ({ type: 'text' as const, text: value });
+  const invoke = vi.fn(async (channel: string, ..._args: unknown[]): Promise<unknown> => {
+    if (channel === 'mcp-app:open') return { ...display, handle: 'wire-1', serverTools: true };
+    if (channel === 'mcp-app:connect') {
+      return { input: { city: 'Oslo' }, result: { content: [text('Forecast'), { type: 'unknown' }], structuredContent: { high: 4 } } };
+    }
+    if (channel === 'mcp-app:call-tool') return { content: [text('Fresh'), { type: 'unknown' }] };
+    if (channel === 'mcp-app:message') return {};
+    return undefined;
+  });
+  vi.stubGlobal('electronAPI', { invoke });
+  const root = document.documentElement;
+  const oldClass = root.className;
+  root.className = 'dark-theme';
+  const app = new App({ name: 'guest', version: '1.0.0' }, {}, { autoResize: false });
+  const input = vi.fn();
+  const result = vi.fn();
+  const context = vi.fn();
+  app.ontoolinput = input;
+  app.ontoolresult = result;
+  app.onhostcontextchanged = context;
+  try {
+    renderCard('wire');
+    const anchor = await screen.findByTestId('mcp-app-anchor');
+    await act(() => app.connect(new PostMessageTransport(toHost, toHost)));
+    await waitFor(() => expect(result).toHaveBeenCalled());
+    expect(app.getHostVersion()).toEqual({ name: 'Nimbalyst', version: '1.0.0' });
+    expect(app.getHostCapabilities()).toEqual({ openLinks: {}, serverTools: {}, message: { text: {} } });
+    expect(app.getHostContext()).toMatchObject({ theme: 'dark', displayMode: 'inline', containerDimensions: { maxHeight: 10_000 } });
+    expect(input).toHaveBeenCalledWith({ arguments: { city: 'Oslo' } });
+    expect(result).toHaveBeenCalledWith({ content: [text('Forecast')], structuredContent: { high: 4 } });
+
+    await act(async () => {
+      expect(await app.callServerTool({ name: 'refresh', arguments: { n: 1 } })).toEqual({ content: [text('Fresh')] });
+      expect(await app.sendMessage({ role: 'user', content: [text('Hello')] })).toEqual({});
+      expect(await app.openLink({ url: 'https://example.test/a' })).toEqual({});
+      expect(await app.requestDisplayMode({ mode: 'fullscreen' })).toEqual({ mode: 'inline' });
+      await app.sendSizeChanged({ height: 321 });
+    });
+    await settle();
+    expect(anchor.style.height).toBe('321px');
+    expect(invoke).toHaveBeenCalledWith('mcp-app:call-tool', call('wire'), 'wire-1', { name: 'refresh', arguments: { n: 1 } });
+    expect(invoke).toHaveBeenCalledWith('mcp-app:message', call('wire'), 'wire-1', { role: 'user', content: [text('Hello')] });
+    expect(invoke).toHaveBeenCalledWith('mcp-app:open-link', call('wire'), 'wire-1', 'https://example.test/a');
+
+    await act(async () => { root.className = 'light-theme'; });
+    await settle();
+    expect(context).toHaveBeenCalledWith(expect.objectContaining({ theme: 'light' }));
+
+    await act(async () => onMcpAppChange({ ...call('wire'), handle: 'wire-1' }));
+    invoke.mockClear();
+    toGuest.mockClear();
+    root.className = 'dark-theme';
+    post({ jsonrpc: '2.0', id: 90, method: 'tools/call', params: { name: 'refresh' } });
+    post({ jsonrpc: '2.0', id: 91, method: 'ui/message', params: { role: 'user', content: [] } });
+    post({ jsonrpc: '2.0', id: 92, method: 'ping' });
+    await settle();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(toGuest).not.toHaveBeenCalled();
+  } finally {
+    await app.close();
+    root.className = oldClass;
+  }
+});
+
+it('connects an app that speaks the ext-apps 1.x wire and tears it down on handoff', async () => {
+  const { toGuest, post } = guestWindow();
+  const invoke = fixtureIpc();
+  const data = call('wire-1x');
+  renderCard(data.callId);
+  await screen.findByTestId('mcp-app-anchor');
+  const sent = (method: string) => toGuest.mock.calls.map(([message]) => message as { id?: number; method?: string })
+    .find(message => message.method === method);
+  // Copied from what ext-apps 1.1.2 sends: `initialized` carries no params.
+  post({ jsonrpc: '2.0', id: 0, method: 'ui/initialize', params: { appInfo: { name: 'old', version: '1' }, appCapabilities: {}, protocolVersion: '2026-01-26' } });
+  await settle();
+  expect(toGuest).toHaveBeenCalledWith(expect.objectContaining({ id: 0, result: expect.objectContaining({ protocolVersion: '2026-01-26' }) }), '*');
+  post({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+  await settle();
+  expect(sent('ui/notifications/tool-input')).toBeDefined();
+  expect(sent('ui/notifications/tool-result')).toBeDefined();
+
+  act(() => { moveMcpAppToTab(data); });
+  await settle();
+  const teardown = sent('ui/resource-teardown')!;
+  expect(teardown).toBeDefined();
+  post({ jsonrpc: '2.0', id: teardown.id, result: {} });
+  await settle();
+  expect(document.querySelector('iframe')).toBeNull();
+  toGuest.mockClear();
+  post({ jsonrpc: '2.0', id: 1, method: 'ping' });
+  await settle();
+  expect(toGuest).not.toHaveBeenCalled();
+  expect(invoke.mock.calls.filter(([channel]) => channel === 'mcp-app:connect')).toHaveLength(1);
+  await act(async () => closeMcpAppTab(data));
+  await act(async () => onMcpAppChange({ ...data, handle: 'wire-1x-2' }));
 });

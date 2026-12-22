@@ -5,12 +5,13 @@ import path from 'node:path';
 import { app } from 'electron';
 import { afterEach, beforeAll, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { z } from 'zod';
-import type { FirstSeenRecord, SavedModelList } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
+import type { FirstSeenRecord, SavedModelList, SavedModelScan } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
 import {
   createModelCatalogPersistence,
   firstSeenRecordSchema,
   openModelCatalogStore,
   savedModelListSchema,
+  savedModelScanSchema,
   type KeyValueStore,
 } from '../modelCatalogStore';
 
@@ -64,6 +65,7 @@ describe('the store schemas', () => {
   it('describe the same shapes as the catalog types', () => {
     expectTypeOf<z.infer<typeof savedModelListSchema>>().toEqualTypeOf<SavedModelList>();
     expectTypeOf<z.infer<typeof firstSeenRecordSchema>>().toEqualTypeOf<FirstSeenRecord>();
+    expectTypeOf<z.infer<typeof savedModelScanSchema>>().toEqualTypeOf<SavedModelScan>();
   });
 });
 
@@ -199,6 +201,26 @@ describe('the model-catalog store on disk', () => {
     expect(lists).toContainEqual(savedList(provider));
     expect(lists).toContainEqual(savedList('claude-code'));
     expect(firstSeen).toEqual([firstSeenRecord(provider)]);
+  });
+
+  it('keeps one Settings scan per project after a restart, and skips a bad one', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const scan = (scope: string, cacheKey: string | null): SavedModelScan => ({
+      version: 1, provider: 'claude-code', scope, cacheKey,
+      models: [{ id: 'claude-code:custom/claude-x.1', name: 'X', effortLevels: ['low'] }],
+      windows: { 'claude-x.1': 1_000_000 },
+    });
+    const first = createModelCatalogPersistence(openModelCatalogStore());
+    first.saveScan?.(scan('["claude-code","/my.project"]', 'old'));
+    first.saveScan?.(scan('["claude-code","/my.project"]', 'new'));
+    first.saveScan?.(scan('["claude-code",null]', null));
+    first.saveScan?.({ ...scan('bad', null), windows: { x: 'oops' } } as unknown as SavedModelScan);
+
+    expect(createModelCatalogPersistence(openModelCatalogStore()).loadScans?.()).toEqual([
+      scan('["claude-code","/my.project"]', 'new'),
+      scan('["claude-code",null]', null),
+    ]);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it('starts empty from a file that will not parse, and saves again', () => {

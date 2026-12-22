@@ -14,7 +14,8 @@
  * server it used to run was retired in Phase 7.
  */
 
-import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
+import { mcpProtocolError } from "./mcpProtocolError";
 
 import { SettingsControlService } from "../services/SettingsControlService";
 import {
@@ -377,10 +378,10 @@ export async function dispatchSettingsTool(
         );
 
       default:
-        throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
+        throw mcpProtocolError(ProtocolErrorCode.MethodNotFound, `Unknown tool: ${name}`);
     }
   } catch (error) {
-    if (error instanceof McpError) throw error;
+    if (error instanceof ProtocolError) throw error;
     console.error(`[Settings MCP] Tool ${toolName} failed:`, error);
     const message = error instanceof Error ? error.message : String(error);
     return {

@@ -14,6 +14,7 @@ import {
 } from "../services/ai/gitCommitProposalPromptUtils";
 import { setSessionPendingPrompt } from "../services/ai/pendingPromptPersistence";
 import { deliverCodexQuestionAnswer } from "../services/ai/codexQuestionDelivery";
+import { findPlanWaiter, PLAN_HAS_NO_WAITER } from "../services/ai/planAnswerWaiter";
 import { isInteractivePromptClosed } from "../services/ai/questionTerminalResultLookup";
 import { settleOrphanedRequestUserInput } from "../services/ai/requestUserInputOrphanedAnswer";
 import {
@@ -73,6 +74,14 @@ export function registerSessionPromptResponseHandler(): void {
           (await isInteractivePromptClosed(sessionId, promptId))
         ) {
           return { success: false, alreadyAnswered: true, error: "This form is already closed." };
+        }
+        // A cancel closes the plan itself, so it needs no waiting agent.
+        if (
+          promptType === "exit_plan_mode_request" &&
+          response.cancelled !== true &&
+          !findPlanWaiter((await AISessionsRepository.get(sessionId))?.provider, sessionId, promptId)
+        ) {
+          return { success: false, error: PLAN_HAS_NO_WAITER };
         }
         const { database } = await import("../database/PGLiteDatabaseWorker");
         const timestamp = Date.now();

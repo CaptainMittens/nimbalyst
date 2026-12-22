@@ -1,6 +1,5 @@
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
-import type { CallToolRequest, CallToolResult, ListToolsResult } from "@modelcontextprotocol/sdk/types.js";
-import type { JsonSchemaType } from "@modelcontextprotocol/sdk/validation";
+import type { CallToolRequest, CallToolResult, JsonSchemaType, ListToolsResult } from "@modelcontextprotocol/server";
+import { addFormats, Ajv, AjvJsonSchemaValidator } from "@modelcontextprotocol/server/validators/ajv";
 import { MCP_PROXY_TOOL_NAMES } from "@nimbalyst/runtime/ai/server";
 
 export const proxyToolSchemas = [
@@ -28,13 +27,21 @@ export function searchProxyCatalog<T extends { name: string; description?: strin
   }).sort((a, b) => Number(b.name.toLowerCase().includes(term)) - Number(a.name.toLowerCase().includes(term))).slice(0, 5);
 }
 
+// The rules of SDK v1. The v2 default throws on schemas that extensions already
+// ship: a draft-04 `$schema`, or `items` as an array.
+function createSchemaValidator(): AjvJsonSchemaValidator {
+  const ajv = new Ajv({ strict: false, validateFormats: true, validateSchema: false, allErrors: true });
+  addFormats(ajv);
+  return new AjvJsonSchemaValidator(ajv);
+}
+
 // Static tool schemas share their validator. Session-specific schemas can be
 // collected with their compiled validator when the tool list changes.
 const validators = new WeakMap<JsonSchemaType, ReturnType<AjvJsonSchemaValidator["getValidator"]>>();
 export function validateProxyArguments(schema: JsonSchemaType, args: Record<string, unknown>) {
   let validate = validators.get(schema);
   if (!validate) {
-    validate = new AjvJsonSchemaValidator().getValidator(schema);
+    validate = createSchemaValidator().getValidator(schema);
     validators.set(schema, validate);
   }
   return validate(args);

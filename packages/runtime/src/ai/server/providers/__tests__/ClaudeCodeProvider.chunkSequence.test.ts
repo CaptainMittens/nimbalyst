@@ -474,6 +474,31 @@ it('provider abort revokes the active query generation and preserves the earlier
   }
 });
 
+/** Holds the script of a turn that reads one file through one tool call */
+const READ_FILE_SCRIPT = [
+  INIT_CHUNK,
+  {
+    type: 'assistant',
+    session_id: 'sdk-session-1',
+    message: {
+      id: 'msg_1',
+      content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: '/tmp/a.txt' } }],
+    },
+  },
+  {
+    type: 'user',
+    message: {
+      content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'file body', is_error: false }],
+    },
+  },
+  {
+    type: 'assistant',
+    session_id: 'sdk-session-1',
+    message: { id: 'msg_2', content: [{ type: 'text', text: 'done' }] },
+  },
+  { type: 'result', subtype: 'success', is_error: false, num_turns: 2 },
+];
+
 describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
   beforeEach(() => {
     queryMock.mockReset();
@@ -636,31 +661,7 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
 
   it('yields tool_call at tool_use and tool_result when the result comes back', async () => {
     const { provider } = await makeProvider();
-    queryMock.mockImplementation(() =>
-      scriptQuery([
-        INIT_CHUNK,
-        {
-          type: 'assistant',
-          session_id: 'sdk-session-1',
-          message: {
-            id: 'msg_1',
-            content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: '/tmp/a.txt' } }],
-          },
-        },
-        {
-          type: 'user',
-          message: {
-            content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'file body', is_error: false }],
-          },
-        },
-        {
-          type: 'assistant',
-          session_id: 'sdk-session-1',
-          message: { id: 'msg_2', content: [{ type: 'text', text: 'done' }] },
-        },
-        { type: 'result', subtype: 'success', is_error: false, num_turns: 2 },
-      ]),
-    );
+    queryMock.mockImplementation(() => scriptQuery(READ_FILE_SCRIPT));
 
     const chunks = await runTurn(provider, 'read the file');
 
@@ -670,6 +671,18 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
       { type: 'text', content: 'done' },
       { type: 'complete', isComplete: true },
     ]);
+  });
+
+  // Reports a tool call in flight to the wait-release check until its result comes back
+  it('reports a tool call in flight to the wait-release check until its result comes back', async () => {
+    const { provider } = await makeProvider();
+    queryMock.mockImplementation(() => scriptQuery(READ_FILE_SCRIPT));
+    const inFlight: Array<number | undefined> = [];
+    await runTurn(provider, 'read the file', (chunk) => {
+      if (chunk.type === 'tool_call' || chunk.type === 'text') inFlight.push(provider.getWaitReleaseFacts()?.toolCallsInFlight);
+    });
+    expect(inFlight).toEqual([1, 0]);
+    expect(provider.getWaitReleaseFacts()).toBeNull();
   });
 
   it('classifies an is_error result chunk as an error followed by complete', async () => {
@@ -834,7 +847,11 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
     expect(stubs.logError.mock.calls[0]?.[3]).toBe('catch_block');
   });
 
-  it('emits a bare complete when the turn is aborted mid-stream', async () => {
+  // Emits a bare complete and no error when a close mid-stream ends the turn
+  it.each([
+    ['abort', 1],
+    ['releaseWaitingTurn', 0],
+  ] as const)('emits a bare complete and no error when %s closes the turn mid-stream', async (call, stops) => {
     const { provider } = await makeProvider();
     queryMock.mockImplementation(() =>
       scriptQuery([
@@ -853,14 +870,16 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
       ]),
     );
 
+    const stopsBefore = provider.getStopCount();
     const chunks = await runTurn(provider, 'hi', (chunk) => {
-      if (chunk.type === 'text') provider.abort();
+      if (chunk.type === 'text') provider[call]();
     });
 
     expect(normalize(chunks)).toEqual([
       { type: 'text', content: 'first' },
       { type: 'complete', isComplete: true },
     ]);
+    expect(provider.getStopCount()).toBe(stopsBefore + stops);
   });
 
   it('logs a slash-command-error when a slash command produces no output and no tool calls', async () => {

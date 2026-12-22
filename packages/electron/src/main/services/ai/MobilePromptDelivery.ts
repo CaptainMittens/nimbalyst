@@ -29,6 +29,12 @@ import {
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { TrayManager } from '../../tray/TrayManager';
+import {
+  hasTerminalResult,
+  resumeWithLateAskUserQuestionAnswer,
+  settleOrphanedRequestUserInput,
+} from './requestUserInputOrphanedAnswer';
+import { endReleasedWait } from './waitRelease';
 import { logger } from '../../utils/logger';
 
 const log = logger.ai;
@@ -101,6 +107,56 @@ export interface MobilePromptDeliveryDescriptor {
 
   /** Renderer clear events. The driver always also calls tray `onPromptResolved`. */
   notify: () => void;
+}
+
+/**
+ * Starts one new turn for an answer that no live waiter took
+ *
+ * A cancelled answer starts no turn. It ends the wait of a released session
+ * with one idle step.
+ *
+ * Args:
+ *     descriptor::MobilePromptDeliveryDescriptor
+ *         The delivery of the answer. Only `ask_user_question` and
+ *         `request_user_input` on a session of the `claude-code` provider act.
+ *         A payload that is not cancelled starts a turn. A cancelled payload
+ *         ends the released wait.
+ *
+ * Returns:
+ *     Promise<void>
+ *         Resolves when the turn is started or queued, or when there is nothing to do.
+ */
+async function settleLateMobileAnswer(descriptor: MobilePromptDeliveryDescriptor): Promise<void> {
+  const { promptType, sessionId, ipcPayload: payload } = descriptor;
+  if (promptType !== 'ask_user_question' && promptType !== 'request_user_input') return;
+  if (!payload) return;
+  const session = await AISessionsRepository.get(sessionId);
+  // Only a `claude-code` session has a released process; other providers keep their old path.
+  if (!session || session.provider !== 'claude-code') return;
+  if (payload.cancelled === true) {
+    await endReleasedWait(sessionId);
+    return;
+  }
+
+  if (promptType === 'ask_user_question') {
+    await resumeWithLateAskUserQuestionAnswer({
+      sessionId,
+      questionId: payload.questionId as string,
+      answers: (payload.answers ?? {}) as Record<string, string>,
+      session,
+    });
+    return;
+  }
+  const promptId = payload.promptId as string;
+  if (await hasTerminalResult(sessionId, promptId)) return;
+  await settleOrphanedRequestUserInput({
+    sessionId,
+    promptId,
+    answers: (payload.answers ?? {}) as Record<string, unknown>,
+    cancelled: false,
+    respondedBy: 'mobile',
+    session,
+  });
 }
 
 /**
@@ -195,6 +251,16 @@ export async function deliverMobilePromptResponse(
   log.info(
     `[Mobile] ${promptType} resolution: providerConsumed=${providerConsumed}, notifiedWaiter=${notifiedWaiter}`,
   );
+
+  // A question or form that no live waiter took (its process was released while it
+  // waited) gets the answer as one new turn. A failure here must not stop stage 4.
+  if (!providerConsumed && !notifiedWaiter) {
+    try {
+      await settleLateMobileAnswer(descriptor);
+    } catch (err) {
+      log.warn(`[Mobile] ${promptType} late answer threw: ${err}`);
+    }
+  }
 
   if (!persisted && !providerConsumed && !notifiedWaiter) return false;
 

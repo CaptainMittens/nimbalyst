@@ -106,4 +106,19 @@ describe('SessionStateManager', () => {
       sql.includes('UPDATE ai_sessions SET status = $1') && params?.[0] === 'idle' && params?.[1] === 'session-missing'
     )).toBe(true);
   });
+
+  it('keeps a waiting session tracked, and sends no turn-end event, when only the stream flag goes off', async () => {
+    const listener = vi.fn<(event: SessionStateEvent) => void>();
+    manager.subscribe(listener);
+    await manager.startSession({ sessionId: 'session-waits', workspacePath: '/workspace/project' });
+    await manager.updateActivity({ sessionId: 'session-waits', status: 'waiting_for_input' });
+    listener.mockClear();
+
+    await manager.updateActivity({ sessionId: 'session-waits', isStreaming: false });
+
+    expect(manager.getSessionState('session-waits')).toEqual(expect.objectContaining({ status: 'waiting_for_input', isStreaming: false }));
+    // The 5-minute reconcile of the saved "waits" flag leaves each tracked session alone.
+    expect(manager.getTrackedSessionIds()).toContain('session-waits');
+    expect(listener.mock.calls.map(([event]) => event.type)).toEqual(['session:activity']);
+  });
 });

@@ -1831,46 +1831,36 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
 
   // Confirmation handlers
   const handleExitPlanModeApprove = useCallback(async (requestId: string, confirmSessionId: string) => {
-    try {
-      // Use the unified respondToPromptAtom which persists to DB and notifies provider
-      const success = await respondToPrompt({
-        sessionId: confirmSessionId,
-        promptId: requestId,
-        promptType: 'exit_plan_mode_request',
-        response: { approved: true },
-      });
+    // Use the unified respondToPromptAtom which persists to DB and notifies provider.
+    // A refused answer throws, so the plan card stays open and shows the reason.
+    throwUnlessAnswerAccepted(await respondToPrompt({
+      sessionId: confirmSessionId,
+      promptId: requestId,
+      promptType: 'exit_plan_mode_request',
+      response: { approved: true },
+    }));
 
-      if (success) {
-        setAiMode('agent');
+    setAiMode('agent');
 
-        // Track exit plan mode response
-        track('exit_plan_mode_response', {
-          decision: 'approved',
-        });
-      }
-    } catch (error) {
-      console.error('[SessionTranscript] Failed to send ExitPlanMode approval:', error);
-    }
+    // Track exit plan mode response
+    track('exit_plan_mode_response', {
+      decision: 'approved',
+    });
   }, [respondToPrompt, setAiMode]);
 
   const handleExitPlanModeDeny = useCallback(async (requestId: string, confirmSessionId: string, feedback?: string) => {
-    try {
-      // Use the unified respondToPromptAtom which persists to DB and notifies provider
-      await respondToPrompt({
-        sessionId: confirmSessionId,
-        promptId: requestId,
-        promptType: 'exit_plan_mode_request',
-        response: { approved: false, feedback },
-      });
+    throwUnlessAnswerAccepted(await respondToPrompt({
+      sessionId: confirmSessionId,
+      promptId: requestId,
+      promptType: 'exit_plan_mode_request',
+      response: { approved: false, feedback },
+    }));
 
-      // Track exit plan mode response
-      track('exit_plan_mode_response', {
-        decision: 'denied',
-        has_feedback: !!feedback,
-      });
-    } catch (error) {
-      console.error('[SessionTranscript] Failed to send ExitPlanMode denial:', error);
-    }
+    // Track exit plan mode response
+    track('exit_plan_mode_response', {
+      decision: 'denied',
+      has_feedback: !!feedback,
+    });
   }, [respondToPrompt]);
 
   const openSessionWithDraft = useCallback((targetSessionId: string, draftInput: string) => {
@@ -3020,6 +3010,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       <SessionAIInput
         ref={inputRef}
         testId={mode === 'chat' ? 'files-mode-chat-input' : 'agent-mode-chat-input'}
+        showWorkflowPicker={!isArchived && hasSessionData}
         onSend={handleSend}
         onCancel={handleCancel}
         isLoading={isLoading}

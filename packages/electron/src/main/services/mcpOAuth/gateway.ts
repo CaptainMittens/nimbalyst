@@ -24,10 +24,11 @@
 import { createHash, randomUUID } from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { Readable, Transform } from 'stream';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
+import { setTimeout as delay } from 'timers/promises';
+import { isInitializeRequest, SSEClientTransport, type JSONRPCMessage } from '@modelcontextprotocol/client';
+import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node';
 import type { MCPRemoteConfigDescriptor } from '../MCPRemoteOAuth';
+import { trackSessionActivity } from '../../mcp/closeAbandonedSession';
 import type { McpOAuthManager } from './McpOAuthManager';
 import { assertNoDowngrade, sameOrigin } from './urlPolicy';
 import type { FetchLike, McpOAuthErrorType } from './types';
@@ -35,6 +36,8 @@ import type { FetchLike, McpOAuthErrorType } from './types';
 export const GATEWAY_PATH_PREFIX = '/mcp-remote/';
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
+/** Limit for opening a legacy SSE stream, up to its `endpoint` event. The open stream has no limit. */
+const SSE_CONNECT_TIMEOUT_MS = 30_000;
 const FORWARDED_REQUEST_HEADERS = ['content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id'];
 const FORWARDED_RESPONSE_HEADERS = ['content-type', 'cache-control', 'mcp-session-id', 'mcp-protocol-version'];
 
@@ -64,7 +67,7 @@ export interface GatewayRoute {
 interface SseSession {
   /** The route that opened it; a session is only reachable through that route. */
   routeKey: string;
-  server: StreamableHTTPServerTransport;
+  server: NodeStreamableHTTPServerTransport;
   client: SSEClientTransport;
 }
 
@@ -75,13 +78,17 @@ export class McpRemoteGateway {
   private readonly sseSessions = new Map<string, SseSession>();
   private readonly fetchFn: FetchLike;
   private readonly log: GatewayLog;
+  private readonly abandonedSessionGraceMs: number | undefined;
+  private readonly sseConnectTimeoutMs: number;
 
   constructor(
     private readonly manager: McpOAuthManager,
-    options: { fetchFn?: FetchLike; log?: GatewayLog } = {},
+    options: { fetchFn?: FetchLike; log?: GatewayLog; abandonedSessionGraceMs?: number; sseConnectTimeoutMs?: number } = {},
   ) {
     this.fetchFn = options.fetchFn ?? ((input, init) => fetch(input, init));
     this.log = options.log ?? (() => undefined);
+    this.abandonedSessionGraceMs = options.abandonedSessionGraceMs;
+    this.sseConnectTimeoutMs = options.sseConnectTimeoutMs ?? SSE_CONNECT_TIMEOUT_MS;
   }
 
   /**
@@ -236,7 +243,7 @@ export class McpRemoteGateway {
       route.allowSseFallback
       && req.method === 'POST'
       && !headerValue(req, 'mcp-session-id')
-      && isInitializeRequest(body)
+      && isInitialize(body)
       && (response.status === 404 || response.status === 405)
     ) {
       await response.body?.cancel().catch(() => undefined);
@@ -372,7 +379,11 @@ export class McpRemoteGateway {
 
   /** Returns true when an SSE session was started for this request. */
   private async startSseSession(route: GatewayRoute, req: IncomingMessage, res: ServerResponse, body: Buffer | undefined): Promise<boolean> {
-    if (req.method !== 'POST') {
+    const sessionId = headerValue(req, 'mcp-session-id');
+    // `sse-first` may still switch to Streamable HTTP. The request can then
+    // belong to an HTTP session, so only a working SSE stream proves otherwise.
+    const mayFallBackToHttp = route.descriptor.transportStrategy === 'sse-first' && !route.sseFirstFellBack;
+    if (req.method !== 'POST' && (!sessionId || mayFallBackToHttp)) {
       res.writeHead(405).end();
       return false;
     }
@@ -381,11 +392,18 @@ export class McpRemoteGateway {
       sendUnavailable(res, body, credential.errorType);
       return false;
     }
+    // Only `initialize` starts a session. Anything else opens no upstream
+    // connection, because no session would exist to close it later.
+    const startsSession = isInitialize(body);
+    if (!startsSession && !mayFallBackToHttp) {
+      sendNoSession(res, sessionId, body);
+      return false;
+    }
     const serverUrl = route.descriptor.serverUrl;
     const client = new SSEClientTransport(new URL(serverUrl), {
       fetch: (input, init) => this.sseFetch(route, input, init),
     });
-    const server = new StreamableHTTPServerTransport({
+    const server = new NodeStreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (sessionId) => {
         this.sseSessions.set(sessionId, { routeKey: route.key, server, client });
@@ -396,8 +414,7 @@ export class McpRemoteGateway {
       // Each transport's close fires the other's onclose; close once.
       if (closing) return;
       closing = true;
-      const sessionId = server.sessionId;
-      if (sessionId) this.sseSessions.delete(sessionId);
+      if (server.sessionId) this.sseSessions.delete(server.sessionId);
       void client.close().catch(() => undefined);
       void server.close().catch(() => undefined);
     };
@@ -421,9 +438,19 @@ export class McpRemoteGateway {
     client.onerror = () => undefined;
 
     try {
-      await client.start();
+      // The SDK has no connection time limit, and `start()` does not settle on `close()`.
+      const timer = new AbortController();
+      await Promise.race([
+        client.start(),
+        delay(this.sseConnectTimeoutMs, undefined, { signal: timer.signal }).then(() => {
+          throw new GatewayError('The remote MCP server did not open its event stream in time.');
+        }),
+      ]).finally(() => timer.abort());
     } catch (error) {
+      // `server.close()` also closes the upstream connection, through `onclose`.
       void server.close().catch(() => undefined);
+      // The caller left during the wait: there is nobody to try another transport for.
+      if (res.destroyed) return false;
       // `sse-first` means try SSE, then Streamable HTTP, as mcp-remote does.
       if (route.descriptor.transportStrategy === 'sse-first' && !route.sseFirstFellBack) {
         route.sseFirstFellBack = true;
@@ -435,7 +462,17 @@ export class McpRemoteGateway {
       sendUpstreamError(res, body, error);
       return false;
     }
+    if (!startsSession) {
+      closeBoth();
+      sendNoSession(res, sessionId, body);
+      return false;
+    }
     await this.handleSseRequest({ routeKey: route.key, server, client }, req, res, body);
+    if (server.sessionId === undefined) {
+      // The transport refused the request, so no session owns this connection.
+      closeBoth();
+      return false;
+    }
     return true;
   }
 
@@ -449,6 +486,10 @@ export class McpRemoteGateway {
         res.writeHead(400).end('Invalid JSON');
         return;
       }
+    }
+    // A CLI can exit without DELETE; its upstream SSE connection must not stay open.
+    if (req.method === 'GET' || req.method === 'POST') {
+      trackSessionActivity(session.server, req.method, res, this.abandonedSessionGraceMs);
     }
     try {
       await session.server.handleRequest(req as never, res, parsed);
@@ -515,6 +556,7 @@ const UNAVAILABLE_MESSAGES: Partial<Record<McpOAuthErrorType | 'unauthorized', s
   authorization_server_changed: 'This MCP server now uses a different sign-in provider. Authorize it again in Nimbalyst Settings > MCP Servers.',
   token_exchange: 'This MCP server sign-in expired. Authorize it again in Nimbalyst Settings > MCP Servers.',
   credential_storage_unavailable: 'Nimbalyst could not read the saved sign-in for this MCP server.',
+  insecure_endpoint: 'The sign-in address of this MCP server uses plain http. The server must use https before Nimbalyst can renew the sign-in.',
   network: 'The MCP server sign-in could not be refreshed right now. Try again shortly.',
 };
 
@@ -608,13 +650,26 @@ function redactSecrets(text: string, secrets: string[]): string {
   return result;
 }
 
-function isInitializeRequest(body: Buffer | undefined): boolean {
-  if (!body) return false;
+/** Body as JSON; undefined when it is absent or not JSON. */
+function parseJson(body: Buffer | undefined): unknown {
   try {
-    const parsed = JSON.parse(body.toString('utf8'));
-    return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.method === 'initialize');
+    return body && JSON.parse(body.toString('utf8'));
   } catch {
-    return false;
+    return undefined;
+  }
+}
+
+function isInitialize(body: Buffer | undefined): boolean {
+  const parsed = parseJson(body);
+  return Array.isArray(parsed) ? parsed.some(isInitializeRequest) : isInitializeRequest(parsed);
+}
+
+/** Refuse a request that has no open session, with the same answers as the internal MCP server (`httpServer.ts`). */
+function sendNoSession(res: ServerResponse, sessionId: string | undefined, body: Buffer | undefined): void {
+  if (sessionId) {
+    res.writeHead(404).end('Streamable session not found');
+  } else {
+    res.writeHead(400).end(parseJson(body) === undefined ? 'Invalid JSON' : 'Missing sessionId');
   }
 }
 

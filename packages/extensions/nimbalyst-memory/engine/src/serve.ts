@@ -21,7 +21,7 @@
  */
 import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { MemoryEngine } from './engine.js';
 import { createEmbedder, type EmbedderConfig } from './embedders/factory.js';
 import { createMcpServer } from './mcp/server.js';

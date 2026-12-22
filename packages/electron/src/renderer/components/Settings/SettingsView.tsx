@@ -1331,6 +1331,7 @@ export function SettingsView({
 
       <div className="settings-view-body flex flex-1 overflow-hidden relative min-h-0">
         <SettingsSidebar
+          workspacePath={workspacePath ?? undefined}
           selectedCategory={selectedCategory}
           onSelectCategory={setSelectedCategory}
           providerStatus={providerStatus}

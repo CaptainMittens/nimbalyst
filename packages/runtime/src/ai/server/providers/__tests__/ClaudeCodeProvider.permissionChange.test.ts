@@ -390,3 +390,26 @@ describe('answers written on another device in a long session', () => {
     expect(resolve).toHaveBeenCalledWith({ 'Ship it?': 'Yes' });
   });
 });
+
+describe('hasPendingExitPlanModeConfirmation', () => {
+  it('is true only from the plan request until the answer or the abort', async () => {
+    const provider = new ClaudeCodeProvider();
+    const { signal } = new AbortController();
+    const ask = (toolUseID: string) => {
+      (provider as any).currentMode = 'planning';
+      return (provider as any).handleExitPlanMode(undefined, { planFilePath: '/p.md' }, { signal, toolUseID });
+    };
+
+    const answered = ask('plan-1');
+    expect(provider.hasPendingExitPlanModeConfirmation('plan-1')).toBe(true);
+    expect(provider.hasPendingExitPlanModeConfirmation('other-plan')).toBe(false);
+    provider.resolveExitPlanModeConfirmation('plan-1', { approved: true });
+    expect(provider.hasPendingExitPlanModeConfirmation('plan-1')).toBe(false);
+    expect((await answered).behavior).toBe('allow');
+
+    const stopped = ask('plan-2');
+    provider.rejectAllPendingConfirmations();
+    expect(provider.hasPendingExitPlanModeConfirmation('plan-2')).toBe(false);
+    expect((await stopped).behavior).toBe('deny');
+  });
+});

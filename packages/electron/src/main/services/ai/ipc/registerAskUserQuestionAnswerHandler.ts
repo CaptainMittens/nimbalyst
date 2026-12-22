@@ -8,17 +8,9 @@ import {
 import type { AIProviderType } from "@nimbalyst/runtime/ai/server/types";
 import { safeHandle } from "../../../utils/ipcRegistry";
 import { logger } from "../../../utils/logger";
-import {
-  hasTerminalizedAskUserQuestion,
-  persistInteractivePromptTerminalResult,
-} from "../askUserQuestionFallbackResolution";
 import { deliverCodexQuestionAnswer } from "../codexQuestionDelivery";
-import { hasPersistedTerminalResult } from "../questionTerminalResultLookup";
 import { sessionFallbackMayCarryAnswer } from "../../../mcp/tools/interactivePromptFallback";
-import {
-  queueAnswerUntilTurnEnds,
-  shouldQueueAnswerUntilTurnEnds,
-} from "../requestUserInputOrphanedAnswer";
+import { resumeWithLateAskUserQuestionAnswer } from "../requestUserInputOrphanedAnswer";
 import type { AIServiceContext } from "./AIServiceContext";
 
 export function registerAskUserQuestionAnswerHandler(
@@ -186,101 +178,17 @@ export function registerAskUserQuestionAnswerHandler(
       // while session was waiting for input). Auto-resume the session by sending
       // a new message that includes the user's answer. The Claude Code SDK will
       // resume using the stored providerSessionId, picking up conversation history.
-      if (resolvedSessionId && ctx.sendMessageHandler && session) {
-        // Issue #773: without a terminal tool_result the widget stayed pending, so
-        // every re-click auto-resumed again. Refuse a repeat answer for a question
-        // this process already terminalized.
-        // The in-memory set is empty after a restart; the durable row is not,
-        // so a late answer from an older mobile build or voice is refused too.
-        if (
-          hasTerminalizedAskUserQuestion(resolvedSessionId, questionId) ||
-          (await hasPersistedTerminalResult(resolvedSessionId, questionId))
-        ) {
-          logger.main.info(
-            `[AIService] AskUserQuestion already answered without a live handler; ignoring repeat: ${questionId}`
-          );
-          return { success: false, alreadyAnswered: true, error: "Question already answered" };
-        }
-
-        // Issue #1116: terminalize the tool call BEFORE resuming. The live paths
-        // (provider resolve / MCP settle / abort) each write this row; the fallback
-        // did not, so the widget never completed and came back on every remount.
-        await persistInteractivePromptTerminalResult({
+      if (resolvedSessionId && session) {
+        const result = await resumeWithLateAskUserQuestionAnswer({
           sessionId: resolvedSessionId,
           questionId,
           answers,
-          cancelled: false,
+          session,
+          event,
         });
-
-        // The auto-resume is an in-process recovery: it re-enters the provider
-        // with the answer so the SDK resumes from its stored providerSessionId.
-        // `claude-code-cli` has nothing of the sort to resume -- sendMessageHandler
-        // submits into a live CLI composer, so this would type "[Resuming after
-        // answering a question]" into whatever that terminal is doing now, as if
-        // the user had written it. The answer is already durable: the response row
-        // above settles the waiting MCP handler through its DB poll (see
-        // interactiveToolHandlers), and the tool_result just persisted completes
-        // the widget.
-        if (session.provider === "claude-code-cli") {
-          logger.main.info(
-            `[AIService] No live handler for AskUserQuestion on ${session.provider}; leaving the answer for the MCP handler rather than auto-resuming: ${resolvedSessionId}`
-          );
-          return { success: true };
+        if (result === "already-answered") {
+          return { success: false, alreadyAnswered: true, error: "Question already answered" };
         }
-
-        const answerText = Object.entries(answers)
-          .map(([question, answer]) => `${question}: ${answer}`)
-          .join("\n");
-        const resumeMessage = `[Resuming after answering a question]\n\n${answerText}`;
-
-        // A turn is running, or another prompt is blocking it; resuming would
-        // abort it (sendMessage replaces the running request). The answer is
-        // already this card's terminal result above, and reaches the agent
-        // through the prompt queue when the turn ends (NIM-7649).
-        if (shouldQueueAnswerUntilTurnEnds(resolvedSessionId)) {
-          logger.main.info(
-            `[AIService] AskUserQuestion ${questionId} has no live handler but the turn is still running; queuing the answer: ${resolvedSessionId}`
-          );
-          const { workspacePath } = session;
-          try {
-            await queueAnswerUntilTurnEnds({
-              sessionId: resolvedSessionId,
-              promptId: questionId,
-              message: resumeMessage,
-              publish: (id) => ctx.publishQueueStateToSync(id),
-              drive: workspacePath
-                ? () => ctx.driveQueuedPrompts(resolvedSessionId, workspacePath, "session-idle")
-                : undefined,
-            });
-          } catch (err) {
-            logger.main.error(`[AIService] Failed to queue the AskUserQuestion answer for ${questionId}: ${err}`);
-          }
-          return { success: true };
-        }
-
-        logger.main.info(
-          `[AIService] No live handler for AskUserQuestion, auto-resuming session: ${resolvedSessionId}`
-        );
-
-        // Fire-and-forget: resume the session in the background
-        const workspacePath = session.workspacePath;
-        setImmediate(async () => {
-          try {
-            await ctx.sendMessageHandler!(
-              event,
-              resumeMessage,
-              // Not a human turn: it must not supersede other open questions.
-              { promptOrigin: "interactive-question" },
-              resolvedSessionId,
-              workspacePath
-            );
-          } catch (err) {
-            logger.main.error(
-              `[AIService] Failed to auto-resume session after AskUserQuestion: ${err}`
-            );
-          }
-        });
-
         return { success: true };
       }
 

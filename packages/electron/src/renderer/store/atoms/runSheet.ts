@@ -16,6 +16,7 @@ import {
   sessionRegistryAtom,
   sessionStatusAtom,
   sessionStoreAtom,
+  sessionWorkflowAtom,
 } from './sessions';
 import {
   overviewPanelAvailableAtom,
@@ -130,8 +131,10 @@ const lookupBySelection = atomFamily((key: string) => {
         set({ status: 'error' });
       }
     };
+    const stopMembership = store.sub(sessionWorkflowAtom(sessionId), () => void refresh());
     void refresh();
     return () => {
+      stopMembership();
       generation++;
       clearTimeout(timer);
       unsubscribe.forEach(stop => stop());

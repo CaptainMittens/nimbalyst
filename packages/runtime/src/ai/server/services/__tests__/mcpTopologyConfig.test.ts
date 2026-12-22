@@ -41,6 +41,7 @@ describe('Topology descriptor', () => {
       'PromptForUserInput',
       'display_to_user',
       'update_session_meta',
+      'super_loop_progress_update',
     ]);
 
     expect(CORE_ALWAYS_LOAD_TOOLS).not.toContain('developer_git_commit_proposal');
@@ -316,7 +317,7 @@ describe('getMcpServersConfig consolidated topology', () => {
       ...baseDeps(), mcpAuthToken: 'fixture-token', trackersAgentToolsDisabledLoader: () => true,
       mcpConfigLoader: async () => ({ external: { type: 'http', url: 'http://fixture/mcp' } }),
     }).getMcpServersConfig({
-      sessionId: 'origin', workspacePath: '/test/a & b', internalTransport: 'http',
+      sessionId: 'origin', workspacePath: '/test/a & b',
       toolProxy: { [MCP_HOST]: ['send_prompt', 'tracker_list'], [MCP_TRACKERS]: ['tracker_get'] },
     });
     expect(Object.keys(config).sort()).toEqual(['external', MCP_CORE].sort());
@@ -341,7 +342,7 @@ describe('getMcpServersConfig consolidated topology', () => {
     });
     const options = { sessionId: 'origin', workspacePath: '/test/workspace' };
     const direct = await service.getMcpServersConfig(options);
-    const compact = await service.getMcpServersConfig({ ...options, internalTransport: 'http', toolProxy: true });
+    const compact = await service.getMcpServersConfig({ ...options, toolProxy: true });
     const url = new URL(compact[MCP_CORE].url);
     expect(url.searchParams.getAll('server').sort()).toEqual(Object.keys(direct).filter(key => key !== 'external').sort());
     expect(url.searchParams.has('tools')).toBe(false);

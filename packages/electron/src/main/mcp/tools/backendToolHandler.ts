@@ -8,7 +8,8 @@
  * `PrivilegedExtensionHost.request`. This keeps the call in the main↔backend
  * channel (no renderer hop) — important for the voice latency budget.
  */
-import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
+import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
+import { mcpProtocolError } from '../mcpProtocolError';
 import type { BackendToolCallContext, SessionOwner } from '@nimbalyst/extension-sdk';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import {
@@ -95,14 +96,14 @@ export async function handleBackendTool(
       ? findOwnedBackendTool(workspacePath, toolName, call.extensionId)
       : findBackendTool(workspacePath, toolName, call.extensionId);
   if (!entry) {
-    throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${originalName}`);
+    throw mcpProtocolError(ProtocolErrorCode.MethodNotFound, `Unknown tool: ${originalName}`);
   }
 
   const callerOwner = await readCallerOwner(call.sessionId);
   // An owned-sessions tool is invisible to every other session and to voice, so
   // a call to it gets the same "unknown tool" as a name that does not exist.
   if (call.caller !== 'panel' && !isBackendToolVisibleTo(entry, callerOwner?.extensionId ?? null)) {
-    throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${originalName}`);
+    throw mcpProtocolError(ProtocolErrorCode.MethodNotFound, `Unknown tool: ${originalName}`);
   }
 
   const callContext: BackendToolCallContext = {

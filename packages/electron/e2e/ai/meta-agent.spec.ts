@@ -1,7 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { ElectronApplication, Page } from '@playwright/test';
-import { Client } from '@modelcontextprotocol/sdk/client';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { execSync } from 'child_process';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -16,8 +15,10 @@ import {
   switchToAgentMode,
 } from '../utils/testHelpers';
 import {
+  createToolPermissionMessage,
   insertAssistantText,
   insertMessage,
+  insertPendingAskUserQuestion,
   insertUserPrompt,
 } from '../utils/interactivePromptTestHelpers';
 
@@ -98,13 +99,16 @@ async function getMetaSessionId(page: Page, workspaceId: string): Promise<string
   return metaSession.id;
 }
 
-async function getMetaAgentServerPort(page: Page): Promise<number> {
+/**
+ * Read the port of the shared MCP server from the test app.
+ */
+async function getMcpServerPort(page: Page): Promise<number> {
   const result = await invokeElectron<{ success: boolean; port: number | null }>(
     page,
-    'meta-agent:get-server-port'
+    'mcp:get-server-port'
   );
   if (!result.success || !result.port) {
-    throw new Error(`Meta-agent MCP server port unavailable: ${JSON.stringify(result)}`);
+    throw new Error(`MCP server port unavailable: ${JSON.stringify(result)}`);
   }
   return result.port;
 }
@@ -120,12 +124,17 @@ async function getMcpAuthToken(page: Page): Promise<string> {
   return result.token;
 }
 
+/**
+ * Connect an MCP client to the meta-agent tools of one session.
+ */
 async function initializeMetaAgentMcp(port: number, sessionId: string, workspaceId: string, authToken: string): Promise<MetaAgentMcpClient> {
-  // Issue #146: the meta-agent server now requires a bearer token. Forward
-  // it on every request via requestInit.headers, which streamableHttp.ts
-  // merges into both the POST and the GET (SSE) calls.
+  // The meta-agent tools live on the shared server's `/mcp/host` endpoint.
+  // Issue #146: the server requires a bearer token. The transport sends
+  // requestInit.headers on both the POST and the GET (SSE) calls.
+  const url = new URL(`http://127.0.0.1:${port}/mcp/host`);
+  url.search = new URLSearchParams({ sessionId, workspacePath: workspaceId }).toString();
   const transport = new StreamableHTTPClientTransport(
-    new URL(`http://127.0.0.1:${port}/mcp?sessionId=${encodeURIComponent(sessionId)}&workspaceId=${encodeURIComponent(workspaceId)}`),
+    url,
     {
       requestInit: {
         headers: { Authorization: `Bearer ${authToken}` },
@@ -152,7 +161,7 @@ async function reconnectMetaAgentClient(sessionId: string): Promise<void> {
     await metaAgentClient.client.close().catch(() => undefined);
   }
 
-  const port = await getMetaAgentServerPort(page);
+  const port = await getMcpServerPort(page);
   const token = await getMcpAuthToken(page);
   metaAgentClient = await initializeMetaAgentMcp(port, sessionId, workspacePath, token);
 }
@@ -171,7 +180,7 @@ async function callMetaAgentTool<T>(
     name,
     arguments: args,
   });
-  const toolText = result.content?.find?.((entry: { type: string }) => entry.type === 'text')?.text;
+  const toolText = result.content.find((entry) => entry.type === 'text')?.text;
   if (result.isError) {
     throw new Error(
       `Meta-agent tool ${name} failed: ${typeof toolText === 'string' ? toolText : JSON.stringify(result)}`
@@ -252,6 +261,9 @@ async function createLinkedTestSession(options: {
   return sessionId;
 }
 
+/**
+ * Stand in for a live AskUserQuestion waiter, and keep the answer that it gets.
+ */
 async function registerAskUserQuestionFallback(sessionId: string): Promise<void> {
   const channel = `ask-user-question:${sessionId}`;
   if (registeredFallbackChannels.has(channel)) {
@@ -261,18 +273,38 @@ async function registerAskUserQuestionFallback(sessionId: string): Promise<void>
   await electronApp.evaluate(({ ipcMain }, fallbackChannel) => {
     const globalStore = globalThis as any;
     globalStore.__metaAgentAskUserFallbacks ||= {};
+    globalStore.__metaAgentAskUserAnswers ||= {};
 
     const existing = globalStore.__metaAgentAskUserFallbacks[fallbackChannel];
     if (existing) {
       ipcMain.removeListener(fallbackChannel, existing);
     }
 
-    const handler = () => {};
+    const handler = (_event: unknown, answer: unknown) => {
+      globalStore.__metaAgentAskUserAnswers[fallbackChannel] = answer;
+    };
     globalStore.__metaAgentAskUserFallbacks[fallbackChannel] = handler;
     ipcMain.on(fallbackChannel, handler);
   }, channel);
 
   registeredFallbackChannels.add(channel);
+}
+
+/**
+ * Create a session that has a live provider instance, without a turn.
+ *
+ * `respond_to_prompt` answers a permission or plan prompt only through the
+ * session's provider. A row from `test:insert-session` has none.
+ */
+async function createSessionWithProvider(): Promise<string> {
+  const session = await invokeElectron<{ id: string }>(
+    page,
+    'ai:createSession',
+    'claude-code',
+    undefined,
+    workspacePath
+  );
+  return session.id;
 }
 
 test.beforeAll(async () => {
@@ -300,7 +332,7 @@ test.beforeAll(async () => {
   await expect(page.locator(PLAYWRIGHT_TEST_SELECTORS.agentMode)).toBeVisible();
 
   metaSessionId = await createMetaAgentSession(page, workspacePath);
-  const port = await getMetaAgentServerPort(page);
+  const port = await getMcpServerPort(page);
   const token = await getMcpAuthToken(page);
   metaAgentClient = await initializeMetaAgentMcp(port, metaSessionId, workspacePath, token);
 });
@@ -337,8 +369,15 @@ test('creates a meta-agent session that appears in the session list as a group',
   expect(metaSessions).toHaveLength(1);
   expect(metaSessions[0].id).toBe(metaSessionId);
 
-  // Meta-agent sessions should appear as a MetaAgentGroup in the session list
-  await expect(page.locator('[data-testid="meta-agent-group"]')).toBeVisible();
+  // A manager and its child sessions group as one tree in the session list.
+  await createChildSessionWithMetaAgent('Start the first delegated task', { title: 'Grouped child task' });
+  const toggle = page.getByRole('button', { name: /^(Expand|Collapse) Meta Agent$/ });
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute('aria-expanded')) === 'false') {
+    await toggle.click();
+  }
+  await expect(page.getByRole('treeitem', { name: /^Session: Grouped child task,/ }))
+    .toHaveAttribute('aria-level', '2');
 });
 
 test('surfaces delegated child sessions through the meta-agent MCP tools', async () => {
@@ -397,30 +436,17 @@ test('respond_to_prompt resolves child AskUserQuestion prompts when a real waite
   });
   await registerAskUserQuestionFallback(waitingSessionId);
 
-  const questionId = `question-${Date.now()}`;
-  await insertMessage(
-    page,
-    waitingSessionId,
-    'output',
-    JSON.stringify({
-      type: 'ask_user_question_request',
-      questionId,
-      questions: [
-        {
-          question: 'Which release should ship first?',
-          header: 'Release Order',
-          options: [
-            { label: 'API', description: 'Ship the API changes first' },
-            { label: 'UI', description: 'Ship the UI changes first' },
-          ],
-          multiSelect: false,
-        },
+  const { id: questionId } = await insertPendingAskUserQuestion(page, waitingSessionId, [
+    {
+      question: 'Which release should ship first?',
+      header: 'Release Order',
+      options: [
+        { label: 'API', description: 'Ship the API changes first' },
+        { label: 'UI', description: 'Ship the UI changes first' },
       ],
-      timestamp: Date.now(),
-      status: 'pending',
-    }),
-    { source: 'claude-code' }
-  );
+      multiSelect: false,
+    },
+  ]);
 
   const pendingResult = await callMetaAgentTool<{
     sessionId: string;
@@ -454,13 +480,15 @@ test('respond_to_prompt resolves child AskUserQuestion prompts when a real waite
   }>(metaAgentClient, 'get_session_result', { sessionId: waitingSessionId });
   expect(resolvedResult.pendingPrompt).toBeNull();
 
-  const pendingPrompts = await invokeElectron<{ success: boolean; prompts: unknown[] }>(
-    page,
-    'messages:get-pending-prompts',
-    waitingSessionId
+  const delivered = await electronApp.evaluate(
+    (_electron, channel) => (globalThis as any).__metaAgentAskUserAnswers[channel],
+    `ask-user-question:${waitingSessionId}`
   );
-  expect(pendingPrompts.success).toBe(true);
-  expect(pendingPrompts.prompts).toHaveLength(0);
+  expect(delivered).toMatchObject({
+    questionId,
+    answers: { 'Which release should ship first?': 'API' },
+    cancelled: false,
+  });
 });
 
 test('creates worktree-backed child sessions and can attach new child sessions to an existing worktree', async () => {
@@ -528,26 +556,14 @@ test('creates worktree-backed child sessions and can attach new child sessions t
 // =========================================================================
 
 test('respond_to_prompt resolves child permission_request prompts', async () => {
-  const waitingSessionId = await createLinkedTestSession({
-    title: 'Delegated permission test',
-    status: 'waiting_for_input',
-  });
+  const waitingSessionId = await createSessionWithProvider();
 
   const requestId = `perm-${Date.now()}`;
   await insertMessage(
     page,
     waitingSessionId,
     'output',
-    JSON.stringify({
-      type: 'permission_request',
-      requestId,
-      toolName: 'Bash',
-      rawCommand: 'rm -rf /tmp/test',
-      pattern: 'rm *',
-      isDestructive: true,
-      timestamp: Date.now(),
-      status: 'pending',
-    }),
+    createToolPermissionMessage(requestId, 'Bash', 'rm -rf /tmp/test', 'rm *', { isDestructive: true }),
     { source: 'claude-code' }
   );
 
@@ -579,11 +595,8 @@ test('respond_to_prompt resolves child permission_request prompts', async () => 
   expect(resolvedResult.pendingPrompt).toBeNull();
 });
 
-test('respond_to_prompt resolves child exit_plan_mode_request prompts', async () => {
-  const waitingSessionId = await createLinkedTestSession({
-    title: 'Delegated plan review',
-    status: 'waiting_for_input',
-  });
+test('respond_to_prompt leaves a child plan open when no agent waits for it', async () => {
+  const waitingSessionId = await createSessionWithProvider();
 
   const requestId = `plan-${Date.now()}`;
   await insertMessage(
@@ -609,7 +622,8 @@ test('respond_to_prompt resolves child exit_plan_mode_request prompts', async ()
     promptType: 'exit_plan_mode_request',
   });
 
-  const response = await callMetaAgentTool<{ success: boolean }>(
+  // The saved row has no live turn behind it, as after a stop.
+  await expect(callMetaAgentTool(
     metaAgentClient,
     'respond_to_prompt',
     {
@@ -618,13 +632,12 @@ test('respond_to_prompt resolves child exit_plan_mode_request prompts', async ()
       promptType: 'exit_plan_mode_request',
       response: { approved: true, clearContext: false },
     }
-  );
-  expect(response.success).toBe(true);
+  )).rejects.toThrow('no longer waits for this plan');
 
-  const resolvedResult = await callMetaAgentTool<{
+  const resultAfterRefusal = await callMetaAgentTool<{
     pendingPrompt: null | { promptId: string };
   }>(metaAgentClient, 'get_session_result', { sessionId: waitingSessionId });
-  expect(resolvedResult.pendingPrompt).toBeNull();
+  expect(resultAfterRefusal.pendingPrompt).toMatchObject({ promptId: requestId });
 });
 
 test('send_prompt queues a follow-up message to a child session', async () => {
@@ -660,10 +673,9 @@ test('list_queued_prompts exposes bounded queue state for a child session', asyn
     status: 'running',
   });
 
-  await callMetaAgentTool(metaAgentClient, 'send_prompt', {
-    sessionId: childSessionId,
-    prompt: 'This prompt should remain queued for inspection',
-  });
+  // Seed the queue through the app's own IPC. `send_prompt` never queues under
+  // Playwright: it saves the prompt as a message and skips execution.
+  await invokeElectron(page, 'ai:createQueuedPrompt', childSessionId, 'This prompt should remain queued for inspection');
 
   const queue = await callMetaAgentTool<{
     sessionId: string;

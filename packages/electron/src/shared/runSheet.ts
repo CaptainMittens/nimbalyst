@@ -31,7 +31,14 @@ export interface RunSheetResolveRequest {
   sessionId: string;
 }
 
+export interface WorkflowMembership {
+  coordinatorSessionId: string;
+  /** Last known sheet title for the closed picker. */
+  title: string;
+}
+
 export const RUN_SHEET_CHANNELS = {
+  setMembership: 'run-sheet:set-membership',
   createWorkflow: 'run-sheet:create-workflow',
   assignStep: 'run-sheet:assign-step',
   moveStep: 'run-sheet:move-step',

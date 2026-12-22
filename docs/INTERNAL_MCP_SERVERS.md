@@ -4,7 +4,7 @@ This document explains how Nimbalyst implements internal MCP (Model Context Prot
 
 ## Overview
 
-Nimbalyst runs MCP servers **inside the Electron main process** to provide AI capabilities without requiring external server processes. These servers use HTTP with Server-Sent Events (SSE) transport, listening only on localhost.
+Nimbalyst runs MCP servers **inside the Electron main process** to provide AI capabilities without requiring external server processes. Agents connect to these servers by Streamable HTTP. The servers listen only on localhost. They do not serve the older HTTP+SSE transport: a GET without an `mcp-session-id` header gets a 405 answer.
 
 ### Consolidated topology (one port, many endpoints)
 
@@ -42,7 +42,7 @@ Settings writes route through `SettingsControlService` (allow-list, deny-list fo
 │  (runtime/ai/server/providers/ClaudeCodeProvider)│
 │                                                   │
 │  - Manages MCP server configuration              │
-│  - Connects to internal MCP servers via HTTP/SSE │
+│  - Connects to internal MCP servers via HTTP     │
 └─────────────────────────────────────────────────┘
                       ↓ HTTP
 ┌─────────────────────────────────────────────────┐
@@ -50,7 +50,7 @@ Settings writes route through `SettingsControlService` (allow-list, deny-list fo
 │      (electron/src/main/mcp/httpServer.ts)       │
 │                                                   │
 │  - Listens on localhost:PORT                     │
-│  - Handles SSE connections                       │
+│  - Handles Streamable HTTP connections           │
 │  - Registers MCP tools                           │
 │  - Routes tool calls to services                 │
 └─────────────────────────────────────────────────┘
@@ -79,7 +79,7 @@ Settings writes route through `SettingsControlService` (allow-list, deny-list fo
 2. **Port Injection**: Server ports are injected into providers via static methods
 3. **Workspace Context**: Workspace paths are passed via query parameters
 4. **IPC Bridge**: Services coordinate with renderer via IPC handlers
-5. **SSE Transport**: MCP protocol uses Server-Sent Events over HTTP
+5. **Streamable HTTP**: Agents connect to internal servers by Streamable HTTP (`type: 'http'`)
 
 ### Collaborative document comments
 
@@ -102,19 +102,20 @@ Comment writes require `clientMutationId` for idempotency. Main derives the agen
 Create a new file in `packages/electron/src/main/mcp/yourServerName.ts`:
 
 ```typescript
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-  ErrorCode,
-  McpError
-} from '@modelcontextprotocol/sdk/types.js';
+import { isInitializeRequest, ProtocolErrorCode, Server } from '@modelcontextprotocol/server';
+import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node';
+import { randomUUID } from 'crypto';
 import { createServer, IncomingMessage, ServerResponse } from 'http';
+import { json } from 'stream/consumers';
 import { parse as parseUrl } from 'url';
+import { cancelOnDisconnect } from './cancelOnDisconnect';
+import { trackSessionActivity } from './closeAbandonedSession';
+import { connectMcpTransport } from './connectMcpTransport';
+import { mcpProtocolError } from './mcpProtocolError';
+import { refuseSessionlessGet } from './refuseSessionlessGet';
 
-// Store active SSE transports
-const activeTransports = new Map<string, SSEServerTransport>();
+// Store active transports by MCP session ID
+const activeTransports = new Map<string, NodeStreamableHTTPServerTransport>();
 let httpServerInstance: any = null;
 
 export function shutdownYourMcpServer(): Promise<void> {
@@ -163,6 +164,100 @@ export async function startYourMcpServer(): Promise<{ port: number }> {
   throw new Error('[Your MCP] Could not find available port');
 }
 
+function createYourMcpServer(context: string | undefined): Server {
+  console.log('[Your MCP] Connection established with context:', context);
+
+  const server = new Server(
+    {
+      name: 'your-mcp-server',
+      version: '1.0.0',
+    },
+    {
+      capabilities: {
+        tools: {},
+      },
+    }
+  );
+
+  // Register tools
+  server.setRequestHandler('tools/list', async () => {
+    return {
+      tools: [
+        {
+          name: 'your_tool_name',
+          description: 'Description of what your tool does',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              param1: {
+                type: 'string',
+                description: 'Description of param1'
+              }
+            },
+            required: ['param1']
+          }
+        }
+      ]
+    };
+  });
+
+  // Handle tool calls
+  server.setRequestHandler('tools/call', async (request) => {
+    const { name, arguments: args } = request.params;
+
+    switch (name) {
+      case 'your_tool_name': {
+        const param1 = args?.param1 as string;
+
+        if (!param1) {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: 'Error: param1 is required'
+              }
+            ],
+            isError: true
+          };
+        }
+
+        try {
+          // Implement your tool logic here
+          const result = await doSomething(param1);
+
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `Success: ${result}`
+              }
+            ],
+            isError: false
+          };
+        } catch (error) {
+          console.error('[Your MCP] Tool failed:', error);
+          const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `Error: ${errorMessage}`
+              }
+            ],
+            isError: true
+          };
+        }
+      }
+
+      default:
+        throw mcpProtocolError(ProtocolErrorCode.MethodNotFound, `Unknown tool: ${name}`);
+    }
+  });
+
+  return server;
+}
+
 async function tryCreateServer(port: number): Promise<any> {
   return new Promise((resolve, reject) => {
     const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
@@ -171,8 +266,8 @@ async function tryCreateServer(port: number): Promise<any> {
 
       // CORS headers
       res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, mcp-session-id, mcp-protocol-version');
 
       if (req.method === 'OPTIONS') {
         res.writeHead(200);
@@ -187,124 +282,62 @@ async function tryCreateServer(port: number): Promise<any> {
         return;
       }
 
-      // MCP SSE endpoint
-      if (pathname === '/mcp' && req.method === 'GET') {
-        // Extract context from query params (e.g., sessionId, workspacePath)
-        const context = parsedUrl.query.context as string | undefined;
-        console.log('[Your MCP] Connection established with context:', context);
-
-        // Create MCP server instance
-        const server = new Server(
-          {
-            name: 'your-mcp-server',
-            version: '1.0.0',
-          },
-          {
-            capabilities: {
-              tools: {},
-            },
-          }
-        );
-
-        // Register tools
-        server.setRequestHandler(ListToolsRequestSchema, async () => {
-          return {
-            tools: [
-              {
-                name: 'your_tool_name',
-                description: 'Description of what your tool does',
-                inputSchema: {
-                  type: 'object',
-                  properties: {
-                    param1: {
-                      type: 'string',
-                      description: 'Description of param1'
-                    }
-                  },
-                  required: ['param1']
-                }
-              }
-            ]
-          };
-        });
-
-        // Handle tool calls
-        server.setRequestHandler(CallToolRequestSchema, async (request) => {
-          const { name, arguments: args } = request.params;
-
-          switch (name) {
-            case 'your_tool_name': {
-              const param1 = args?.param1 as string;
-
-              if (!param1) {
-                return {
-                  content: [
-                    {
-                      type: 'text',
-                      text: 'Error: param1 is required'
-                    }
-                  ],
-                  isError: true
-                };
-              }
-
-              try {
-                // Implement your tool logic here
-                const result = await doSomething(param1);
-
-                return {
-                  content: [
-                    {
-                      type: 'text',
-                      text: `Success: ${result}`
-                    }
-                  ],
-                  isError: false
-                };
-              } catch (error) {
-                console.error('[Your MCP] Tool failed:', error);
-                const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-
-                return {
-                  content: [
-                    {
-                      type: 'text',
-                      text: `Error: ${errorMessage}`
-                    }
-                  ],
-                  isError: true
-                };
-              }
-            }
-
-            default:
-              throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
-          }
-        });
-
-        // Set up SSE transport
-        res.writeHead(200, {
-          'Content-Type': 'text/event-stream',
-          'Cache-Control': 'no-cache',
-          'Connection': 'keep-alive',
-        });
-
-        const transport = new SSEServerTransport('/mcp', res);
-        const transportId = `${Date.now()}-${Math.random()}`;
-        activeTransports.set(transportId, transport);
-
-        transport.onclose = () => {
-          activeTransports.delete(transportId);
-          console.log('[Your MCP] Transport closed');
-        };
-
-        await server.connect(transport);
+      if (pathname !== '/mcp') {
+        res.writeHead(404);
+        res.end('Not Found');
         return;
       }
 
-      // 404 for unknown routes
-      res.writeHead(404);
-      res.end('Not Found');
+      // A client sends this header on every request after `initialize`
+      const mcpSessionId = req.headers['mcp-session-id'];
+      if (typeof mcpSessionId === 'string') {
+        const transport = activeTransports.get(mcpSessionId);
+        if (!transport) {
+          res.writeHead(404);
+          res.end('Streamable session not found');
+          return;
+        }
+
+        const body = req.method === 'POST' ? await json(req) : undefined;
+        // Abort a waiting tool call when its client goes away
+        cancelOnDisconnect(body, res, transport);
+        // Close a session that a stopped agent leaves behind
+        if (req.method === 'GET' || req.method === 'POST') {
+          trackSessionActivity(transport, req.method, res);
+        }
+        await transport.handleRequest(req, res, body);
+        return;
+      }
+
+      if (req.method === 'GET') {
+        refuseSessionlessGet(res);
+        return;
+      }
+
+      const body = req.method === 'POST' ? await json(req) : undefined;
+      if (!isInitializeRequest(body)) {
+        res.writeHead(400);
+        res.end('Start with an initialize request');
+        return;
+      }
+
+      // Extract context from query params (e.g., sessionId, workspacePath)
+      const server = createYourMcpServer(parsedUrl.query.context as string | undefined);
+      const transport = new NodeStreamableHTTPServerTransport({
+        sessionIdGenerator: () => randomUUID(),
+        onsessioninitialized: (sessionId) => {
+          activeTransports.set(sessionId, transport);
+        }
+      });
+
+      // Pass the cleanup to connectMcpTransport. An `onclose` that you set after
+      // `connect()` stops the abort of waiting tool calls.
+      await connectMcpTransport(server, transport, () => {
+        if (transport.sessionId) activeTransports.delete(transport.sessionId);
+        console.log('[Your MCP] Transport closed');
+      });
+      trackSessionActivity(transport, 'POST', res);
+      await transport.handleRequest(req, res, body);
     });
 
     httpServer.on('error', (error: any) => {
@@ -326,6 +359,8 @@ async function doSomething(param: string): Promise<string> {
   return `Processed: ${param}`;
 }
 ```
+
+A tool that waits for the user must send progress and stop on cancel. Pass `toInteractiveCallExtra(ctx)` from `interactiveCallExtra.ts` to the prompt helpers, never the raw `ctx`: the helpers skip the heartbeat and the cancel without an error when a field is missing.
 
 ### Step 2: Create a Service (Optional)
 
@@ -463,6 +498,8 @@ app.on('before-quit', async (event) => {
 
 If your MCP server should be accessible to Claude Code, update `packages/runtime/src/ai/server/providers/ClaudeCodeProvider.ts`:
 
+The config below connects by Streamable HTTP, which the sample module in Step 1 serves.
+
 ```typescript
 export class ClaudeCodeProvider extends BaseAIProvider {
   // Add static port property
@@ -482,8 +519,8 @@ export class ClaudeCodeProvider extends BaseAIProvider {
     // Include your MCP server if it's started
     if (ClaudeCodeProvider.yourMcpServerPort !== null) {
       config['your-mcp-server'] = {
-        type: 'sse',
-        transport: 'sse',
+        type: 'http',
+        transport: 'http',
         url: `http://127.0.0.1:${ClaudeCodeProvider.yourMcpServerPort}/mcp?context=${encodeURIComponent(contextValue)}`
       };
       console.log('[CLAUDE-CODE] Your MCP server configured on port', ClaudeCodeProvider.yourMcpServerPort);
@@ -547,7 +584,7 @@ app.whenReady().then(async () => {
 ### Context Passing
 
 1. **Query Parameters**: Pass context via URL query params (sessionId, workspacePath)
-2. **Per-Connection State**: Store state per SSE connection, not globally
+2. **Per-Connection State**: Store state per MCP session, not globally
 3. **Workspace Routing**: Use workspace paths to route to correct window
 4. **Document State**: Maintain document state per session to avoid cross-contamination
 
@@ -643,7 +680,7 @@ curl http://127.0.0.1:PORT/health
 
 ### Check Active Connections
 
-Add logging to track active SSE transports:
+Add logging to track active transports:
 
 ```typescript
 console.log('[Your MCP] Active transports:', activeTransports.size);

@@ -137,8 +137,17 @@ interface AnswerPayload {
   answers: JsonRecord;
 }
 
-/** Record every interactive tool call a row carries, by its call id. */
-function collectCalls(parsed: JsonRecord, calls: Map<string, InteractiveCall>): void {
+/**
+ * Records every interactive tool call that a parsed row carries, by its call id
+ *
+ * Args:
+ *     parsed::Record<string, any>
+ *         One `ai_agent_messages` row content, parsed from JSON.
+ *     calls::Map<string, { toolName: string; args: Record<string, any> }>
+ *         Gets one entry per call id. The tool name has no `mcp__` prefix. A call
+ *         id that is already in the map keeps its first entry.
+ */
+export function collectCalls(parsed: JsonRecord, calls: Map<string, InteractiveCall>): void {
   const add = (id: unknown, name: unknown, args: unknown) => {
     const toolName = toolBaseName(name);
     if (typeof id !== 'string' || !id || !INTERACTIVE_TOOLS.has(toolName) || calls.has(id)) return;

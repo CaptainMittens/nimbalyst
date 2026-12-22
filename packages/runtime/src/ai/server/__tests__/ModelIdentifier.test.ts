@@ -42,8 +42,8 @@ describe('ModelIdentifier', () => {
       expect(id.isExtendedContext).toBe(true);
     });
 
-    it('normalizes claude-code opus-5-5 alias to canonical opus', () => {
-      const id = ModelIdentifier.parse('claude-code:opus-5-5-1m');
+    it('normalizes claude-code opus-5-6 alias to canonical opus', () => {
+      const id = ModelIdentifier.parse('claude-code:opus-5-6-1m');
       expect(id.provider).toBe('claude-code');
       expect(id.model).toBe('opus-1m');
       expect(id.combined).toBe('claude-code:opus-1m');
@@ -124,15 +124,16 @@ describe('ModelIdentifier', () => {
       expect(id.isExtendedContext).toBe(true);
     });
 
-    it('accepts explicit opus-5-5 alias and normalizes to canonical opus', () => {
-      const id = ModelIdentifier.create('claude-code', 'Opus-5-5');
+    it('accepts explicit opus-5-6 alias and normalizes to canonical opus', () => {
+      const id = ModelIdentifier.create('claude-code', 'Opus-5-6');
       expect(id.provider).toBe('claude-code');
       expect(id.model).toBe('opus');
       expect(id.combined).toBe('claude-code:opus');
     });
 
-    it.each(['claude-code', 'claude-code-cli'] as const)('normalizes sonnet-5-5 to canonical sonnet and keeps sonnet-5 pinned for %s', (provider) => {
-      expect(ModelIdentifier.create(provider, 'Sonnet-5-5').combined).toBe(`${provider}:sonnet`);
+    it.each(['claude-code', 'claude-code-cli'] as const)('normalizes sonnet-5-6 to canonical sonnet and keeps sonnet-5-5 and sonnet-5 pinned for %s', (provider) => {
+      expect(ModelIdentifier.create(provider, 'Sonnet-5-6').combined).toBe(`${provider}:sonnet`);
+      expect(ModelIdentifier.create(provider, 'Sonnet-5-5').combined).toBe(`${provider}:sonnet-5-5`);
       const pinned = ModelIdentifier.parse(`${provider}:sonnet-5-1m`);
       expect(pinned.combined).toBe(`${provider}:sonnet-5-1m`);
       expect(pinned.baseVariant).toBe('sonnet-5');
@@ -363,10 +364,10 @@ describe('ModelIdentifier', () => {
     });
 
     it('keeps the full id of a moving alias, so a saved id never follows the alias to the next release', () => {
-      // `opus` is pinned to claude-opus-5-5 today. A saved claude-opus-5-5 stays
+      // `opus` is pinned to claude-opus-5-6 today. A saved claude-opus-5-6 stays
       // on that release after the `opus` alias moves on.
-      expect(claudeVariantForFullId('claude-opus-5-5')).toBeNull();
-      expect(ModelIdentifier.create('claude-code', 'claude-opus-5-5').toString()).toBe('claude-code:claude-opus-5-5');
+      expect(claudeVariantForFullId('claude-opus-5-6')).toBeNull();
+      expect(ModelIdentifier.create('claude-code', 'claude-opus-5-6').toString()).toBe('claude-code:claude-opus-5-6');
     });
 
     it('reverses every fixed pin to its own variant and no moving alias pin', () => {

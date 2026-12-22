@@ -1,15 +1,14 @@
 import { handleConsumeSessionInbox } from './tools/consumeSessionInbox';
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { Server, type CallToolRequest, type CallToolResult, type ServerContext } from "@modelcontextprotocol/server";
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { FIRST_PARTY_TOOL_TO_SERVER, MCP_CORE, MCP_EXTENSION_DEV, MCP_PROXY_TOOL_NAMES, extensionServerConfigKey, isExtensionServerConfigKey, parseMcpProxyCall } from "@nimbalyst/runtime/ai/server";
 import { extensionMcpToolFullName, sanitizeExtensionMcpToolName } from "@nimbalyst/runtime/ai/server/services/mcpTopology";
 import { activeExtensionDevTools, proxyToolSchemas, searchProxyCatalog, validateProxyArguments } from "./mcpToolProxy";
 import { connectMcpTransport } from "./connectMcpTransport";
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-} from "@modelcontextprotocol/sdk/types.js";
+import { cancelOnDisconnect } from "./cancelOnDisconnect";
+import { trackSessionActivity } from "./closeAbandonedSession";
+import { toInteractiveCallExtra } from "./interactiveCallExtra";
+import { refuseSessionlessGet } from "./refuseSessionlessGet";
 import { createServer, IncomingMessage, ServerResponse } from "http";
 import { parse as parseUrl } from "url";
 import { randomUUID } from "crypto";
@@ -43,6 +42,11 @@ import { setBackendToolsChangeNotifier } from "./backendToolRegistry";
 // Tool handlers + schemas
 import { handleVoiceAgentSpeak, handleVoiceAgentStop, voiceToolSchemas } from "./tools/voiceToolHandlers";
 import { handleDisplayToUser, displayToolSchemas } from "./tools/displayToolHandler";
+import {
+  getSuperLoopProgressToolSchemas,
+  handleSuperLoopProgressUpdate,
+  SUPER_LOOP_PROGRESS_TOOL_NAME,
+} from "./tools/superLoopProgressTool";
 import {
   handleApplyDiff,
   handleApplyCollabDocEdit,
@@ -157,11 +161,8 @@ export {
 
 let mcpServer: Server | null = null;
 
-// Store active SSE transports by session ID
-const activeTransports = new Map<string, SSEServerTransport>();
-
 interface StreamableTransportMetadata {
-  transport: StreamableHTTPServerTransport;
+  transport: NodeStreamableHTTPServerTransport;
   nimbalystSessionId?: string;
 }
 const activeStreamableTransports = new Map<
@@ -227,24 +228,6 @@ setBackendToolsChangeNotifier((workspacePath: string) => {
 // ---- Server Lifecycle ----
 
 export async function cleanupMcpServer() {
-  // Close all active SSE transports
-  for (const [sessionId, transport] of activeTransports.entries()) {
-    try {
-      if (transport.onclose) {
-        transport.onclose();
-      }
-      const res = (transport as any).res;
-      if (res && !res.headersSent) {
-        res.end();
-      }
-    } catch (error) {
-      console.error(
-        `[MCP Server] Error closing transport ${sessionId}:`,
-        error
-      );
-    }
-  }
-  activeTransports.clear();
   for (const [
     streamableSessionId,
     metadata,
@@ -452,6 +435,7 @@ export function createSharedMcpServer(
       ...displayToolSchemas,
       ...voiceToolSchemas,
       ...getInteractiveToolSchemas(sessionId),
+      ...getSuperLoopProgressToolSchemas(sessionId),
       ...trackerToolSchemas,
       ...feedbackToolSchemas,
       // Host surface (settings + session-context + meta-agent) on `/mcp/host`;
@@ -518,7 +502,7 @@ export function createSharedMcpServer(
   }
 
   // Register tool list handler
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
+  server.setRequestHandler("tools/list", async () => {
     if (endpoint.kind === "proxy") return { tools: proxyToolSchemas };
     let allTools: Array<{ name: string; description: string; inputSchema: any }>;
 
@@ -569,11 +553,12 @@ export function createSharedMcpServer(
   // and keyed by type name, so a tool call must resolve schemas against ITS OWN
   // workspace -- otherwise a call for one project reads (and used to overwrite)
   // another open project's identically-named tracker types (#1035).
-  // `extra` carries the SDK's per-request `sendNotification` and `signal`. The
+  // `extra` carries the call context's `sendNotification` and `signal`. The
   // interactive prompts need both: progress keepalives so the client's idle
   // watchdog never aborts a question the user is still looking at, and the
   // abort signal so a cancelled call tears its waiter down (#1341).
-  server.setRequestHandler(CallToolRequestSchema, withTrackerSchemaWorkspace(workspacePath, async (request: any, extra: any) => {
+  server.setRequestHandler("tools/call", withTrackerSchemaWorkspace(workspacePath, async (request: CallToolRequest, ctx: ServerContext) => {
+    const extra = toInteractiveCallExtra(ctx);
     if (endpoint.kind === "proxy") {
       const { name: operation, arguments: input } = request.params;
       const fail = (text: string) => ({ content: [{ type: "text", text }], isError: true });
@@ -625,7 +610,7 @@ export function createSharedMcpServer(
     try {
       switch (toolName) {
         case 'consume_session_inbox':
-          if (extra.requestId === undefined) throw new Error('Inbox request identity is required');
+          if (ctx.mcpReq.id === undefined) throw new Error('Inbox request identity is required');
           return handleConsumeSessionInbox(sessionId, request);
         case "applyDiff":
           return handleApplyDiff(args, sessionId, workspacePath);
@@ -730,10 +715,10 @@ export function createSharedMcpServer(
           return handleTrackerList(args, workspacePath);
 
         case "tracker_ready":
-          return handleTrackerReady(args, workspacePath);
+          return handleTrackerReady(args ?? {}, workspacePath);
 
         case "work_radar":
-          return handleWorkRadar(args, workspacePath);
+          return handleWorkRadar(args ?? {}, workspacePath);
 
         case "tracker_get":
           return handleTrackerGet(args, workspacePath);
@@ -779,6 +764,9 @@ export function createSharedMcpServer(
 
         case "tracker_get_by_urn":
           return handleTrackerGetByUrn(args, workspacePath);
+
+        case SUPER_LOOP_PROGRESS_TOOL_NAME:
+          return await handleSuperLoopProgressUpdate(args, sessionId);
 
         case "feedback_anonymize_text":
           return handleFeedbackAnonymizeText(args, workspacePath);
@@ -838,10 +826,11 @@ export function createSharedMcpServer(
       }
     } catch (error) {
       console.error(`[MCP:${serverName}] Tool "${name}" failed:`, error);
-      console.error(`[MCP:${serverName}] Tool args:`, JSON.stringify(args).slice(0, 500));
+      console.error(`[MCP:${serverName}] Tool args:`, JSON.stringify(args)?.slice(0, 500));
       throw error;
     }
-  }));
+    // Several tool modules type `content` as `{ type: string }`. The SDK checks each result before it sends it.
+  }) as (request: CallToolRequest, ctx: ServerContext) => Promise<CallToolResult>);
 
   return server;
 }
@@ -1044,7 +1033,7 @@ async function tryCreateServer(port: number): Promise<any> {
           req.headers.accept = ensureMcpAcceptHeader(req.headers.accept);
         }
 
-        // Handle SSE GET request to establish connection
+        // GET opens the notification stream of an existing session
         if (isMcpEndpoint(pathname) && req.method === "GET") {
           // Streamable HTTP GET (session established, uses Mcp-Session-Id header)
           if (mcpSessionIdHeader) {
@@ -1055,6 +1044,7 @@ async function tryCreateServer(port: number): Promise<any> {
               return;
             }
 
+            trackSessionActivity(metadata.transport, "GET", res);
             try {
               await metadata.transport.handleRequest(req, res);
             } catch (error) {
@@ -1070,122 +1060,15 @@ async function tryCreateServer(port: number): Promise<any> {
             return;
           }
 
-          // Extract workspace path and session ID from query parameters
-          const workspacePath = parsedUrl.query.workspacePath as
-            | string
-            | undefined;
-          const sessionId = parsedUrl.query.sessionId as string | undefined;
-
-          if (workspacePath !== undefined && typeof workspacePath !== 'string') {
-            res.writeHead(400);
-            res.end("Invalid workspacePath parameter");
-            return;
-          }
-          if (sessionId !== undefined && typeof sessionId !== 'string') {
-            res.writeHead(400);
-            res.end("Invalid sessionId parameter");
-            return;
-          }
-
-          registerWorkspaceMappingForConnection(workspacePath);
-
-          const server = createSharedMcpServer(
-            workspacePath,
-            sessionId,
-            mcpEndpoint ?? { kind: "legacy" },
-            parsedUrl.query.hostExcludeSettings === "1",
-            parseToolAllowlist(parsedUrl.query.tools),
-            parseProxyServers(parsedUrl.query.server)
-          );
-
-          // Create SSE transport. The message path must match this endpoint so
-          // the client POSTs follow-ups back to the same /mcp[/...] path.
-          const transport = new SSEServerTransport(pathname || "/mcp", res);
-          activeTransports.set(transport.sessionId, transport);
-
-          // SSE keepalive: send periodic comment pings to prevent the
-          // TCP connection from going idle during long-running MCP tool
-          // waits (e.g., AskUserQuestion waiting for user input).
-          // Without this, the connection can silently die and the SDK
-          // subprocess never receives the tool result.
-          const keepaliveInterval = setInterval(() => {
-            try {
-              if (!res.writableEnded) {
-                res.write(": keepalive\n\n");
-              } else {
-                clearInterval(keepaliveInterval);
-              }
-            } catch {
-              clearInterval(keepaliveInterval);
-            }
-          }, 30_000);
-
-          if (sessionId) {
-            serverByNimbalystSession.set(sessionId, server);
-          }
-          if (workspacePath) {
-            if (!serversByWorkspace.has(workspacePath)) {
-              serversByWorkspace.set(workspacePath, new Set());
-            }
-            serversByWorkspace.get(workspacePath)!.add(server);
-          }
-
-          // The close handler goes in before connect(), or it replaces the
-          // wrapper that aborts in-flight tool handlers when the stream drops.
-          connectMcpTransport(server, transport, () => {
-            clearInterval(keepaliveInterval);
-            activeTransports.delete(transport.sessionId);
-            if (sessionId) {
-              serverByNimbalystSession.delete(sessionId);
-            }
-            if (workspacePath) {
-              serversByWorkspace.get(workspacePath)?.delete(server);
-            }
-          })
-            .catch((error) => {
-              console.error("[MCP Server] Connection error:", error);
-              clearInterval(keepaliveInterval);
-              activeTransports.delete(transport.sessionId);
-              if (sessionId) {
-                serverByNimbalystSession.delete(sessionId);
-              }
-              if (workspacePath) {
-                serversByWorkspace.get(workspacePath)?.delete(server);
-              }
-              if (!res.headersSent) {
-                res.writeHead(500);
-                res.end();
-              }
-            });
+          refuseSessionlessGet(res);
         } else if (isMcpEndpoint(pathname) && req.method === "POST") {
-          // Legacy SSE POST flow: route to existing SSE transport if found
-          const legacyTransportSessionId = parsedUrl.query.sessionId as
+          const nimbalystSessionId = parsedUrl.query.sessionId as
             | string
             | undefined;
 
-          if (legacyTransportSessionId !== undefined && typeof legacyTransportSessionId !== 'string') {
+          if (nimbalystSessionId !== undefined && typeof nimbalystSessionId !== 'string') {
             res.writeHead(400);
             res.end("Invalid sessionId parameter");
-            return;
-          }
-
-          const legacyTransport = legacyTransportSessionId
-            ? activeTransports.get(legacyTransportSessionId)
-            : undefined;
-
-          if (legacyTransport && !mcpSessionIdHeader) {
-            try {
-              await legacyTransport.handlePostMessage(req, res);
-            } catch (error) {
-              console.error(
-                "[MCP Server] Error handling legacy SSE POST message:",
-                error
-              );
-              if (!res.headersSent) {
-                res.writeHead(500);
-                res.end("Internal server error");
-              }
-            }
             return;
           }
 
@@ -1194,7 +1077,7 @@ async function tryCreateServer(port: number): Promise<any> {
 
           if (
             !mcpSessionIdHeader &&
-            legacyTransportSessionId &&
+            nimbalystSessionId &&
             !isInitializePayload(parsedBody)
           ) {
             res.writeHead(404);
@@ -1223,18 +1106,10 @@ async function tryCreateServer(port: number): Promise<any> {
             const workspacePath = parsedUrl.query.workspacePath as
               | string
               | undefined;
-            const nimbalystSessionId = parsedUrl.query.sessionId as
-              | string
-              | undefined;
 
             if (workspacePath !== undefined && typeof workspacePath !== 'string') {
               res.writeHead(400);
               res.end("Invalid workspacePath parameter");
-              return;
-            }
-            if (nimbalystSessionId !== undefined && typeof nimbalystSessionId !== 'string') {
-              res.writeHead(400);
-              res.end("Invalid sessionId parameter");
               return;
             }
 
@@ -1255,7 +1130,7 @@ async function tryCreateServer(port: number): Promise<any> {
               serversByWorkspace.get(workspacePath)!.add(server);
             }
 
-            const transport = new StreamableHTTPServerTransport({
+            const transport = new NodeStreamableHTTPServerTransport({
               sessionIdGenerator: () => randomUUID(),
               onsessioninitialized: (streamableSessionId) => {
                 activeStreamableTransports.set(streamableSessionId, {
@@ -1268,27 +1143,27 @@ async function tryCreateServer(port: number): Promise<any> {
               },
             });
 
-            transport.onclose = () => {
+            transport.onerror = (error) => {
+              console.error("[MCP Server] Streamable transport error:", error);
+            };
+
+            await connectMcpTransport(server, transport, () => {
               const streamableSessionId = transport.sessionId;
               if (streamableSessionId) {
                 activeStreamableTransports.delete(streamableSessionId);
               }
-              if (nimbalystSessionId) {
+              if (nimbalystSessionId && serverByNimbalystSession.get(nimbalystSessionId) === server) {
                 serverByNimbalystSession.delete(nimbalystSessionId);
               }
               if (workspacePath) {
                 serversByWorkspace.get(workspacePath)?.delete(server);
               }
-            };
-
-            transport.onerror = (error) => {
-              console.error("[MCP Server] Streamable transport error:", error);
-            };
-
-            await server.connect(transport);
+            });
             streamableMetadata = { transport, nimbalystSessionId };
           }
 
+          cancelOnDisconnect(parsedBody, res, streamableMetadata.transport);
+          trackSessionActivity(streamableMetadata.transport, "POST", res);
           try {
             await streamableMetadata.transport.handleRequest(
               req,

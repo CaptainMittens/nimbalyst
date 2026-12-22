@@ -11,7 +11,7 @@ import {
 import { navigateToNotificationSession } from '../../../store/actions/sessionNotificationNavigation';
 import { SessionCommandCenter } from '../SessionCommandCenter';
 import { useRestoreHandoffs } from '../useRestoreHandoffs';
-import { commandCenterRequestAtom } from '../../../store/atoms/commandCenterRequest';
+import { commandCenterRequestAtom, workflowBuilderRequestAtom } from '../../../store/atoms/commandCenterRequest';
 import { sessionListChangeAtom } from '../../../store/atoms/sessionListChange';
 import { stytchAuthAtom } from '../../../store/atoms/stytchAuth';
 import { laneFor } from '../CommandCenterCards';
@@ -117,6 +117,47 @@ describe('AI Command Center', () => {
     Object.assign(HTMLDialogElement.prototype, modalMethods);
     vi.unstubAllGlobals();
     vi.resetAllMocks();
+  });
+
+  it('opens a blank workflow for the requesting chat project and protects unsaved edits on another request', async () => {
+    const store = mount();
+    act(() => store.set(workflowBuilderRequestAtom, '/two'));
+    const value = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value;
+    await screen.findByLabelText('Workflow name');
+    expect(value('Workflow project')).toBe('/two');
+    expect(value('Task name')).toBe('First task');
+    expect(store.get(workflowBuilderRequestAtom)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Workflow name'), { target: { value: 'Keep my work' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Work' }));
+    act(() => store.set(workflowBuilderRequestAtom, '/one'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
+    expect(value('Workflow name')).toBe('Keep my work');
+    expect(value('Workflow project')).toBe('/two');
+    act(() => store.set(workflowBuilderRequestAtom, '/one'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Replace draft' }));
+    expect(value('Workflow project')).toBe('/one');
+    expect(value('Workflow name')).toBe('New workflow');
+    expect(invoke.mock.calls.some(([channel]) => channel === 'run-sheet:create-workflow')).toBe(false);
+  });
+
+  it('shows a joined session in Workflows without assigning it a task or mixing projects', async () => {
+    invoke.mockImplementation(async (channel, path) => {
+      if (channel !== 'sessions:list') return { filePath: null };
+      const list = sessionList(path);
+      return {
+        ...list,
+        sessions: list.sessions.map(s => s.id === 'other' ? { ...s, workflowCoordinatorSessionId: 'lead' } : s),
+        runSheets: { sheets: [{ coordinatorSessionId: 'lead', markdown: '---\nrunSheet: {}\n---\n# Release ' + path }] },
+      };
+    });
+    mount();
+    await screen.findByText('4 of 4 sessions');
+    fireEvent.click(screen.getByRole('button', { name: 'Workflows' }));
+    const roster = within(screen.getByRole('region', { name: 'Workflow participants' }));
+    expect(roster.getByText('Release /one')).toBeDefined();
+    expect(roster.queryByText('Release /two')).toBeNull();
+    fireEvent.click(roster.getByRole('button', { name: /Test API/ }));
+    expect(screen.getByRole('dialog').textContent).toContain('Test API');
   });
 
   it('marks only the filtered snapshot, keeping newer updates and older requests available', async () => {

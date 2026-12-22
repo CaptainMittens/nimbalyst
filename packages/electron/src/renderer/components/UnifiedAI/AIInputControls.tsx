@@ -9,6 +9,7 @@ import { OpenCodeRoleSelector } from './OpenCodeRoleSelector';
 import { HarnessLayerPicker } from '../AIChat/HarnessLayerPicker';
 import { ContextUsageDisplay } from './ContextUsageDisplay';
 import { ActionPromptsDropdown } from './ActionPromptsDropdown';
+import { SessionWorkflowPicker } from './SessionWorkflowPicker';
 import type { ActionPickerSettings } from '../../store/atoms/actionPrompts';
 import { HelpTooltip } from '../../help';
 
@@ -18,6 +19,7 @@ interface AIInputControlsProps
   extends Pick<
     AIInputProps,
     | 'sessionId'
+    | 'showWorkflowPicker'
     | 'onModeChange'
     | 'provider'
     | 'mode'
@@ -60,6 +62,7 @@ function SessionHarnessSlot({ id, workspacePath }: { id: string; workspacePath: 
 
 export function AIInputControls({
   sessionId,
+  showWorkflowPicker,
   onModeChange,
   provider,
   mode,
@@ -216,6 +219,9 @@ export function AIInputControls({
             />
           </span>
         </HelpTooltip>
+      )}
+      {showWorkflowPicker && sessionId && workspacePath && (
+        <SessionWorkflowPicker key={sessionId} sessionId={sessionId} workspacePath={workspacePath} />
       )}
       {/* Show token usage for all providers - displays "--" if no data yet */}
       <ContextUsageDisplay

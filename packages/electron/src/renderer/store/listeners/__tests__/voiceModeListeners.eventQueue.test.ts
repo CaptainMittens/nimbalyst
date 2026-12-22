@@ -245,6 +245,21 @@ describe('voice listen timeout wiring', () => {
 });
 
 describe('voice event queue wiring', () => {
+  it('does not report a turn that a wait release parked as a finished task', async () => {
+    const streamHandlers: Array<(data: unknown) => void> = [];
+    (window as unknown as { electronAPI: { onAIStreamResponse: unknown } }).electronAPI.onAIStreamResponse =
+      vi.fn((handler: (data: unknown) => void) => { streamHandlers.push(handler); return () => {}; });
+    const { voice, dispose } = await boot();
+    const taskComplete = vi.fn();
+    voice.registerVoiceAgentTaskCompleteCallback(taskComplete);
+    try {
+      streamHandlers.forEach((handler) => handler({ sessionId: ASKING_SESSION, isComplete: true, waitReleased: true }));
+      expect(taskComplete).not.toHaveBeenCalled();
+      streamHandlers.forEach((handler) => handler({ sessionId: ASKING_SESSION, isComplete: true }));
+      expect(taskComplete).toHaveBeenCalledExactlyOnceWith({ sessionId: ASKING_SESSION, isComplete: true });
+    } finally { voice.registerVoiceAgentTaskCompleteCallback(null); dispose(); }
+  });
+
   it('retries a completion when ordinary assistant playback drains', async () => {
     const { voice, dispose } = await boot();
     let playing = true;
@@ -669,6 +684,42 @@ describe('voice event queue wiring', () => {
       expect(
         invoke.mock.calls.filter(([channel]) => channel === 'messages:respond-to-prompt'),
       ).toHaveLength(1);
+    } finally {
+      dispose();
+    }
+  });
+
+  it.each([
+    ['a refused plan answer', { success: false, error: 'The agent no longer waits for this plan.' }, { success: false, error: 'The agent no longer waits for this plan.' }],
+    ['a saved plan answer', { success: true }, { success: true }],
+  ])('reports %s to the voice tool that waits for it', async (_name, saved, reported) => {
+    const { store, sessions, dispose } = await boot();
+    try {
+      store.set(sessions.sessionPendingPromptsAtom(ASKING_SESSION), [{
+        id: 'row-plan', sessionId: ASKING_SESSION, promptType: 'exit_plan_mode_request', promptId: 'plan-1', data: {}, createdAt: 10,
+      }]);
+      store.set(sessions.sessionHasPendingInteractivePromptAtom(ASKING_SESSION), true);
+      await hearAnnouncement();
+      invoke.mockImplementation(async (channel: string) => channel === 'messages:respond-to-prompt' ? saved : undefined);
+      fire('voice-mode:respond-to-prompt', {
+        sessionId: ASKING_SESSION, promptId: 'plan-1', promptType: 'exit_plan_mode_request',
+        response: { approved: true }, resultChannel: 'plan-result',
+      });
+      await settle();
+      expect(sentOn('plan-result')).toEqual([reported]);
+    } finally {
+      dispose();
+    }
+  });
+
+  it('reports a plan answer it drops, so the voice tool does not wait for nothing', async () => {
+    const { dispose } = await boot();
+    try {
+      fire('voice-mode:respond-to-prompt', {
+        sessionId: ASKING_SESSION, promptId: 'never-announced', promptType: 'exit_plan_mode_request',
+        response: { approved: true }, resultChannel: 'plan-result',
+      });
+      expect(sentOn('plan-result')).toEqual([{ success: false, error: expect.any(String) }]);
     } finally {
       dispose();
     }

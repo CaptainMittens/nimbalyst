@@ -12,16 +12,8 @@
  * - restart_nimbalyst - Restart the Nimbalyst application (only when user explicitly requests)
  */
 
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-  type ListToolsResult,
-  ErrorCode,
-  McpError,
-} from "@modelcontextprotocol/sdk/types.js";
+import { ProtocolError, ProtocolErrorCode, Server, type ListToolsResult } from "@modelcontextprotocol/server";
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { createServer, IncomingMessage, ServerResponse } from "http";
 import { parse as parseUrl } from "url";
 import { spawn } from "child_process";
@@ -35,6 +27,11 @@ import { reuseOpenWorkspaceWindow } from "../window/reuseOpenWorkspaceWindow";
 import { getRestartSignalPath, getPackageRoot } from "../utils/appPaths";
 import { setActiveExtensionDevTools, type ExtensionDevToolHandlers } from "./mcpToolProxy";
 import { requireMcpAuth } from "./mcpAuth";
+import { cancelOnDisconnect } from "./cancelOnDisconnect";
+import { trackSessionActivity } from "./closeAbandonedSession";
+import { connectMcpTransport } from "./connectMcpTransport";
+import { mcpProtocolError } from "./mcpProtocolError";
+import { refuseSessionlessGet } from "./refuseSessionlessGet";
 import { selectFocusedRestartSessions } from "./restartContinuationSelection";
 import { tailFile, grepTailFile } from "./logTail";
 import { app as electronApp } from "electron";
@@ -607,15 +604,8 @@ function formatManifestWarnings(warnings: ManifestWarning[]): string {
   return result;
 }
 
-// Store active SSE transports
-interface TransportMetadata {
-  transport: SSEServerTransport;
-  workspacePath?: string;
-}
-const activeTransports = new Map<string, TransportMetadata>();
-
 interface StreamableTransportMetadata {
-  transport: StreamableHTTPServerTransport;
+  transport: NodeStreamableHTTPServerTransport;
   workspacePath?: string;
 }
 const activeStreamableTransports = new Map<
@@ -663,24 +653,6 @@ export function setExtensionManagementFns(fns: {
 }
 
 export function cleanupExtensionDevServer() {
-  for (const [transportId, metadata] of activeTransports.entries()) {
-    try {
-      if (metadata.transport.onclose) {
-        metadata.transport.onclose();
-      }
-      const res = (metadata.transport as any).res;
-      if (res && !res.headersSent) {
-        res.end();
-      }
-    } catch (error) {
-      console.error(
-        `[Extension Dev MCP] Error closing transport ${transportId}:`,
-        error
-      );
-    }
-  }
-  activeTransports.clear();
-
   for (const [
     streamableTransportId,
     metadata,
@@ -830,8 +802,8 @@ function createExtensionDevMcpServer(
   };
 
   const tools = createExtensionDevToolHandlers(workspacePath);
-  server.setRequestHandler(ListToolsRequestSchema, tools.list);
-  server.setRequestHandler(CallToolRequestSchema, tools.call);
+  server.setRequestHandler("tools/list", tools.list);
+  server.setRequestHandler("tools/call", tools.call);
   return server;
 }
 
@@ -2722,12 +2694,12 @@ ${script}
       }
 
       default:
-        throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
+        throw mcpProtocolError(ProtocolErrorCode.MethodNotFound, `Unknown tool: ${name}`);
     }
     } catch (error) {
-      if (error instanceof McpError) throw error;
+      if (error instanceof ProtocolError) throw error;
       console.error(`[MCP:nimbalyst-extension-dev] Tool "${name}" failed:`, error);
-      console.error(`[MCP:nimbalyst-extension-dev] Tool args:`, JSON.stringify(args).slice(0, 500));
+      console.error(`[MCP:nimbalyst-extension-dev] Tool args:`, JSON.stringify(args)?.slice(0, 500));
       throw error;
     }
   };
@@ -2816,7 +2788,7 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
           return;
         }
 
-        // Handle SSE GET request to establish connection
+        // GET opens the notification stream of an existing session
         if (pathname === "/mcp" && req.method === "GET") {
           // Streamable HTTP GET (session established, uses Mcp-Session-Id header)
           if (mcpSessionIdHeader) {
@@ -2827,6 +2799,7 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
               return;
             }
 
+            trackSessionActivity(metadata.transport, "GET", res);
             try {
               await metadata.transport.handleRequest(req, res);
             } catch (error) {
@@ -2842,66 +2815,16 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
             return;
           }
 
-          const workspacePath = parsedUrl.query.workspacePath as
-            | string
-            | undefined;
-
-          const server = createExtensionDevMcpServer(workspacePath);
-
-          // Create SSE transport
-          const transport = new SSEServerTransport("/mcp", res);
-          activeTransports.set(transport.sessionId, {
-            transport,
-            workspacePath,
-          });
-
-
-          // Connect server to transport
-          server
-            .connect(transport)
-            .then(() => {
-              transport.onclose = () => {
-                activeTransports.delete(transport.sessionId);
-              };
-            })
-            .catch((error) => {
-              console.error("[Extension Dev MCP] Connection error:", error);
-              activeTransports.delete(transport.sessionId);
-              if (!res.headersSent) {
-                res.writeHead(500);
-                res.end();
-              }
-            });
+          refuseSessionlessGet(res);
         } else if (pathname === "/mcp" && req.method === "POST") {
-          // Legacy SSE POST flow: route to existing SSE transport if found
-          const legacyTransportSessionId = parsedUrl.query.sessionId as
+          const sessionId = parsedUrl.query.sessionId as
             | string
             | undefined;
 
           // Validate sessionId is a string if provided (could be array if duplicated)
-          if (legacyTransportSessionId !== undefined && typeof legacyTransportSessionId !== 'string') {
+          if (sessionId !== undefined && typeof sessionId !== 'string') {
             res.writeHead(400);
             res.end("Invalid sessionId parameter");
-            return;
-          }
-
-          const legacyMetadata = legacyTransportSessionId
-            ? activeTransports.get(legacyTransportSessionId)
-            : undefined;
-
-          if (legacyMetadata && !mcpSessionIdHeader) {
-            try {
-              await legacyMetadata.transport.handlePostMessage(req, res);
-            } catch (error) {
-              console.error(
-                "[Extension Dev MCP] Error handling legacy SSE POST message:",
-                error
-              );
-              if (!res.headersSent) {
-                res.writeHead(500);
-                res.end("Internal server error");
-              }
-            }
             return;
           }
 
@@ -2910,10 +2833,9 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
 
           if (
             !mcpSessionIdHeader &&
-            legacyTransportSessionId &&
+            sessionId &&
             !isInitializePayload(parsedBody)
           ) {
-            // Preserve legacy behavior for unknown SSE sessions.
             res.writeHead(404);
             res.end("Transport session not found");
             return;
@@ -2941,7 +2863,7 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
               | string
               | undefined;
             const server = createExtensionDevMcpServer(workspacePath);
-            const transport = new StreamableHTTPServerTransport({
+            const transport = new NodeStreamableHTTPServerTransport({
               sessionIdGenerator: () => randomUUID(),
               onsessioninitialized: (streamableSessionId) => {
                 activeStreamableTransports.set(streamableSessionId, {
@@ -2951,13 +2873,6 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
               },
             });
 
-            transport.onclose = () => {
-              const streamableSessionId = transport.sessionId;
-              if (streamableSessionId) {
-                activeStreamableTransports.delete(streamableSessionId);
-              }
-            };
-
             transport.onerror = (error) => {
               console.error(
                 "[Extension Dev MCP] Streamable transport error:",
@@ -2965,10 +2880,17 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
               );
             };
 
-            await server.connect(transport);
+            await connectMcpTransport(server, transport, () => {
+              const streamableSessionId = transport.sessionId;
+              if (streamableSessionId) {
+                activeStreamableTransports.delete(streamableSessionId);
+              }
+            });
             streamableMetadata = { transport, workspacePath };
           }
 
+          cancelOnDisconnect(parsedBody, res, streamableMetadata.transport);
+          trackSessionActivity(streamableMetadata.transport, "POST", res);
           try {
             await streamableMetadata.transport.handleRequest(
               req,
