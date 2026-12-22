@@ -33,10 +33,18 @@ vi.mock("electron", async () => ({
   },
 }));
 
+// The handler reads the models that the app knows now to find the context window of
+// the session model. These tests do not look at the catalog, so no provider is asked.
+vi.mock("../enabledModelCatalog", () => ({
+  readKnownProviderModels: vi.fn(async () => []),
+}));
+vi.mock("../../credentials/providerCredentials", () => ({
+  getProviderCredentials: () => ({ availableKeys: () => ({}) }),
+}));
+
 vi.mock("@nimbalyst/runtime/ai/server", () => ({
   ProviderFactory: mocks.providerFactory,
   ModelRegistry: {
-    getModelsForProvider: vi.fn(async () => []),
     getDefaultModel: vi.fn(),
   },
   OpenAICodexProvider: {
@@ -319,6 +327,7 @@ async function runTurn(options: {
       scheduleStop: vi.fn(),
     },
     getSettingsStore: vi.fn(),
+    getNormalizedProviderSettings: () => ({}),
     getApiKeyForProvider: vi.fn(() => undefined),
     buildClaudeCodeRuntimeConfig: vi.fn(),
     tryDispatchNextQueuedPrompt: vi.fn(async () => false),
@@ -483,6 +492,7 @@ describe("MessageStreamingHandler queued prompt stopped inside handle() (#1744)"
         scheduleStop: vi.fn(),
       },
       getSettingsStore: vi.fn(),
+      getNormalizedProviderSettings: () => ({}),
       getApiKeyForProvider: vi.fn(() => undefined),
       buildClaudeCodeRuntimeConfig: vi.fn(),
       tryDispatchNextQueuedPrompt: vi.fn(async () => false),

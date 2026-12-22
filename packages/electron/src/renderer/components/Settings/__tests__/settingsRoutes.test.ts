@@ -107,6 +107,28 @@ describe('settings route registry', () => {
     expect(ids).toContain('storage');
   });
 
+  // The All models page lists every model source, so it opens the provider
+  // group, directly ahead of the saved API keys. It needs no chat-provider
+  // switch. The sidebar lists the routes of one group in this order, so the group
+  // and the place both count: a route in another group fails here, even when it
+  // comes before the saved API keys in the whole list.
+  it('shows the All models route to every install, in the Agent Providers group directly ahead of the saved API keys', () => {
+    const agentProviders = getSettingsRoutesForScope('application', {
+      developerMode: false,
+      showDirectChatProviders: false,
+      teamsConfigured: false,
+    })
+      .filter((route) => route.group === 'Agent Providers')
+      .map((route) => route.id);
+
+    expect(agentProviders).toContain('all-models');
+    expect(agentProviders[agentProviders.indexOf('all-models') + 1]).toBe('provider-credentials');
+    expect(normalizeSettingsDestination({ category: 'all-models' })).toEqual({
+      scope: 'application',
+      category: 'all-models',
+    });
+  });
+
   it('hides the project Sharing route until the account has a team (invite-only beta)', () => {
     const withoutTeams = getSettingsRoutesForScope('project', {
       developerMode: true,

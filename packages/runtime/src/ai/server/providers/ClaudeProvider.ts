@@ -16,6 +16,8 @@ import {
   ModelIdentifier
 } from '../types';
 import { CLAUDE_MODELS, DEFAULT_MODELS } from '../../modelConstants';
+import { getCatalogState, runDetection } from '../modelCatalog/detectedModelCatalog';
+import { ModelDetectionError, type DetectedModelRecord } from '../modelCatalog/types';
 import { buildUserMessageAddition } from './documentContextUtils';
 import { decodeJsonStringPrefix, findJsonStringEnd } from './jsonStringFragment';
 
@@ -24,6 +26,76 @@ const LOG_PREVIEW_LENGTH = 400;
 function previewForLog(value?: string, max: number = LOG_PREVIEW_LENGTH): string {
   if (!value) return '';
   return value.length > max ? `${value.slice(0, max)}…` : value;
+}
+
+/**
+ * Each request of a model list call may take 10 seconds, and is never retried.
+ * The SDK default is 10 minutes with two retries.
+ */
+const MODEL_LIST_REQUEST = { timeout: 10_000, maxRetries: 0 } as const;
+
+/** `CLAUDE_MODELS` lists the newest model first. */
+const NEWEST_CLAUDE_MODEL = CLAUDE_MODELS[0];
+
+/** The built-in list: what the picker shows with no API key, or until a check has worked. */
+function builtInClaudeModels(): AIModel[] {
+  return CLAUDE_MODELS.map(model => ({
+    id: ModelIdentifier.create('claude', model.id).combined,
+    name: model.displayName,
+    provider: 'claude' as const,
+    maxTokens: model.maxTokens,
+    contextWindow: model.contextWindow
+  }));
+}
+
+/** The picker row for a model that the API lists. A model that the built-in table lacks takes the sizes of its newest row. */
+function claudeModelFromRecord(record: DetectedModelRecord): AIModel {
+  const sizes = CLAUDE_MODELS.find(model => model.id === record.model) ?? NEWEST_CLAUDE_MODEL;
+  return {
+    id: record.rowId,
+    name: record.displayName,
+    provider: 'claude',
+    maxTokens: sizes.maxTokens,
+    contextWindow: sizes.contextWindow
+  };
+}
+
+/** The rows of a saved list, or the built-in list while no list is saved. */
+function claudeModelsFromList(models: DetectedModelRecord[] | null): AIModel[] {
+  return models ? models.map(claudeModelFromRecord) : builtInClaudeModels();
+}
+
+/**
+ * A key that the API rejects, and a call that cannot reach it, are failures that
+ * a user can understand. Any other error stays as it is and counts as a failed
+ * check with its own message.
+ */
+function claudeListError(error: unknown): unknown {
+  if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) {
+    return new ModelDetectionError('needs-sign-in', 'The API key was rejected');
+  }
+  // A timeout is a kind of connection error.
+  if (error instanceof Anthropic.APIConnectionError) {
+    return new ModelDetectionError('cannot-reach', 'Cannot reach the API');
+  }
+  return error;
+}
+
+/** Every model that the API lists. The SDK follows the pages, and each page request has the limits above. */
+async function listClaudeModels(client: Anthropic): Promise<DetectedModelRecord[]> {
+  const records: DetectedModelRecord[] = [];
+  try {
+    for await (const info of client.models.list({}, MODEL_LIST_REQUEST)) {
+      records.push({
+        rowId: ModelIdentifier.create('claude', info.id).combined,
+        model: info.id,
+        displayName: info.display_name || info.id
+      });
+    }
+  } catch (error) {
+    throw claudeListError(error);
+  }
+  return records;
 }
 
 export class ClaudeProvider extends BaseAIProvider {
@@ -946,16 +1018,31 @@ export class ClaudeProvider extends BaseAIProvider {
   }
 
   /**
-   * Get available Claude models
+   * Get available Claude models. With no API key, the built-in list. With a key,
+   * the list that the Anthropic API reports, kept in the shared catalog: a failed
+   * call serves the saved list, and with none saved, the built-in list.
    */
-  static getModels(): AIModel[] {
-    return CLAUDE_MODELS.map(model => ({
-      id: ModelIdentifier.create('claude', model.id).combined,
-      name: model.displayName,
-      provider: 'claude' as const,
-      maxTokens: model.maxTokens,
-      contextWindow: model.contextWindow
-    }));
+  static async getModels(apiKey?: string): Promise<AIModel[]> {
+    if (!apiKey) return builtInClaudeModels();
+
+    // `authToken: null` stops the SDK from taking a token out of the environment.
+    // The key comes only from settings.
+    const client = new Anthropic({ apiKey, authToken: null });
+    const { state } = await runDetection({
+      provider: 'claude',
+      getCacheKey: () => `api|${client.baseURL}`,
+      detect: () => listClaudeModels(client)
+    });
+    return claudeModelsFromList(state.models);
+  }
+
+  /**
+   * The models that are known without a call: the saved list of the shared catalog,
+   * else the built-in list. It starts no check and waits for nothing. The read of a
+   * message uses it, because a message must not wait for the API.
+   */
+  static getKnownModels(): AIModel[] {
+    return claudeModelsFromList(getCatalogState('claude').models);
   }
 
   /**

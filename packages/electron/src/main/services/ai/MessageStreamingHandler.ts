@@ -53,6 +53,7 @@ import type { DocumentContextService } from '@nimbalyst/runtime/ai/services/Docu
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { resolveClaudeCodeParentContextWindow } from '@nimbalyst/runtime/ai/modelConstants';
 import { resolveModelForRun } from './resolveModelForRun';
+import { readKnownProviderModels } from './enabledModelCatalog';
 import { ApiRetryTracker } from '@nimbalyst/runtime/ai/server/providers/claudeCode/apiRetry';
 import { accumulateClaudeCodeTurnUsage, accumulateProviderTurnUsage } from './tokenUsageAccumulation';
 import { provisionalTitleForFirstMessage } from './provisionalSessionTitle';
@@ -84,6 +85,7 @@ function resolveOpenCodeAgentRole(session: { provider?: string; metadata?: unkno
 
 import { extractFilePath } from './tools/extractFilePath';
 import { geminiUsageService } from '../GeminiUsageService';
+import { getProviderCredentials } from '../credentials/providerCredentials';
 import { SoundNotificationService } from '../SoundNotificationService';
 import { notificationService } from '../NotificationService';
 import { TrayManager } from '../../tray/TrayManager';
@@ -1033,10 +1035,15 @@ export class MessageStreamingHandler {
     let codexServiceTier: DocumentContext['codexServiceTier'];
     const sessionModelId = session.model || session.providerConfig?.model;
     if (sessionModelId) {
-      const models = await ModelRegistry.getModelsForProvider(
-        session.provider as AIProviderType,
-        effectiveWorkspacePath,
-      );
+      // A message never waits for a model check. This read takes the list of the last picker
+      // read, else the saved or built-in list, and asks no vendor. With none of these the
+      // sizes stay unknown, and the turn uses its defaults.
+      const models = await readKnownProviderModels({
+        provider: session.provider as AIProviderType,
+        providerSettings: this.svc.getNormalizedProviderSettings(),
+        apiKeys: getProviderCredentials().availableKeys(),
+        workspacePath: effectiveWorkspacePath,
+      });
       const selectedModel = models.find(m => m.id === sessionModelId);
       selectedModelContextWindow = selectedModel?.contextWindow;
       // The session preference can outlive a model switch or a catalog refresh.

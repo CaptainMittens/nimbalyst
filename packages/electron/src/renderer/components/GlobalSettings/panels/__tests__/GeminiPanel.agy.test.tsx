@@ -11,7 +11,7 @@ vi.mock('../../../../store/listeners/terminalRevealListeners', () => ({ revealTe
 vi.mock('../../SettingsToggle', () => ({
   SettingsToggle: ({ name }: { name: string }) => <div>{name}</div>,
 }));
-vi.mock('../../../common/AlphaBadge', () => ({ AlphaBadge: () => null, SETTINGS_ALPHA_TOOLTIP: '' }));
+vi.mock('../../../common/AlphaBadge', () => ({ AlphaBadge: () => null, SETTINGS_ALPHA_TOOLTIP: '', PILL_BASE: '' }));
 
 const INSTALL_COMMAND = 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
 const config = { id: 'antigravity-gemini-agent', name: 'Gemini', enabled: true } as never;

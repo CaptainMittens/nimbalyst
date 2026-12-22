@@ -16,7 +16,17 @@ import { execFile, type spawn } from 'node:child_process';
 import { agyModelForDesktopId, isAntigravityCliModel } from '../agentCapabilities';
 import { parseAgyLoginStatus, parseAgyUsageJson, type AgyLoginStatus, type AgyUsageSnapshot } from './geminiAntigravity/agyUsage';
 import type { ProviderSessionData } from './ProviderSessionManager';
-import { listAgyModels, resolveAgyBinaryPath } from './geminiAntigravity/agyModels';
+import {
+  AGY_MODELS_TIMEOUT_MS,
+  agyDefaultModel,
+  agyRecordFromRow,
+  agyRowFromRecord,
+  listAgyModels,
+  resolveAgyBinaryPath,
+  type AgyExecFile,
+} from './geminiAntigravity/agyModels';
+import { runDetection } from '../modelCatalog/detectedModelCatalog';
+import { ModelDetectionError, type DetectionSource } from '../modelCatalog/types';
 import { BaseAgentProvider } from './BaseAgentProvider';
 import { CodexACPProtocol, type ACPAvailableCommand, type ACPToolPermissionRequest } from '../protocols/CodexACPProtocol';
 import { parseLeadingSlashInvocation, workflowPromptForMessage } from './explicitWorkflowInvocation';
@@ -34,6 +44,23 @@ import type { ClaudeInstructionPreference } from '../../claudeInstructions';
 import type { AIModel, AIProviderType, AgentToolDefinition, ChatAttachment, DocumentContext, Message, ProviderConfig, StreamChunk, ToolHandler } from '../types';
 
 export const GEMINI_ANTIGRAVITY_PROVIDER: AIProviderType = 'antigravity-gemini-agent';
+
+/**
+ * The check for a machine with no agy. It fails with a plain reason, so Settings
+ * can say why the Gemini list is empty. With auto-check off the catalog skips it.
+ */
+const MISSING_AGY_SOURCE: DetectionSource = {
+  provider: GEMINI_ANTIGRAVITY_PROVIDER,
+  getCacheKey: () => '',
+  detect: async () => {
+    throw new ModelDetectionError('check-failed', 'The agy command was not found');
+  },
+};
+
+/** Test seam for `getModels`: the runner that `agy models` goes through. */
+interface GeminiModelDiscoveryDeps {
+  exec?: AgyExecFile;
+}
 
 /** Timeout for the one-shot `agy usage` and `agy login --status` probes. */
 const AGY_PROBE_TIMEOUT_MS = 15_000;
@@ -262,10 +289,64 @@ export class GeminiCodingAgentProvider extends BaseAgentProvider {
     return { ...this.loadEnv?.(), ...(enhancedPath ? { PATH: enhancedPath } : {}) };
   }
 
-  static async getModels(): Promise<AIModel[]> {
+  /**
+   * The default row, then what agy reports: the list from a fresh check, else
+   * the last list that a check saved, else the default row alone. The catalog
+   * decides whether this read starts a check (auto-check, or a click on "Check
+   * now"). With no agy installed there is nothing to offer, and the failed check
+   * says why.
+   */
+  static async getModels(deps?: GeminiModelDiscoveryDeps): Promise<AIModel[]> {
     const cli = this.cliPath();
+    const { state } = await runDetection(cli ? this.modelSource(cli, deps) : MISSING_AGY_SOURCE);
+    if (!cli) return [];
     // Saved desktop language-server ids still run, mapped onto agy per turn.
-    return cli ? listAgyModels(cli, this.childEnvironment()) : [];
+    return [agyDefaultModel(), ...(state.models ?? []).map(agyRowFromRecord)];
+  }
+
+  /**
+   * How one check reads agy's models. The saved list is keyed by the agy path.
+   * A failure leaves here as a `ModelDetectionError` that names the cause, and
+   * this is the only place that names it.
+   */
+  private static modelSource(cli: string, deps?: GeminiModelDiscoveryDeps): DetectionSource {
+    return {
+      provider: GEMINI_ANTIGRAVITY_PROVIDER,
+      getCacheKey: () => cli,
+      detect: async () => {
+        try {
+          return (await listAgyModels(cli, this.childEnvironment(), deps?.exec)).map(agyRecordFromRow);
+        } catch (error) {
+          throw await this.explainModelListFailure(error);
+        }
+      },
+    };
+  }
+
+  /**
+   * Why `agy models` failed, in words that Settings can show. A kill by the time
+   * limit means agy did not answer. Otherwise the login probe tells a signed-out
+   * agy, which the user can fix, from any other failure.
+   */
+  private static async explainModelListFailure(error: unknown): Promise<ModelDetectionError> {
+    if ((error as { killed?: unknown } | null)?.killed === true) {
+      return new ModelDetectionError('check-failed', `agy did not answer within ${AGY_MODELS_TIMEOUT_MS / 1000} seconds`);
+    }
+    try {
+      if (!(await this.readLoginStatus()).signedIn) {
+        return new ModelDetectionError('needs-sign-in', 'Sign in to Antigravity to see its models');
+      }
+    } catch {
+      // The probe failed too. The error from `agy models` is the better reason.
+    }
+    // `execFile` starts the message with "Command failed: <command>" and puts what
+    // agy printed in `stderr`. So the first line of stderr says more than the first
+    // line of the message. An error with no stderr, or a blank one, keeps the message.
+    const firstLine = (text: string) => text.split(/\r?\n/).find(line => line.trim())?.trim();
+    const stderr = (error as { stderr?: unknown } | null)?.stderr;
+    const message = error instanceof Error ? error.message : String(error);
+    const reason = (typeof stderr === 'string' ? firstLine(stderr) : undefined) ?? firstLine(message);
+    return new ModelDetectionError('check-failed', reason ?? 'agy models failed');
   }
 
   static getDefaultModel(): string {

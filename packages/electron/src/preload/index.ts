@@ -639,8 +639,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   aiTestConnection: (provider: string, workspacePath?: string) =>
     ipcRenderer.invoke('ai:testConnection', provider, workspacePath),
   aiGetModels: () => ipcRenderer.invoke('ai:getModels'),
-  aiGetAllModels: (options?: { discover?: boolean }) => ipcRenderer.invoke('ai:getAllModels', options),
-  aiClearModelCache: () => ipcRenderer.invoke('ai:clearModelCache'),
+  aiGetAllModels: (options?: { fresh?: boolean; discover?: boolean }) => ipcRenderer.invoke('ai:getAllModels', options),
+  aiClearModelCache: (options?: { provider?: string }) => ipcRenderer.invoke('ai:clearModelCache', options),
   aiRefreshSessionProvider: (sessionId: string) => ipcRenderer.invoke('ai:refreshSessionProvider', sessionId),
   openCodeModelCatalogGet: (
     request: OpenCodeModelCatalogRequest

@@ -2,6 +2,7 @@ import { track } from '../../analytics/track';
 import { ProjectAppearancePanel } from './panels/ProjectAppearancePanel';
 import { SAVED_CREDENTIAL } from '../../../shared/providerCredentials';
 import { ProviderCredentialsPanel } from '../GlobalSettings/panels/ProviderCredentialsPanel';
+import { AllModelsPanel } from '../GlobalSettings/panels/AllModelsPanel';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime';
@@ -66,11 +67,11 @@ import {
   setProviderConfigAtom,
   setApiKeyAtom,
   setAvailableModelsAtom,
+  clearDefaultAgentModelAtom,
   flushPendingAIProviderPersist,
   type ProviderConfig,
   type AIModel,
 } from '../../store/atoms/appSettings';
-import { modelCatalogChangeAtom } from '../../store/atoms/modelCatalogAtoms';
 import { shouldShowDirectChatProviderSettings } from '../../utils/chatProviderVisibility';
 import { teamsConfiguredAtom } from '../../store/atoms/settingsDomains';
 import { dbActiveBackendAtom } from '../../store/atoms/dbMigration';
@@ -85,6 +86,8 @@ import { ProjectAIProvidersPanel } from './panels/ProjectAIProvidersPanel';
 import { ProjectWorktreesPanel } from './panels/ProjectWorktreesPanel';
 import { ProjectHarnessPanel } from './panels/ProjectHarnessPanel';
 import { fetchProviderModels } from './providerModelFetch';
+import { withoutEnabledModel, withoutModelRow } from './enabledModelList';
+import { useProviderPageModelReload } from './useProviderPageModelReload';
 import type { ModelEffortDefaultsProps } from '../GlobalSettings/panels/AvailableModelsSection';
 import type { EffortLevel } from '@nimbalyst/runtime/ai/server/effortLevels';
 
@@ -110,6 +113,13 @@ export interface Model {
   id: string;
   name: string;
   provider: string;
+  /** The tool listed this model for the first time a short while ago, and the user has not picked it yet. */
+  isNew?: boolean;
+  /** The tool no longer lists this model, but the user's settings still use it. */
+  unavailable?: boolean;
+  contextWindow?: number;
+  /** The effort levels that the tool reports for this model, lowest first. */
+  effortLevels?: readonly string[];
 }
 
 // Note: The ProviderConfig interface has been moved to appSettings.ts
@@ -343,6 +353,7 @@ export function SettingsView({
   const [, updateProviderConfig] = useAtom(setProviderConfigAtom);
   const [, updateApiKey] = useAtom(setApiKeyAtom);
   const [, updateAvailableModels] = useAtom(setAvailableModelsAtom);
+  const clearDefaultAgentModel = useSetAtom(clearDefaultAgentModelAtom);
 
   // Destructure for easier access (these update when atom updates)
   const { providers, availableModels } = aiProviderSettings;
@@ -472,9 +483,7 @@ export function SettingsView({
     loadSettings();
   }, []);
 
-  // #1895: opening the Gemini page lists its models; while the page is open, a
-  // catalog change announced by main re-reads the list.
-  const modelCatalogChange = useAtomValue(modelCatalogChangeAtom);
+  // #1895: opening the Gemini page lists its models.
   const geminiPageOpen = scope === 'application' && selectedCategory === 'antigravity-gemini-agent';
   useEffect(() => {
     if (!geminiPageOpen) return;
@@ -486,19 +495,14 @@ export function SettingsView({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [geminiPageOpen]);
-  const seenCatalogChangeRef = useRef(modelCatalogChange);
-  useEffect(() => {
-    if (modelCatalogChange === seenCatalogChangeRef.current) return;
-    seenCatalogChangeRef.current = modelCatalogChange;
-    if (!geminiPageOpen || modelCatalogChange?.provider !== 'antigravity-gemini-agent') return;
-    void fetchProviderModels<Model>('antigravity-gemini-agent', {
-      background: true,
-      setLoading,
-      setAvailableModels,
-      getAllModels: () => window.electronAPI.aiGetAllModels(),
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modelCatalogChange]);
+  // While any provider page is open, a catalog change that main announces for a
+  // provider on that page re-reads the lists. One reload runs at a time. The panels
+  // call the same reload after a "Check for models" click, because a cold read of a
+  // provider's list announces nothing.
+  const reloadPageModels = useProviderPageModelReload<Model>(String(selectedCategory), {
+    setLoading,
+    setAvailableModels,
+  });
 
   // Check if workspace has MCP servers (for indicator on Project tab when in global scope)
   useEffect(() => {
@@ -635,7 +639,7 @@ export function SettingsView({
 
   // Perform the actual save
   // NOTE: Most settings are now auto-saved via Jotai atom setters.
-  // This function now primarily handles model cache clearing and feedback.
+  // This function now primarily handles save feedback and the background model refresh.
   const performSave = useCallback(async () => {
     if (!pendingSaveRef.current) return;
     pendingSaveRef.current = false;
@@ -648,11 +652,6 @@ export function SettingsView({
       // NOTE: AI provider settings (providers, apiKeys) are saved automatically via Jotai atoms (Phase 5b)
       // Notification settings (Phase 2), Advanced settings (Phase 3), Sync settings (Phase 4),
       // AI debug settings (Phase 5), and Voice mode settings are all saved via atom setters
-
-      if (shouldRefreshModels) {
-        // Clear the model cache to force refresh with new API keys
-        await window.electronAPI.aiClearModelCache?.();
-      }
 
       setSaveStatus('saved');
 
@@ -821,7 +820,7 @@ export function SettingsView({
           }));
 
           if (result.success) {
-            await window.electronAPI.aiClearModelCache?.();
+            await window.electronAPI.aiClearModelCache?.({ provider: selectedCategory });
             await fetchModels(selectedCategory);
           }
         } catch (error) {
@@ -890,6 +889,32 @@ export function SettingsView({
         });
         debouncedSave({ refreshModels: false });
       },
+      // Takes a model that the tool no longer lists out of the explicit enabled
+      // list. It only removes. `onModelToggle` would add the id to an empty list
+      // and switch every other model off. A model that is also the default model
+      // clears the default, because that is the other reason the row stays.
+      //
+      // Removing the last id leaves an empty list. An empty list shows every model,
+      // so the provider never ends with no model.
+      onRemoveModel: (modelId: string) => {
+        setProviders(prev => {
+          const models = prev[providerId]?.models;
+          const remaining = withoutEnabledModel(models, modelId);
+          if (remaining === models) return prev;
+          return {
+            ...prev,
+            [providerId]: { ...prev[providerId], models: remaining },
+          };
+        });
+        clearDefaultAgentModel(modelId);
+        // The page drops the row at once and asks main for nothing. A read would
+        // clear every provider's cache and ask each tool again for one removal.
+        setAvailableModels(prev => withoutModelRow(prev, providerId, modelId));
+        debouncedSave({ refreshModels: false });
+      },
+      // After a "Check for models" click ended, the section asks the page to read
+      // its model lists again, and waits for it.
+      onChecked: reloadPageModels,
     });
 
     // Per-model default effort, stored on the provider's own settings entry
@@ -958,6 +983,8 @@ export function SettingsView({
     }
 
     switch (selectedCategory) {
+      case 'all-models':
+        return <AllModelsPanel onNavigateToCategory={setSelectedCategory} />;
       case 'provider-credentials':
         return <ProviderCredentialsPanel />;
       case 'claude':

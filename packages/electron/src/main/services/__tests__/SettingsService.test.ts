@@ -131,6 +131,8 @@ describe('SettingsService', () => {
     expect(svc.get('ai.provider.claude-code-cli')).toMatchObject({ enabled: false });
     // Codex (app server) is on by default.
     expect(svc.get('ai.provider.openai-codex')).toMatchObject({ enabled: true });
+    // Checking providers for new models is on by default. Only the user turns it off.
+    expect(svc.get('ai.autoCheckModels')).toBe(true);
   });
 
   it.each([undefined, null, 'true', 1, {}, []].map(value => [value]))('keeps external following off for absent or malformed saved value %j', async (value) => {

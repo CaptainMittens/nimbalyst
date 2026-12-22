@@ -2,10 +2,17 @@ import { codexSandboxSetupCompleted } from '../../protocols/codexAppServer/windo
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenAICodexProvider } from '../OpenAICodexProvider';
 import { OpenAICodexACPProvider } from '../OpenAICodexACPProvider';
-import { parseCodexModelListPage } from '../../protocols/codexAppServer/modelCatalog';
+import { parseCodexModelListPage, type CodexCatalogModel } from '../../protocols/codexAppServer/modelCatalog';
+import {
+  configureDetectedModelCatalog,
+  getCatalogState,
+  requestExplicitCheck,
+  resetDetectedModelCatalogForTests,
+} from '../../modelCatalog/detectedModelCatalog';
+import type { FirstSeenRecord, SavedModelList } from '../../modelCatalog/types';
 import { configureMcpServers } from '../../services/mcpServerConfig';
 import * as codexBinaryPath from '../codex/codexBinaryPath';
 import * as codexSdkLoader from '../codex/codexSdkLoader';
@@ -30,6 +37,58 @@ function createAsyncEventStream(events: any[]): AsyncIterable<any> {
     },
   };
 }
+
+/**
+ * Model detection runs through the shared catalog, and a test host has none.
+ * This gives it an in-memory store and auto-check on, unless a test turns that
+ * off. It also pins the codex path, so a saved list's key does not depend on the
+ * machine. `saved` plays the lists that an earlier run left in the store.
+ */
+function useModelCatalog({ autoCheck = true, saved = [] }: { autoCheck?: boolean; saved?: SavedModelList[] } = {}) {
+  const persistence = {
+    loadAll: vi.fn(() => ({ lists: saved, firstSeen: [] as FirstSeenRecord[] })),
+    saveList: vi.fn<(record: SavedModelList) => void>(),
+    saveFirstSeen: vi.fn<(record: FirstSeenRecord) => void>(),
+  };
+  resetDetectedModelCatalogForTests();
+  configureDetectedModelCatalog({
+    persistence,
+    getRetainedModelIds: () => [],
+    isAutoCheckEnabled: () => autoCheck,
+    onNewModels: () => undefined,
+    onListChanged: () => undefined,
+    onStatusChanged: () => undefined,
+  });
+  vi.spyOn(codexBinaryPath, 'resolvePackagedCodexBinaryPath').mockReturnValue('/fake/codex');
+  return persistence;
+}
+
+// One model/list reply, and the picker rows that it gave before detection. The
+// pin holds the rows as they were, so a row built from a saved record can be
+// compared with them. The hidden entry never reaches the picker.
+const MODEL_LIST_REPLY: CodexCatalogModel[] = [
+  { id: 'gpt-6.2-nova', displayName: 'GPT-6.2 Nova', hidden: false, isDefault: false, effortLevels: ['low', 'high'], supportsCodexFast: true },
+  { id: 'gpt-6.1-sol', displayName: 'GPT-6.1-Sol', hidden: false, isDefault: true, supportsCodexFast: true },
+  { id: 'gpt-6-internal', displayName: 'Internal', hidden: true, isDefault: false },
+];
+const NOVA_ROW = {
+  id: 'openai-codex:gpt-6.2-nova',
+  name: 'GPT-6.2 Nova',
+  provider: 'openai-codex',
+  effortLevels: ['low', 'high'],
+  supportsCodexFast: true,
+};
+const SOL_ROW = {
+  id: 'openai-codex:gpt-6.1-sol',
+  name: 'GPT-6.1-Sol',
+  provider: 'openai-codex',
+  supportsCodexFast: true,
+  contextWindow: 272000,
+  maxTokens: 128000,
+};
+const noSdk = async (): Promise<never> => {
+  throw new Error('sdk unavailable');
+};
 
 describe('OpenAICodexProvider', () => {
   beforeEach(() => {
@@ -57,6 +116,10 @@ describe('OpenAICodexProvider', () => {
     OpenAICodexProvider.setPermissionPatternChecker(async () => false);
     OpenAICodexProvider.setPermissionPatternSaver(async () => {});
     OpenAICodexProvider.setSecurityLogger(() => {});
+  });
+
+  afterEach(() => {
+    resetDetectedModelCatalogForTests();
   });
 
   describe('transport-specific pre-edit hook configuration', () => {
@@ -297,6 +360,7 @@ describe('OpenAICodexProvider', () => {
   // #1891: a model the bundled codex supports must be selectable before the
   // built-in list is updated.
   it('adds models from the codex model/list catalog that the built-in list does not know', async () => {
+    useModelCatalog();
     const listCatalogModels = vi.fn(async () => [
       { id: 'gpt-6.2-nova', displayName: 'GPT-6.2 Nova', hidden: false, isDefault: false },
       { id: 'gpt-6.1-sol', displayName: 'GPT-6.1-Sol', hidden: false, isDefault: true },
@@ -320,6 +384,7 @@ describe('OpenAICodexProvider', () => {
   // only the fallback when discovery fails, so a built-in model the CLI does
   // not list is not offered, and a listed model keeps the built-in metadata.
   it('shows only the models codex model/list reports when discovery succeeds', async () => {
+    useModelCatalog();
     const models = await OpenAICodexProvider.getModels(undefined, {
       listCatalogModels: async () => [
         { id: 'gpt-6.2-nova', displayName: 'GPT-6.2 Nova', hidden: false, isDefault: false },
@@ -350,8 +415,10 @@ describe('OpenAICodexProvider', () => {
     expect(models.map((model) => model.id)).toContain('openai-codex:gpt-7-preview');
   });
 
-  it('falls back to the built-in Codex model list when model/list fails', async () => {
+  it('with no saved list the fallback list shows', async () => {
+    useModelCatalog();
     const onCatalogUnavailable = vi.fn();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const models = await OpenAICodexProvider.getModels(undefined, {
       onCatalogUnavailable,
       listCatalogModels: async () => {
@@ -362,6 +429,185 @@ describe('OpenAICodexProvider', () => {
     expect(onCatalogUnavailable).toHaveBeenCalledOnce();
     expect(models[0].id).toBe('openai-codex:gpt-6.2-sol');
     expect(models.map((model) => model.id)).toContain('openai-codex:gpt-5.4-mini');
+    // The failure is no longer swallowed: Settings reads it from the status.
+    expect(getCatalogState('openai-codex')).toMatchObject({
+      models: null,
+      status: { state: 'check-failed', origin: 'built-in', message: 'codex app-server failed to start' },
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  // The owner reads the Settings status. A codex binary that Nimbalyst cannot find
+  // reads as a plain sentence there, and the raw reason stays in the log.
+  it('says in plain words that Nimbalyst cannot find the Codex tool, and logs the raw reason', async () => {
+    useModelCatalog();
+    // No packaged binary, and no platform package to find through module resolution.
+    vi.spyOn(codexBinaryPath, 'resolvePackagedCodexBinaryPath').mockReturnValue(undefined);
+    vi.spyOn(codexBinaryPath, 'getCodexTargetTriple').mockReturnValue(undefined);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const listCatalogModels = vi.fn(async () => MODEL_LIST_REPLY);
+
+    const models = await OpenAICodexProvider.getModels(undefined, { listCatalogModels });
+
+    expect(models[0].id).toBe('openai-codex:gpt-6.2-sol');
+    expect(listCatalogModels).not.toHaveBeenCalled();
+    expect(getCatalogState('openai-codex').status).toMatchObject({
+      state: 'check-failed',
+      message: 'Nimbalyst cannot find the Codex tool',
+    });
+    expect(warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ message: expect.stringContaining('could not resolve codex binary') })
+    );
+  });
+
+  it('builds the rows of one model/list reply as it did before detection', async () => {
+    useModelCatalog();
+    const models = await OpenAICodexProvider.getModels(undefined, {
+      loadSdkModule: noSdk,
+      listCatalogModels: async () => MODEL_LIST_REPLY,
+    });
+
+    expect(models).toEqual([NOVA_ROW, SOL_ROW]);
+  });
+
+  it('a failed model/list keeps the saved list', async () => {
+    useModelCatalog();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const listCatalogModels = vi.fn<() => Promise<CodexCatalogModel[]>>()
+      .mockResolvedValueOnce(MODEL_LIST_REPLY)
+      .mockRejectedValueOnce(new Error('codex app-server failed to start'));
+    const deps = { loadSdkModule: noSdk, listCatalogModels };
+
+    const fresh = await OpenAICodexProvider.getModels(undefined, deps);
+    const afterFailure = await OpenAICodexProvider.getModels(undefined, deps);
+
+    expect(listCatalogModels).toHaveBeenCalledTimes(2);
+    // Same rows, the Fast flag and the effort levels included, from the saved list.
+    expect(afterFailure).toEqual(fresh);
+    expect(afterFailure).toEqual([NOVA_ROW, SOL_ROW]);
+    expect(getCatalogState('openai-codex').status).toMatchObject({
+      state: 'check-failed',
+      origin: 'saved',
+      modelCount: 2,
+      message: 'codex app-server failed to start',
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves the list that an earlier run saved when the first check fails', async () => {
+    useModelCatalog({
+      saved: [{
+        version: 1,
+        provider: 'openai-codex',
+        cacheKey: '/fake/codex|login',
+        refreshedAt: Date.now() - 1000,
+        models: [
+          {
+            rowId: 'openai-codex:gpt-6.2-nova', model: 'gpt-6.2-nova', displayName: 'GPT-6.2 Nova',
+            effortLevels: ['low', 'high'], supportsCodexFast: true,
+          },
+          { rowId: 'openai-codex:gpt-6.1-sol', model: 'gpt-6.1-sol', displayName: 'GPT-6.1-Sol', supportsCodexFast: true },
+        ],
+      }],
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const models = await OpenAICodexProvider.getModels(undefined, {
+      loadSdkModule: noSdk,
+      listCatalogModels: async () => {
+        throw new Error('codex app-server failed to start');
+      },
+    });
+
+    expect(models).toEqual([NOVA_ROW, SOL_ROW]);
+  });
+
+  it('does not serve a list that another auth mode saved once a check has failed', async () => {
+    useModelCatalog();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const listCatalogModels = vi.fn<() => Promise<CodexCatalogModel[]>>()
+      .mockResolvedValueOnce(MODEL_LIST_REPLY)
+      .mockRejectedValueOnce(new Error('codex app-server failed to start'));
+    const deps = { loadSdkModule: noSdk, listCatalogModels };
+
+    // A check in the login mode saves a list. The next check uses an API key and fails.
+    expect(await OpenAICodexProvider.getModels(undefined, deps)).toEqual([NOVA_ROW, SOL_ROW]);
+    const models = await OpenAICodexProvider.getModels('sk-test-key-123', deps);
+
+    expect(models[0].id).toBe('openai-codex:gpt-6.2-sol');
+    expect(getCatalogState('openai-codex')).toMatchObject({
+      models: null,
+      status: { state: 'check-failed', origin: 'built-in' },
+    });
+  });
+
+  it('keeps the saved list when model/list reports no models', async () => {
+    useModelCatalog();
+    const listCatalogModels = vi.fn<() => Promise<CodexCatalogModel[]>>()
+      .mockResolvedValueOnce(MODEL_LIST_REPLY)
+      .mockResolvedValueOnce([]);
+    const deps = { loadSdkModule: noSdk, listCatalogModels };
+
+    await OpenAICodexProvider.getModels(undefined, deps);
+    const afterEmptyReply = await OpenAICodexProvider.getModels(undefined, deps);
+
+    expect(afterEmptyReply).toEqual([NOVA_ROW, SOL_ROW]);
+    expect(getCatalogState('openai-codex').status).toMatchObject({
+      state: 'check-failed',
+      message: 'The tool listed no models',
+    });
+  });
+
+  it('asks codex only on a marked read when auto-check is off', async () => {
+    useModelCatalog({ autoCheck: false });
+    const listCatalogModels = vi.fn(async () => MODEL_LIST_REPLY);
+    const deps = { loadSdkModule: noSdk, listCatalogModels };
+
+    const cold = await OpenAICodexProvider.getModels(undefined, deps);
+    expect(listCatalogModels).not.toHaveBeenCalled();
+    expect(cold[0].id).toBe('openai-codex:gpt-6.2-sol');
+
+    // "Check now" marks the provider, then the registry reads its models again.
+    requestExplicitCheck('openai-codex');
+    const clicked = await OpenAICodexProvider.getModels(undefined, deps);
+    expect(listCatalogModels).toHaveBeenCalledTimes(1);
+    expect(clicked).toEqual([NOVA_ROW, SOL_ROW]);
+
+    await OpenAICodexProvider.getModels(undefined, deps);
+    expect(listCatalogModels).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs no detection when only an SDK loader is injected', async () => {
+    useModelCatalog();
+    await OpenAICodexProvider.getModels(undefined, {
+      loadSdkModule: async () =>
+        ({
+          Codex: class {
+            listModels = async () => ({ data: [{ id: 'gpt-7-preview', name: 'GPT-7 Preview' }] });
+          },
+        }) as any,
+    });
+
+    expect(getCatalogState('openai-codex').status.checkedAt).toBeNull();
+  });
+
+  it('names the codex path and the auth mode in the saved list, never the key', async () => {
+    const persistence = useModelCatalog();
+    const listCatalogModels = vi.fn(async () => MODEL_LIST_REPLY);
+    const deps = { loadSdkModule: noSdk, listCatalogModels };
+
+    await OpenAICodexProvider.getModels('sk-test-key-123', deps);
+    expect(listCatalogModels).toHaveBeenLastCalledWith('sk-test-key-123');
+    expect(persistence.saveList).toHaveBeenLastCalledWith(
+      expect.objectContaining({ provider: 'openai-codex', cacheKey: '/fake/codex|api-key' })
+    );
+
+    await OpenAICodexProvider.getModels(undefined, deps);
+    expect(persistence.saveList).toHaveBeenLastCalledWith(
+      expect.objectContaining({ provider: 'openai-codex', cacheKey: '/fake/codex|login' })
+    );
+    expect(JSON.stringify(persistence.saveList.mock.calls)).not.toContain('sk-test-key-123');
   });
 
   it('only offers Fast for app-server models that advertise priority or legacy fast', () => {
@@ -384,6 +630,8 @@ describe('OpenAICodexProvider', () => {
   });
 
   it('carries supported reasoning efforts from the wire to the picker', async () => {
+    useModelCatalog();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const page = parseCodexModelListPage({ data: [{
       model: 'gpt-6.3-astra',
       supportedReasoningEfforts: [
@@ -394,6 +642,28 @@ describe('OpenAICodexProvider', () => {
     expect(models[0]).toMatchObject({
       id: 'openai-codex:gpt-6.3-astra', effortLevels: ['low', 'ultra'], contextWindow: 272000, maxTokens: 128000,
     });
+  });
+
+  // A newer codex adds effort levels that the app does not know yet. The row
+  // leaves them out, and the log says which model listed which level.
+  it('an unknown effort level is logged with the model id', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const page = parseCodexModelListPage({ data: [
+      {
+        model: 'gpt-6.3-astra',
+        supportedReasoningEfforts: [
+          { reasoningEffort: 'low' }, null, { reasoningEffort: 'persistent' }, { reasoningEffort: 'persistent' },
+        ],
+      },
+      { model: 'gpt-6-luna', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'max' }] },
+    ] });
+
+    expect(page.models.map((model) => model.effortLevels)).toEqual([['low'], ['low', 'max']]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const logged = warn.mock.calls[0].join(' ');
+    expect(logged).toContain('gpt-6.3-astra');
+    expect(logged.match(/persistent/g)).toHaveLength(1);
+    expect(logged).not.toContain('gpt-6-luna');
   });
 
   it('parses model/list pages, preferring the runnable model id and skipping malformed entries', () => {

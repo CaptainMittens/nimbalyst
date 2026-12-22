@@ -17,9 +17,15 @@
  * (ANTHROPIC_BASE_URL), never a key.
  */
 
-import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
-import { normalizeClaudeCodeVariant, CLAUDE_CODE_PINNED_SDK_MODELS } from '@nimbalyst/runtime/ai/modelConstants';
+import { ModelIdentifier, isClaudeCodeFamily, claudeSdkPinForVariant } from '@nimbalyst/runtime/ai/server/types';
+import {
+  normalizeClaudeCodeVariant,
+  isFullClaudeModelId,
+} from '@nimbalyst/runtime/ai/modelConstants';
 import { claudeCustomModelName } from '@nimbalyst/runtime/ai/claudeCustomModels';
+// Loading this module registers the lookup that gives an alias such as `opus` the model that
+// Claude Code reports for it. Without this line, the pin here depends on what else has loaded it first.
+import '@nimbalyst/runtime/ai/server/providers/claudeCode/claudeDetectedRows';
 
 /**
  * Resolve a Nimbalyst model id to the alias the genuine `claude` CLI accepts for
@@ -35,7 +41,8 @@ import { claudeCustomModelName } from '@nimbalyst/runtime/ai/claudeCustomModels'
  *
  * Returns `undefined` when there's nothing usable (let the CLI default). A bare
  * full model name (no recognizable variant) passes through unchanged since the
- * CLI also accepts full Anthropic model IDs.
+ * CLI also accepts full Anthropic model IDs. So does the full id inside a
+ * combined `claude-code-cli:claude-...` id, with `-1m` translated to `[1m]`.
  */
 export function resolveClaudeCliModelArg(model: string | undefined): string | undefined {
   if (!model) return undefined;
@@ -52,9 +59,18 @@ export function resolveClaudeCliModelArg(model: string | undefined): string | un
 
   const variant = normalizeClaudeCodeVariant(variantInput);
   if (variant) {
-    // Share the SDK mapping so explicit versions never collapse to "latest".
-    const alias = CLAUDE_CODE_PINNED_SDK_MODELS[variant] ?? variant;
+    // Share the SDK pin, so a session saved on an alias runs on the same model on
+    // both paths and explicit versions never collapse to "latest". A bare value
+    // means the CLI provider.
+    const alias = claudeSdkPinForVariant(parsed?.provider ?? 'claude-code-cli', variant);
     return isExtended ? `${alias}[1m]` : alias;
+  }
+
+  // A parsed full Claude id (`claude-code-cli:claude-mythos-5-2`) is a real model
+  // name, so the CLI gets it as it is, with `[1m]` for a `-1m` pick like a variant.
+  // Dropping it here would start the CLI on its own default model and say nothing.
+  if (parsed && isClaudeCodeFamily(parsed.provider) && isFullClaudeModelId(variantInput)) {
+    return isExtended ? `${variantInput}[1m]` : variantInput;
   }
 
   // Unknown format: a bare full model name is fine to pass through; a non-claude

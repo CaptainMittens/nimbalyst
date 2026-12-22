@@ -5,6 +5,7 @@ import type {
   AIModel,
   OpenCodeModelCatalogSnapshot,
 } from '../../../../shared/openCodeModelCatalog';
+import { ModelFilterBar, filterModelsByText } from './ModelFilterBar';
 
 interface OpenCodeModelsSectionProps {
   /** Directory OpenCode discovers providers for; refresh is unavailable without one. */
@@ -135,14 +136,7 @@ export function OpenCodeModelsSection({
   const [filter, setFilter] = useState('');
 
   const models = useMemo(() => sortModels(snapshot?.models ?? []), [snapshot]);
-  const visibleModels = useMemo(() => {
-    const needle = filter.trim().toLowerCase();
-    if (!needle) return models;
-    return models.filter(
-      (model) =>
-        model.name.toLowerCase().includes(needle) || model.id.toLowerCase().includes(needle)
-    );
-  }, [models, filter]);
+  const visibleModels = useMemo(() => filterModelsByText(models, filter), [models, filter]);
 
   const status = snapshot ? describeCatalogStatus(snapshot) : null;
   const selectOptions = useMemo(
@@ -214,32 +208,13 @@ export function OpenCodeModelsSection({
 
       {!loading && models.length > 0 && (
         <>
-          <div className="flex items-center justify-between gap-2 flex-wrap mb-2">
-            <input
-              data-testid="opencode-models-filter"
-              type="text"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="Filter models"
-              className="flex-1 min-w-[180px] py-1.5 px-3 rounded-md bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[13px] text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)]"
-            />
-            <div className="flex gap-2">
-              <button
-                data-testid="opencode-models-show-all"
-                className="text-xs py-1 px-2 rounded bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text-muted)] hover:text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] cursor-pointer transition-all"
-                onClick={() => onSetVisibilityForModels(visibleModels.map((m) => m.id), true)}
-              >
-                Show all
-              </button>
-              <button
-                data-testid="opencode-models-hide-all"
-                className="text-xs py-1 px-2 rounded bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text-muted)] hover:text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] cursor-pointer transition-all"
-                onClick={() => onSetVisibilityForModels(visibleModels.map((m) => m.id), false)}
-              >
-                Hide all
-              </button>
-            </div>
-          </div>
+          <ModelFilterBar
+            testIdPrefix="opencode-models"
+            filter={filter}
+            onFilterChange={setFilter}
+            onShowAll={() => onSetVisibilityForModels(visibleModels.map((m) => m.id), true)}
+            onHideAll={() => onSetVisibilityForModels(visibleModels.map((m) => m.id), false)}
+          />
 
           <div className="models-grid flex flex-col gap-1.5">
             {visibleModels.map((model) => {

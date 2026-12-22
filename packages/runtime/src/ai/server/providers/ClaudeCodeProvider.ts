@@ -57,6 +57,8 @@ import {
   baseContextWindowForVariant,
 } from '../../modelConstants';
 import { withClaudeCustomModels } from '../../claudeCustomModels';
+import { getCatalogState, getUsedModelIds, requestBackgroundCheck } from '../modelCatalog/detectedModelCatalog';
+import { buildClaudeDetectedRows } from './claudeCode/claudeDetectedRows';
 import type { InterruptTurnResult, SteerTurnResult } from '../AIProvider';
 import { isBedrockToolSearchError } from '../utils/errorDetection';
 import { AgentMessagesRepository } from '../../../storage/repositories/AgentMessagesRepository';
@@ -4663,9 +4665,20 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
 
   /**
    * Get Claude Code models.
-   * Returns standard models plus Sonnet 1M variant (access controlled by Anthropic).
+   * Returns the models that Claude Code reports once a check has listed them.
+   * Until then (or when no check has worked) it returns the built-in variants
+   * plus the Opus and Fable 1M variants (access controlled by Anthropic).
    */
   static async getModels(workspacePath?: string): Promise<AIModel[]> {
+    const detected = getCatalogState('claude-code').models;
+    // Ask for a new check when the last one is more than an hour old. The read does not wait for it.
+    requestBackgroundCheck('claude-code', 60 * 60 * 1000);
+    if (detected !== null) {
+      // The tool's list is the whole list: a built-in variant that it does not report gets no row.
+      const detectedModels = new Set(detected.map((record) => record.model.toLowerCase()));
+      return withClaudeCustomModels('claude-code', buildClaudeDetectedRows('claude-code', detected), workspacePath, detectedModels, () => getUsedModelIds('claude-code'));
+    }
+
     const models: AIModel[] = [];
 
     // Add models in desired order

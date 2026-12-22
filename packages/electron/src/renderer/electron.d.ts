@@ -574,8 +574,15 @@ interface ElectronAPI {
     grouped: Record<string, any[]>;
     providers?: Record<string, { enabled: boolean }>;
   }>;
-  aiGetAllModels: (options?: { discover?: boolean }) => Promise<any>;
-  aiClearModelCache: () => Promise<void>;
+  /**
+   * `fresh: false` reads what main's caches hold and clears nothing. Without it, main clears every cache first.
+   * `discover: true` asks every enabled provider again and measures the Claude context windows.
+   */
+  aiGetAllModels: (options?: { fresh?: boolean; discover?: boolean }) => Promise<any>;
+  aiClearModelCache: (options?: { provider?: string }) => Promise<{
+    success: boolean;
+    statuses?: import('@nimbalyst/runtime/ai/server/modelCatalog/types').ModelSourceStatus[];
+  }>;
   aiRefreshSessionProvider: (sessionId: string) => Promise<void>;
   openCodeModelCatalogGet: (
     request: import('../shared/openCodeModelCatalog').OpenCodeModelCatalogRequest

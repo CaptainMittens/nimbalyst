@@ -1,5 +1,14 @@
 // @vitest-environment node
+import Anthropic from '@anthropic-ai/sdk';
 import { beforeAll, beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { CLAUDE_MODELS } from '../../../modelConstants';
+import {
+  configureDetectedModelCatalog,
+  getCatalogState,
+  requestExplicitCheck,
+  resetDetectedModelCatalogForTests,
+} from '../../modelCatalog/detectedModelCatalog';
+import type { DetectedModelRecord, SavedModelList } from '../../modelCatalog/types';
 
 // AIProvider constructs this queue at module load. Keep repository imports out
 // before importing the real provider; request and continuation logic stay real.
@@ -14,7 +23,17 @@ vi.mock('../../../../storage/repositories/AgentMessageWriteQueue', () => ({
 let ClaudeProvider: typeof import('../ClaudeProvider').ClaudeProvider;
 let respond: (init: RequestInit) => Response;
 let requests: { url: string; init: RequestInit; body: any }[];
+// The model list is a separate route: `GET /v1/models`.
+let respondModels: (url: URL, init: RequestInit) => Response | Promise<Response>;
+let modelRequests: { url: URL; init: RequestInit }[];
 const key = 'dummy-provider-key';
+const modelInfo = (id: string, display_name: string) => ({
+  type: 'model', id, display_name, created_at: '2026-01-01T00:00:00Z', capabilities: null, max_input_tokens: null, max_tokens: null,
+});
+// `nextAfter` is the cursor of the next page. The SDK sends it back as `after_id`.
+const modelsPage = (data: ReturnType<typeof modelInfo>[], nextAfter?: string) => Response.json({
+  data, has_more: nextAfter !== undefined, first_id: data[0]?.id ?? null, last_id: nextAfter ?? data.at(-1)?.id ?? null,
+});
 const frame = (data: any) => `event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`;
 const usage = { input_tokens: 10, output_tokens: 0, cache_read_input_tokens: 3, cache_creation_input_tokens: 2 };
 function frames(text: string, stop = 'end_turn', tool: boolean | 'streamContent' = false, input = 10, output = 4) {
@@ -49,6 +68,11 @@ async function provider() {
 beforeAll(async () => {
   vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request, init: RequestInit) => {
     const address = String(url);
+    const target = new URL(address);
+    if (init.method === 'GET' && target.origin + target.pathname === 'https://api.anthropic.com/v1/models') {
+      modelRequests.push({ url: target, init });
+      return respondModels(target, init);
+    }
     if (address !== 'https://api.anthropic.com/v1/messages' || init.method !== 'POST') throw new Error(`Unexpected HTTP ${init.method} ${address}`);
     requests.push({ url: address, init, body: JSON.parse(String(init.body)) });
     return respond(init);
@@ -56,7 +80,13 @@ beforeAll(async () => {
   ClaudeProvider = (await import('../ClaudeProvider')).ClaudeProvider;
 });
 // The SDK falls back to ANTHROPIC_BASE_URL, which would send requests past the fetch stub.
-beforeEach(() => { vi.stubEnv('ANTHROPIC_BASE_URL', undefined); requests = []; respond = () => response(frames('hello')); });
+beforeEach(() => {
+  vi.stubEnv('ANTHROPIC_BASE_URL', undefined);
+  requests = [];
+  respond = () => response(frames('hello'));
+  modelRequests = [];
+  respondModels = () => modelsPage([]);
+});
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe('ClaudeProvider through actual SDK MessageStream', () => {
@@ -280,5 +310,166 @@ describe('ClaudeProvider through actual SDK MessageStream', () => {
     expect(rest.filter(chunk => chunk.type === 'error')).toEqual([]);
     expect((instance as any).logError).not.toHaveBeenCalled();
     expect(requests).toHaveLength(1);
+  });
+});
+
+// Claude Chat lists its models through the shared catalog. The list comes from
+// the API with the key from settings, and a failed call serves the saved list.
+describe('ClaudeProvider.getModels', () => {
+  const baseUrlKey = 'api|https://api.anthropic.com';
+  const builtInIds = CLAUDE_MODELS.map((model) => `claude:${model.id}`);
+  const idsOf = (rows: { id: string }[]) => rows.map((row) => row.id);
+  const record = (id: string, displayName: string): DetectedModelRecord => ({ rowId: `claude:${id}`, model: id, displayName });
+  const savedList = (models: DetectedModelRecord[]): SavedModelList =>
+    ({ version: 1, provider: 'claude', cacheKey: baseUrlKey, refreshedAt: Date.now() - 1000, models });
+  const outage = () => Response.json({ type: 'error', error: { type: 'api_error', message: 'fixture outage' } }, { status: 500 });
+  const saveList = vi.fn<(record: SavedModelList) => void>();
+
+  function configureCatalog(options: { lists?: SavedModelList[]; autoCheck?: boolean } = {}) {
+    resetDetectedModelCatalogForTests();
+    saveList.mockClear();
+    configureDetectedModelCatalog({
+      persistence: { loadAll: () => ({ lists: options.lists ?? [], firstSeen: [] }), saveList, saveFirstSeen: vi.fn() },
+      getRetainedModelIds: () => [],
+      isAutoCheckEnabled: () => options.autoCheck ?? true,
+      onNewModels: vi.fn(),
+      onListChanged: vi.fn(),
+      onStatusChanged: vi.fn(),
+    });
+  }
+
+  beforeEach(() => configureCatalog());
+  afterEach(() => {
+    vi.useRealTimers();
+    resetDetectedModelCatalogForTests();
+  });
+
+  it('lists models from the API with the key from settings', async () => {
+    respondModels = () => modelsPage([modelInfo('claude-future-9', 'Claude Future 9'), modelInfo('claude-opus-4-6', 'Claude Opus 4.6')]);
+
+    const rows = await ClaudeProvider.getModels(key);
+
+    expect(modelRequests).toHaveLength(1);
+    expect(new Headers(modelRequests[0].init.headers).get('x-api-key')).toBe(key);
+    expect(rows).toEqual([
+      // An id that the built-in table lacks takes the sizes of its newest row.
+      { id: 'claude:claude-future-9', name: 'Claude Future 9', provider: 'claude', maxTokens: 8192, contextWindow: 1_000_000 },
+      { id: 'claude:claude-opus-4-6', name: 'Claude Opus 4.6', provider: 'claude', maxTokens: 8192, contextWindow: 200_000 },
+    ]);
+  });
+
+  it('reads every page of the list', async () => {
+    respondModels = (url) => url.searchParams.get('after_id') === 'claude-b'
+      ? modelsPage([modelInfo('claude-c', 'C')])
+      : modelsPage([modelInfo('claude-a', 'A'), modelInfo('claude-b', 'B')], 'claude-b');
+
+    const rows = await ClaudeProvider.getModels(key);
+
+    expect(idsOf(rows)).toEqual(['claude:claude-a', 'claude:claude-b', 'claude:claude-c']);
+    expect(modelRequests).toHaveLength(2);
+  });
+
+  it('saves the list under a key that names the base URL, never the API key', async () => {
+    respondModels = () => modelsPage([modelInfo('claude-opus-4-6', 'Claude Opus 4.6')]);
+
+    await ClaudeProvider.getModels(key);
+
+    expect(saveList).toHaveBeenCalledOnce();
+    const [saved] = saveList.mock.calls[0];
+    expect(saved).toMatchObject({ provider: 'claude', cacheKey: baseUrlKey, models: [record('claude-opus-4-6', 'Claude Opus 4.6')] });
+    expect(JSON.stringify(saved)).not.toContain(key);
+  });
+
+  it('keeps the saved list when the call fails', async () => {
+    configureCatalog({ lists: [savedList([record('claude-opus-4-6', 'Claude Opus 4.6')])] });
+    respondModels = outage;
+
+    const rows = await ClaudeProvider.getModels(key);
+
+    expect(idsOf(rows)).toEqual(['claude:claude-opus-4-6']);
+    expect(getCatalogState('claude').status).toMatchObject({ state: 'check-failed', origin: 'saved' });
+    // The SDK retries a server error twice unless a request says otherwise.
+    expect(modelRequests).toHaveLength(1);
+  });
+
+  it('saves nothing and keeps the built-in list when a later page fails', async () => {
+    respondModels = (url) => url.searchParams.has('after_id') ? outage() : modelsPage([modelInfo('claude-a', 'A')], 'claude-a');
+
+    const rows = await ClaudeProvider.getModels(key);
+
+    expect(idsOf(rows)).toEqual(builtInIds);
+    expect(saveList).not.toHaveBeenCalled();
+    // The request limits apply to every page: the second one is not retried either.
+    expect(modelRequests).toHaveLength(2);
+  });
+
+  it('gives the built-in list when no API key is set', async () => {
+    const rows = await ClaudeProvider.getModels();
+
+    expect(idsOf(rows)).toEqual(builtInIds);
+    expect(rows[0]).toEqual({ id: 'claude:claude-fable-5-2', name: 'Claude Fable 5.2 (1M)', provider: 'claude', maxTokens: 8192, contextWindow: 1_000_000 });
+    expect(modelRequests).toHaveLength(0);
+  });
+
+  it('calls the API with auto-check off only after a click', async () => {
+    configureCatalog({ autoCheck: false });
+    respondModels = () => modelsPage([modelInfo('claude-opus-4-6', 'Claude Opus 4.6')]);
+
+    expect(idsOf(await ClaudeProvider.getModels(key))).toEqual(builtInIds);
+    expect(modelRequests).toHaveLength(0);
+
+    requestExplicitCheck('claude');
+
+    expect(idsOf(await ClaudeProvider.getModels(key))).toEqual(['claude:claude-opus-4-6']);
+    expect(modelRequests).toHaveLength(1);
+  });
+
+  it('limits each list request to 10 seconds with no retries', async () => {
+    const list = vi.spyOn(Anthropic.Models.prototype, 'list');
+
+    await ClaudeProvider.getModels(key);
+
+    expect(list).toHaveBeenCalledOnce();
+    expect(list.mock.calls[0][1]).toEqual({ timeout: 10_000, maxRetries: 0 });
+  });
+
+  it('gives up on a call that never answers after 10 seconds', async () => {
+    vi.useFakeTimers();
+    // A real fetch rejects with an AbortError when the SDK aborts the request.
+    respondModels = (_url, init) => new Promise<Response>((_resolve, reject) => {
+      init.signal!.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')));
+    });
+
+    const rows = ClaudeProvider.getModels(key);
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(idsOf(await rows)).toEqual(builtInIds);
+    expect(getCatalogState('claude').status).toMatchObject({ state: 'cannot-reach', message: 'Cannot reach the API' });
+    expect(modelRequests).toHaveLength(1);
+  });
+
+  it('sends no token from the environment', async () => {
+    vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'token-from-environment');
+
+    await ClaudeProvider.getModels(key);
+
+    const headers = new Headers(modelRequests[0].init.headers);
+    expect(headers.get('x-api-key')).toBe(key);
+    expect(headers.has('authorization')).toBe(false);
+  });
+
+  it.each([
+    ['401', 'needs-sign-in', 'The API key was rejected',
+      () => Response.json({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }, { status: 401 })],
+    ['403', 'needs-sign-in', 'The API key was rejected',
+      () => Response.json({ type: 'error', error: { type: 'permission_error', message: 'not allowed' } }, { status: 403 })],
+    ['a dropped connection', 'cannot-reach', 'Cannot reach the API', () => { throw new TypeError('fetch failed'); }],
+    ['a server error', 'check-failed', expect.stringContaining('fixture outage'), outage],
+  ])('reports %s as "%s"', async (_label, state, message, answer) => {
+    respondModels = answer;
+
+    await ClaudeProvider.getModels(key);
+
+    expect(getCatalogState('claude').status).toMatchObject({ state, message });
   });
 });

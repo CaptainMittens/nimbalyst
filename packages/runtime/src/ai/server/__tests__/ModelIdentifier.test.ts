@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { ModelIdentifier } from '../ModelIdentifier';
+import {
+  CLAUDE_CODE_PINNED_SDK_MODELS,
+  claudeVariantForFullId,
+  isFullClaudeModelId,
+} from '../../modelConstants';
 
 describe('ModelIdentifier', () => {
   describe('parse', () => {
@@ -342,6 +347,70 @@ describe('ModelIdentifier', () => {
       expect(ModelIdentifier.tryParse('claude-code:Fast')).toBeNull();
       expect(ModelIdentifier.tryParse('claude-code:custom/')).toBeNull();
       expect(ModelIdentifier.parse('claude-code:opus').customClaudeModel).toBeNull();
+    });
+  });
+
+  describe('full Claude model ids', () => {
+    it('accepts a full claude- id verbatim', () => {
+      const id = ModelIdentifier.create('claude-code', 'claude-mythos-5-2');
+      expect(id.toString()).toBe('claude-code:claude-mythos-5-2');
+      expect(id.model).toBe('claude-mythos-5-2');
+    });
+
+    it('maps a pinned full id to its variant id', () => {
+      expect(ModelIdentifier.create('claude-code', 'claude-opus-4-8').toString()).toBe('claude-code:opus-4-8');
+      expect(ModelIdentifier.create('claude-code', 'claude-haiku-4-5-20251001').toString()).toBe('claude-code:haiku-4-5');
+    });
+
+    it('keeps the full id of a moving alias, so a saved id never follows the alias to the next release', () => {
+      // `opus` is pinned to claude-opus-5-5 today. A saved claude-opus-5-5 stays
+      // on that release after the `opus` alias moves on.
+      expect(claudeVariantForFullId('claude-opus-5-5')).toBeNull();
+      expect(ModelIdentifier.create('claude-code', 'claude-opus-5-5').toString()).toBe('claude-code:claude-opus-5-5');
+    });
+
+    it('reverses every fixed pin to its own variant and no moving alias pin', () => {
+      const movingAliases = ['opus', 'sonnet', 'fable', 'haiku'];
+      const pins = Object.entries(CLAUDE_CODE_PINNED_SDK_MODELS);
+      expect(pins.length).toBeGreaterThan(movingAliases.length);
+      for (const [variant, pin] of pins) {
+        const expected = movingAliases.includes(variant) ? null : variant;
+        expect(claudeVariantForFullId(pin!), `${variant} -> ${pin}`).toBe(expected);
+      }
+    });
+
+    it('parses a saved full id for the CLI provider', () => {
+      expect(ModelIdentifier.tryParse('claude-code-cli:claude-mythos-5-2')?.model).toBe('claude-mythos-5-2');
+    });
+
+    it('still rejects an id without the claude- prefix', () => {
+      expect(() => ModelIdentifier.create('claude-code', 'gpt-6')).toThrow('Invalid Claude Code variant');
+      expect(ModelIdentifier.tryParse('claude-code-cli:gpt-6')).toBeNull();
+    });
+
+    it('follows the -1m rule of a variant: kept as a suffix, stripped from baseVariant', () => {
+      const full = ModelIdentifier.create('claude-code', 'claude-mythos-5-2-1m');
+      expect(full.toString()).toBe('claude-code:claude-mythos-5-2-1m');
+      expect(full.baseVariant).toBe('claude-mythos-5-2');
+      expect(full.isExtendedContext).toBe(true);
+      // A pinned full id still maps to its variant, and the suffix stays.
+      expect(ModelIdentifier.create('claude-code', 'claude-opus-4-8-1m').toString()).toBe('claude-code:opus-4-8-1m');
+    });
+
+    it.each([
+      ['claude-mythos-5-2', true],
+      ['claude-opus-4.8', true],
+      ['CLAUDE-Opus-4-8', true],
+      ['claude-', false],
+      ['claude', false],
+      ['claude-opus_4', false],
+      ['claude-opus 4', false],
+      ['claude-opus-4-8[1m]', false],
+      ['custom/claude-opus', false],
+      ['claude-code:opus', false],
+      ['gpt-6', false],
+    ])('isFullClaudeModelId(%j) is %s', (value, expected) => {
+      expect(isFullClaudeModelId(value)).toBe(expected);
     });
   });
 });

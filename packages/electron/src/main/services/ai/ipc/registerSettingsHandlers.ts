@@ -13,7 +13,7 @@ import { registerAgentReadinessHandlers } from '.././agentReadinessRuntime';
 import { resolveProviderEnabled } from '.././modelEnablementFilter';
 import { isExtensionAgentProvider } from '.././providerResolution';
 import { type AIServiceContext } from './AIServiceContext';
-import { GeminiCodingAgentProvider, ModelRegistry, OpenAICodexProvider } from '@nimbalyst/runtime/ai/server';
+import { GeminiCodingAgentProvider, ModelRegistry, OpenAICodexProvider, listOpenAIChatModelsForKey } from '@nimbalyst/runtime/ai/server';
 import { BrowserWindow } from 'electron';
 
 /**
@@ -317,11 +317,16 @@ export function registerSettingsHandlers(ctx: AIServiceContext): void {
           : { success: false, error: 'No endpoint returned a model. Test each endpoint in its settings.' };
       }
 
-      // For OpenAI, just try to list models as a connection test
+      // For OpenAI, list the models with the key as a connection test. The list does not
+      // go through the registry or the model catalog, so a key that the user has not
+      // saved cannot change the status that Settings shows. A rejected key throws, and
+      // the catch below returns its reason.
       if (provider === 'openai') {
-        // OpenAI's model list is account-scoped, not project-scoped.
-        const models = await ModelRegistry.getModelsForProvider('openai', undefined, apiKey);
-        return { success: models.length > 0, provider };
+        // The switch above returned for a missing key.
+        const models = await listOpenAIChatModelsForKey(apiKey as string);
+        return models.length > 0
+          ? { success: true, provider }
+          : { success: false, error: 'The API listed no chat models for this key' };
       }
 
       // For OpenAI Codex, run a real SDK request to validate credentials and connectivity

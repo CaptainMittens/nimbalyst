@@ -22,11 +22,7 @@ import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AI
 import { stampHarnessMetadata } from '@nimbalyst/runtime/ai/server/harness';
 import { getWorkspaceHarnessDefaultPath } from '../utils/store';
 import { ModelIdentifier, type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
-import {
-  CLAUDE_CODE_VARIANT_VERSIONS,
-  CLAUDE_CODE_MODEL_LABELS,
-  type ClaudeCodeVariant,
-} from '@nimbalyst/runtime/ai/modelConstants';
+import { getClaudeCodeModelShortLabel } from '@nimbalyst/runtime/ai/modelLabels';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
 import { archiveWorktree } from './WorktreeHandlers';
 import type { BlitzCreateResult, WorktreeCreateResult } from '../../shared/ipc/types';
@@ -37,17 +33,13 @@ const MAX_BLITZ_WORKTREES = 10;
 
 /**
  * Convert a model ID to a human-readable label for blitz session titles.
- * Version/label data comes from the shared `modelConstants` tables so we
+ * The Claude Agent label comes from the shared `modelLabels` code so we
  * cannot drift from the picker / session chrome labels.
  */
 function getBlitzSessionModelLabel(model: string): string {
   const parsed = ModelIdentifier.tryParse(model);
   if (parsed && parsed.provider === 'claude-code') {
-    const variant = parsed.baseVariant as ClaudeCodeVariant;
-    const label = CLAUDE_CODE_MODEL_LABELS[variant];
-    const version = CLAUDE_CODE_VARIANT_VERSIONS[variant];
-    if (label && version) return `${label} ${version}`;
-    return variant.charAt(0).toUpperCase() + variant.slice(1);
+    return getClaudeCodeModelShortLabel(model);
   }
 
   // For other providers, extract the model part

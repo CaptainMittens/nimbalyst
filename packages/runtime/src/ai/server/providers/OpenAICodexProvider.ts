@@ -35,6 +35,9 @@ import { CodexSdkModuleLike, loadCodexSdkModule } from './codex/codexSdkLoader';
 import { resolvePackagedCodexBinaryPath } from './codex/codexBinaryPath';
 import { resolveCodexBinaryPath } from '../protocols/codexAppServer/codexAppServerBinary';
 import { listCodexCatalogModels, type CodexCatalogModel } from '../protocols/codexAppServer/modelCatalog';
+import { EFFORT_LEVELS } from '../effortLevels';
+import { getCatalogState, runDetection } from '../modelCatalog/detectedModelCatalog';
+import { ModelDetectionError, type DetectedModelRecord, type DetectionSource } from '../modelCatalog/types';
 import { buildCodexSystemPrompt } from './codex/codexSystemPrompt';
 import { McpConfigService } from '../services/McpConfigService';
 import { getMcpConfigService } from '../services/mcpServerConfig';
@@ -627,10 +630,10 @@ export class OpenAICodexProvider extends BaseAgentProvider {
       OpenAICodexProvider.getModelsFromOpenAI(apiKey),
     ]);
     // #1895: the menu is what the installed codex reports. The built-in list
-    // is only the fallback for when its model/list is unavailable.
-    const visibleCatalog = catalogModels.filter((model) => !model.hidden);
-    if (visibleCatalog.length > 0) {
-      return OpenAICodexProvider.modelsFromCatalog(visibleCatalog, sdkModels, apiModels);
+    // is only the fallback for when its model/list is unavailable and no earlier
+    // list was saved.
+    if (catalogModels.length > 0) {
+      return OpenAICodexProvider.modelsFromCatalog(catalogModels, sdkModels, apiModels);
     }
     deps?.onCatalogUnavailable?.();
     return OpenAICodexProvider.withUnknownDiscoveredModels(
@@ -640,10 +643,28 @@ export class OpenAICodexProvider extends BaseAgentProvider {
   }
 
   /**
-   * Read the bundled codex binary's own model catalog (#1891). An injected
-   * `loadSdkModule` without `listCatalogModels` means the caller is exercising
-   * the legacy SDK path, the same convention the constructor uses to pick the
-   * transport, so no app-server child is spawned for it.
+   * The models that are known without a call: the saved list of the shared catalog,
+   * else the built-in roster, both with the built-in sizes. It starts no check, loads
+   * no SDK and asks no API, so it waits for nothing. The read of a message uses it,
+   * because a message needs only the context window and the fast flag of one model.
+   */
+  static getKnownModels(): AIModel[] {
+    const { models } = getCatalogState('openai-codex');
+    if (!models) return OpenAICodexProvider.getFallbackModels();
+    return OpenAICodexProvider.modelsFromCatalog(
+      models.map((record) => OpenAICodexProvider.catalogModelFromRecord(record)),
+    );
+  }
+
+  /**
+   * The bundled codex binary's own model catalog (#1891), as the shared catalog
+   * serves it: the list from a fresh check, else the last list that a check
+   * saved, else nothing, and the caller then uses the built-in list. The catalog
+   * decides whether this read starts a check (auto-check, or a click on "Check
+   * now"). An injected `loadSdkModule` without `listCatalogModels` means the
+   * caller is exercising the legacy SDK path, the same convention the
+   * constructor uses to pick the transport, so no app-server child is spawned
+   * and no check runs for it.
    */
   private static async getModelsFromCatalog(
     apiKey?: string,
@@ -653,16 +674,83 @@ export class OpenAICodexProvider extends BaseAgentProvider {
       ?? (deps?.loadSdkModule
         ? undefined
         : (key?: string) => listCodexCatalogModels({
-          binaryPath: resolveCodexBinaryPath(resolvePackagedCodexBinaryPath),
+          binaryPath: OpenAICodexProvider.findBinaryForCheck(),
           apiKey: key,
         }));
     if (!lister) return [];
+    const { state } = await runDetection(OpenAICodexProvider.catalogSource(lister, apiKey));
+    return (state.models ?? []).map((record) => OpenAICodexProvider.catalogModelFromRecord(record));
+  }
+
+  /**
+   * The codex binary that a check reads. The owner reads the failure of a check in
+   * Settings, so a binary that Nimbalyst cannot find reads as a plain sentence
+   * there. The raw reason goes to the log.
+   */
+  private static findBinaryForCheck(): string {
     try {
-      return await lister(apiKey);
+      return resolveCodexBinaryPath(resolvePackagedCodexBinaryPath);
     } catch (error) {
-      console.warn('[OpenAICodexProvider] codex model/list unavailable; using the built-in model list:', error);
-      return [];
+      console.warn('[OpenAICodexProvider] cannot find the codex binary:', error);
+      throw new ModelDetectionError('check-failed', 'Nimbalyst cannot find the Codex tool');
     }
+  }
+
+  /**
+   * How one check reads the catalog. The saved list is keyed by the codex binary
+   * and the auth mode, so a list from another install or login is not served
+   * after a failed check. The key itself never goes in. A failure goes to the
+   * shared catalog, which records it and keeps the list in use.
+   */
+  private static catalogSource(
+    lister: (apiKey?: string) => Promise<CodexCatalogModel[]>,
+    apiKey?: string,
+  ): DetectionSource {
+    return {
+      provider: 'openai-codex',
+      getCacheKey: () => [OpenAICodexProvider.findBinaryForCheck(), apiKey ? 'api-key' : 'login'].join('|'),
+      detect: async () => {
+        try {
+          // A hidden entry never reaches the picker, so it stays out of the saved list too.
+          const catalog = await lister(apiKey);
+          return catalog
+            .filter((model) => !model.hidden)
+            .map((model) => OpenAICodexProvider.recordFromCatalogModel(model));
+        } catch (error) {
+          console.warn('[OpenAICodexProvider] codex model/list failed; the saved or built-in model list stays in use:', error);
+          throw error;
+        }
+      },
+    };
+  }
+
+  /** What a saved list keeps of one catalog entry: what `modelsFromCatalog` reads. */
+  private static recordFromCatalogModel(model: CodexCatalogModel): DetectedModelRecord {
+    return {
+      rowId: ModelIdentifier.create('openai-codex', model.id).combined,
+      model: model.id,
+      // The name that the picker shows. Codex sends one for every model; the
+      // built-in name and the id cover a reply that has none.
+      displayName: model.displayName || OpenAICodexProvider.FALLBACK_MODELS_BY_ID.get(model.id)?.name || model.id,
+      ...(model.effortLevels ? { effortLevels: model.effortLevels } : {}),
+      ...(model.supportsCodexFast ? { supportsCodexFast: true } : {}),
+    };
+  }
+
+  /**
+   * The catalog entry for a record, in the shape that `modelsFromCatalog` reads.
+   * `isDefault` is read nowhere, so a saved list does not keep it.
+   */
+  private static catalogModelFromRecord(record: DetectedModelRecord): CodexCatalogModel {
+    const effortLevels = EFFORT_LEVELS.map((level) => level.key).filter((key) => record.effortLevels?.includes(key));
+    return {
+      id: record.model,
+      displayName: record.displayName,
+      hidden: false,
+      isDefault: false,
+      ...(effortLevels.length > 0 ? { effortLevels } : {}),
+      ...(record.supportsCodexFast ? { supportsCodexFast: true } : {}),
+    };
   }
 
   /**

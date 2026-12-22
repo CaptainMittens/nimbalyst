@@ -27,6 +27,7 @@
  */
 
 import { EventEmitter } from 'events';
+import type { AiAgentProviderModel } from '@nimbalyst/extension-sdk';
 import type { AIProvider } from '../AIProvider';
 import type {
   ProviderConfig,
@@ -117,6 +118,19 @@ export interface ExtensionAgentBridge {
     extensionId: string;
     contributionId: string;
   }): AgentCapabilities;
+
+  /**
+   * List the models of a provider whose manifest sets `modelDiscovery: 'dynamic'`.
+   * Optional: a bridge that cannot ask the extension leaves it out.
+   *
+   * It asks a provider that runs now. It never starts the backend module and
+   * never raises the consent prompt, so a model check cannot start a provider
+   * that the user has not used. For a provider that does not run, it rejects.
+   */
+  listModels?(args: {
+    extensionId: string;
+    contributionId: string;
+  }): Promise<AiAgentProviderModel[]>;
 }
 
 let installedBridge: ExtensionAgentBridge | null = null;

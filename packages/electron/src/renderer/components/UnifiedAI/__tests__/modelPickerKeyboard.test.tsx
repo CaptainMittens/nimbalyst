@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Provider, createStore } from 'jotai';
+import type { ModelSourceStatus } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
 import { ModelSelector } from '../ModelSelector';
 import { SettingsSidebar } from '../../Settings/SettingsSidebar';
 import { OpenCodeModelsSection } from '../../GlobalSettings/panels/OpenCodeModelsSection';
@@ -10,7 +11,7 @@ import { AIInputControls } from '../AIInputControls';
 import { isOpenModelPickerShortcut } from '../AIInput';
 import { advancedSettingsAtom, availableModelsAtom, setAIProviderSettingsAtom } from '../../../store/atoms/appSettings';
 import { settingAtom } from '../../../store/atoms/settingAtomFamily';
-import { modelCatalogChangeAtom } from '../../../store/atoms/modelCatalogAtoms';
+import { modelCatalogChangeAtom, modelSourceStatusChangeAtom } from '../../../store/atoms/modelCatalogAtoms';
 import { store } from '@nimbalyst/runtime/store';
 import { sessionStoreAtom } from '../../../store/atoms/sessions';
 import { initSessionListListeners } from '../../../store/listeners/sessionListListeners';
@@ -37,6 +38,10 @@ vi.mock('../../../help', () => ({
 vi.mock('../ContextUsageDisplay', () => ({ ContextUsageDisplay: () => null }));
 
 afterEach(() => cleanup());
+
+// The picker reads the model source statuses when it mounts. A test that does not
+// care about them answers with none.
+const noStatuses = () => Promise.resolve({ success: true, statuses: [] });
 
 function renderModelSelector(ui: React.ReactElement, showDirectChatProviders = false, testStore = createStore()) {
   testStore.set(advancedSettingsAtom, {
@@ -139,7 +144,7 @@ describe('AI model picker keyboard controls', () => {
     });
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
-      value: { aiGetModels },
+      value: { aiGetModels, invoke: noStatuses },
     });
 
     renderModelSelector(
@@ -159,7 +164,7 @@ describe('AI model picker keyboard controls', () => {
   // mounted picker must reload rather than keep a stale endpoint list (#1568).
   it('reloads the catalog when the OpenAI-compatible endpoint list changes', async () => {
     const aiGetModels = vi.fn().mockResolvedValue({ success: true, grouped: {} });
-    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels } });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels, invoke: noStatuses } });
     const testStore = createStore();
     render(
       <Provider store={testStore}>
@@ -181,6 +186,7 @@ describe('AI model picker keyboard controls', () => {
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
+        invoke: noStatuses,
         aiGetModels: vi.fn().mockResolvedValue({
           success: true,
           grouped: {
@@ -254,6 +260,7 @@ describe('AI model picker keyboard controls', () => {
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
+        invoke: noStatuses,
         aiGetModels: vi.fn().mockReturnValue(modelsPromise),
       },
     });
@@ -295,6 +302,7 @@ describe('AI model picker keyboard controls', () => {
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
+        invoke: noStatuses,
         aiGetModels: vi.fn().mockResolvedValue({
           success: true,
           grouped: {
@@ -366,6 +374,7 @@ describe('AI model picker provider visibility', () => {
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
+        invoke: noStatuses,
         aiGetModels: vi.fn().mockResolvedValue({ success: true, grouped: groupedModels }),
       },
     });
@@ -744,7 +753,7 @@ describe('model picker catalog freshness (#1895)', () => {
 
   it('re-reads the catalog when the menu opens', async () => {
     const aiGetModels = vi.fn().mockResolvedValue(catalog('Gemini Flash (Antigravity CLI)'));
-    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels } });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels, invoke: noStatuses } });
 
     renderModelSelector(<ModelSelector currentModel="antigravity-gemini-agent:agy/gemini-flash" onModelChange={() => {}} />, true);
     await waitFor(() => expect(aiGetModels).toHaveBeenCalledTimes(1));
@@ -758,7 +767,7 @@ describe('model picker catalog freshness (#1895)', () => {
 
   it('updates an open menu in place once when main announces a catalog change', async () => {
     const aiGetModels = vi.fn().mockResolvedValue(catalog('Gemini Flash (Antigravity CLI)'));
-    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels } });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels, invoke: noStatuses } });
     const testStore = createStore();
 
     renderModelSelector(<ModelSelector currentModel="antigravity-gemini-agent:agy/gemini-flash" onModelChange={() => {}} />, true, testStore);
@@ -785,7 +794,7 @@ describe('model picker catalog freshness (#1895)', () => {
       ] },
     };
     const aiGetModels = vi.fn().mockResolvedValue(two);
-    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels } });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels, invoke: noStatuses } });
     const testStore = createStore();
 
     renderModelSelector(<ModelSelector currentModel="antigravity-gemini-agent:agy/gemini-flash" onModelChange={() => {}} />, true, testStore);
@@ -807,5 +816,417 @@ describe('model picker catalog freshness (#1895)', () => {
     });
     await screen.findByRole('button', { name: 'Gemini 4 Carbon' });
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Gemini 4 Neon' }));
+  });
+});
+
+// What model detection adds to the picker: the New tag, models that the tool no
+// longer lists, the Saved list badge, a row for a check in progress, the search
+// box and the Check now footer. Main answers with the rows (`aiGetModels`) and with
+// the status of each source (`ai:getModelSourceStatuses`).
+describe('model picker model detection', () => {
+  const NOW = Date.now();
+
+  function sourceStatus(provider: string, overrides: Partial<ModelSourceStatus> = {}): ModelSourceStatus {
+    return {
+      provider,
+      state: 'up-to-date',
+      origin: 'fresh',
+      checking: false,
+      checkedAt: NOW,
+      refreshedAt: NOW,
+      modelCount: 2,
+      newModelIds: [],
+      stale: false,
+      ...overrides,
+    };
+  }
+
+  const row = (provider: string, id: string, name: string, extra: Record<string, unknown> = {}) => ({
+    id: `${provider}:${id}`,
+    name,
+    provider,
+    ...extra,
+  });
+  type Row = ReturnType<typeof row>;
+
+  function installDetectionApi(initial: {
+    grouped: Record<string, Row[]>;
+    statuses?: ModelSourceStatus[];
+    providers?: Record<string, { enabled: boolean }>;
+  }) {
+    const state = { grouped: initial.grouped, statuses: initial.statuses ?? [] };
+    // A read that starts while a gate is set waits for it. Each gate holds one read.
+    const gates: { rows?: Promise<void>; statuses?: Promise<void> } = {};
+    const aiGetModels = vi.fn(async () => {
+      const gate = gates.rows;
+      gates.rows = undefined;
+      await gate;
+      return { success: true, grouped: state.grouped, providers: initial.providers };
+    });
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel !== 'ai:getModelSourceStatuses') return { success: true };
+      const gate = gates.statuses;
+      gates.statuses = undefined;
+      await gate;
+      return { success: true, statuses: state.statuses };
+    });
+    const aiClearModelCache = vi.fn<() => Promise<{ success: boolean }>>(async () => ({ success: true }));
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { aiGetModels, invoke, aiClearModelCache },
+    });
+    const callsTo = (channel: string) => invoke.mock.calls.filter(([name]) => name === channel);
+    return {
+      state,
+      gates,
+      aiGetModels,
+      aiClearModelCache,
+      statusReads: () => callsTo('ai:getModelSourceStatuses').length,
+      pickedCalls: () => callsTo('ai:markModelPicked'),
+    };
+  }
+
+  async function openPicker(ui: React.ReactElement, options: { directChat?: boolean; store?: ReturnType<typeof createStore> } = {}) {
+    const view = renderModelSelector(ui, options.directChat ?? false, options.store);
+    fireEvent.click(screen.getByTestId('model-picker'));
+    await waitFor(() => expect(screen.queryByText('Loading models...')).toBeNull());
+    return view;
+  }
+
+  const optionNames = () =>
+    Array.from(document.querySelectorAll('.model-selector-option')).map(option => option.getAttribute('data-model-name'));
+  const optionFor = (id: string) =>
+    document.querySelector<HTMLButtonElement>(`.model-selector-option[data-model-id="${id}"]`)!;
+  const searchBox = () => screen.getByTestId('model-picker-search') as HTMLInputElement;
+  const checkNowButton = () => screen.getByTestId('model-picker-check-now');
+
+  it('search filters the rows by name and by id, in the order that main sends, and drops a provider with no match', async () => {
+    // Main sends the rows in an order of its own. The picker keeps it, filtered or not.
+    installDetectionApi({
+      grouped: {
+        'openai-codex': [
+          row('openai-codex', 'beta-3', 'Borealis'),
+          row('openai-codex', 'alpha-7', 'Atlas'),
+          row('openai-codex', 'gamma-9', 'Cobalt'),
+        ],
+        'antigravity-gemini-agent': [row('antigravity-gemini-agent', 'agy/flash', 'Gemini Flash')],
+      },
+    });
+    await openPicker(<ModelSelector currentModel="openai-codex:alpha-7" onModelChange={() => {}} />);
+    const search = (text: string) => fireEvent.change(searchBox(), { target: { value: text } });
+    expect(optionNames()).toEqual(['Borealis', 'Atlas', 'Cobalt', 'Gemini Flash']);
+
+    search('boreal'); // matches a name only
+    expect(optionNames()).toEqual(['Borealis']);
+    search('gamma'); // matches an id only
+    expect(optionNames()).toEqual(['Cobalt']);
+    search('a'); // matches every row: they keep the order of the list
+    expect(optionNames()).toEqual(['Borealis', 'Atlas', 'Cobalt', 'Gemini Flash']);
+    search('  FLASH '); // case and the spaces at the ends do not matter
+    expect(optionNames()).toEqual(['Gemini Flash']);
+    expect(screen.queryByTestId('model-picker-provider-openai-codex')).toBeNull();
+
+    search('no-such-model');
+    expect(optionNames()).toEqual([]);
+    expect(screen.getByTestId('model-picker-no-match').textContent).toBe('No models match that search');
+    // The footer stays, so the user can still ask for a check.
+    expect(checkNowButton().textContent).toBe('Check now');
+
+    search('');
+    expect(optionNames()).toEqual(['Borealis', 'Atlas', 'Cobalt', 'Gemini Flash']);
+    expect(screen.queryByTestId('model-picker-no-match')).toBeNull();
+  });
+
+  it('keeps the keyboard moves: typing in the box is not typeahead, a refresh keeps the text and the focus, and closing clears the text', async () => {
+    const atlas = row('openai-codex', 'atlas', 'Atlas');
+    const sirius = row('openai-codex', 'sirius', 'Sirius');
+    const api = installDetectionApi({ grouped: { 'openai-codex': [atlas, sirius] } });
+    const store = createStore();
+    await openPicker(<ModelSelector currentModel="openai-codex:atlas" onModelChange={() => {}} />, { store });
+    // Focus still starts on the current row.
+    await waitFor(() => expect(document.activeElement).toBe(optionFor('openai-codex:atlas')));
+
+    // ArrowUp on the first row moves up to the box.
+    fireEvent.keyDown(optionFor('openai-codex:atlas'), { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(searchBox());
+    // A letter typed in the box must not jump to a row, as it does from a row.
+    fireEvent.keyDown(searchBox(), { key: 's' });
+    expect(document.activeElement).toBe(searchBox());
+    fireEvent.change(searchBox(), { target: { value: 'siri' } });
+    expect(optionNames()).toEqual(['Sirius']);
+
+    // The list refreshes while the user types: the text and the focus stay.
+    api.state.grouped = { 'openai-codex': [atlas, sirius, row('openai-codex', 'sirius-2', 'Sirius 2')] };
+    act(() => {
+      store.set(modelCatalogChangeAtom, { version: 1, provider: 'openai-codex' });
+    });
+    await waitFor(() => expect(optionNames()).toEqual(['Sirius', 'Sirius 2']));
+    expect(document.activeElement).toBe(searchBox());
+    expect(searchBox().value).toBe('siri');
+
+    // ArrowDown goes from the box to the first row that is left.
+    fireEvent.keyDown(searchBox(), { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(optionFor('openai-codex:sirius'));
+
+    // Closing the menu clears the text, so the next open shows every row.
+    fireEvent.keyDown(optionFor('openai-codex:sirius'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    fireEvent.click(screen.getByTestId('model-picker'));
+    await waitFor(() => expect(optionNames()).toEqual(['Atlas', 'Sirius', 'Sirius 2']));
+    expect(searchBox().value).toBe('');
+  });
+
+  const newRowPicks: Array<[string, string, string, (option: HTMLElement) => void]> = [
+    ['an agent row, clicked', 'openai-codex', 'openai-codex:nova', option => fireEvent.click(option)],
+    ['an agent row, with Enter', 'openai-codex', 'openai-codex:nova', option => fireEvent.keyDown(option, { key: 'Enter' })],
+    ['a chat model row, clicked', 'claude', 'claude:nova', option => fireEvent.click(option)],
+  ];
+  it.each(newRowPicks)('a New row shows the tag, and picking it (%s) calls ai:markModelPicked', async (_label, provider, id, pick) => {
+    const api = installDetectionApi({
+      grouped: {
+        'openai-codex': [row('openai-codex', 'nova', 'Nova', { isNew: true }), row('openai-codex', 'orion', 'Orion')],
+        claude: [row('claude', 'nova', 'Chat Nova', { isNew: true }), row('claude', 'orion', 'Chat Orion')],
+      },
+    });
+    const onModelChange = vi.fn();
+    await openPicker(<ModelSelector currentModel="openai-codex:orion" onModelChange={onModelChange} />, { directChat: true });
+
+    const tag = within(optionFor(id)).queryByText('New');
+    expect(tag?.textContent).toBe('New');
+    expect(within(optionFor(`${provider}:orion`)).queryByText('New')).toBeNull();
+
+    pick(optionFor(id));
+    expect(onModelChange).toHaveBeenCalledWith(id);
+    expect(api.pickedCalls()).toEqual([['ai:markModelPicked', provider, id]]);
+  });
+
+  it('picking a row without the New tag makes no ai:markModelPicked call', async () => {
+    const api = installDetectionApi({
+      grouped: { 'openai-codex': [row('openai-codex', 'nova', 'Nova', { isNew: true }), row('openai-codex', 'orion', 'Orion')] },
+    });
+    const onModelChange = vi.fn();
+    await openPicker(<ModelSelector currentModel="openai-codex:nova" onModelChange={onModelChange} />);
+
+    fireEvent.click(optionFor('openai-codex:orion'));
+    expect(onModelChange).toHaveBeenCalledWith('openai-codex:orion');
+    expect(api.pickedCalls()).toEqual([]);
+  });
+
+  it('keeps a model that the tool no longer lists, marks it, and still lets the user pick it', async () => {
+    const api = installDetectionApi({
+      grouped: {
+        'openai-codex': [row('openai-codex', 'orion', 'Orion'), row('openai-codex', 'retired', 'Retired Model', { unavailable: true })],
+        // For OpenCode, unavailable means that the provider of the model is not connected.
+        opencode: [row('opencode', 'kimi', 'Kimi', { unavailable: true }), row('opencode', 'glm', 'GLM')],
+      },
+    });
+    const onModelChange = vi.fn();
+    await openPicker(<ModelSelector currentModel="openai-codex:retired" onModelChange={onModelChange} />);
+
+    expect(within(optionFor('openai-codex:retired')).queryByText('No longer offered')?.textContent).toBe('No longer offered');
+    expect(within(optionFor('openai-codex:orion')).queryByText('No longer offered')).toBeNull();
+    const kimi = within(optionFor('opencode:kimi'));
+    expect(kimi.queryByText('provider not connected')?.textContent).toBe('provider not connected');
+    expect(kimi.queryByText('No longer offered')).toBeNull();
+    expect(within(optionFor('opencode:glm')).queryByText('provider not connected')).toBeNull();
+
+    // The row is not blocked: a turn on a model that the tool no longer lists can still work, and the pill says why the row is marked.
+    fireEvent.click(optionFor('openai-codex:retired'));
+    expect(onModelChange).toHaveBeenCalledWith('openai-codex:retired');
+    expect(api.pickedCalls()).toEqual([]);
+  });
+
+  it('a provider with a failed check and a saved list shows Saved list, with the cause and the saved date', async () => {
+    const savedAt = Date.UTC(2026, 11, 12, 12);
+    const savedOn = new Date(savedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    installDetectionApi({
+      grouped: {
+        'openai-codex': [row('openai-codex', 'orion', 'Orion')],
+        'antigravity-gemini-agent': [row('antigravity-gemini-agent', 'agy/flash', 'Gemini Flash')],
+        claude: [row('claude', 'orion', 'Chat Orion')],
+        'cursor-agent': [row('cursor-agent', 'auto', 'Cursor Auto')],
+        'grok-build': [row('grok-build', 'grok-4', 'Grok 4')],
+        opencode: [row('opencode', 'glm', 'GLM')],
+      },
+      statuses: [
+        sourceStatus('openai-codex', { state: 'cannot-reach', origin: 'saved', refreshedAt: savedAt, message: 'Cannot reach the API' }),
+        sourceStatus('antigravity-gemini-agent', {
+          state: 'needs-sign-in',
+          origin: 'saved',
+          refreshedAt: savedAt,
+          message: 'Sign in to Antigravity to see its models',
+        }),
+        sourceStatus('claude', { state: 'check-failed', origin: 'saved', refreshedAt: savedAt, message: 'The API key was rejected' }),
+        // A failure with no saved list falls back to the built-in rows: nothing to flag.
+        sourceStatus('cursor-agent', {
+          state: 'check-failed',
+          origin: 'built-in',
+          refreshedAt: null,
+          modelCount: 0,
+          message: 'The cursor command was not found',
+        }),
+        // A saved list that no failure put there is not flagged.
+        sourceStatus('grok-build', { state: 'saved-list', origin: 'saved', refreshedAt: savedAt, stale: true }),
+        sourceStatus('opencode'),
+      ],
+    });
+    await openPicker(<ModelSelector currentModel="openai-codex:orion" onModelChange={() => {}} />, { directChat: true });
+
+    const codex = await screen.findByTestId('model-picker-saved-list-openai-codex');
+    expect(codex.textContent).toBe('Saved list');
+    expect(codex.getAttribute('title')).toContain('Cannot reach the API');
+    expect(codex.getAttribute('title')).toContain(savedOn);
+    expect(screen.getByTestId('model-picker-saved-list-antigravity-gemini-agent').getAttribute('title'))
+      .toContain('Sign in to Antigravity to see its models');
+    // A chat model provider gets the badge in its own section too.
+    expect(screen.getByTestId('model-picker-saved-list-claude').getAttribute('title')).toContain('The API key was rejected');
+    for (const provider of ['cursor-agent', 'grok-build', 'opencode']) {
+      expect(screen.queryByTestId(`model-picker-saved-list-${provider}`)).toBeNull();
+    }
+  });
+
+  it('shows Checking for models… under an enabled provider that has no rows yet, until its check ends', async () => {
+    const waiting = { state: 'built-in', origin: 'built-in', refreshedAt: null, modelCount: 0 } as const;
+    const api = installDetectionApi({
+      grouped: { 'openai-codex': [row('openai-codex', 'orion', 'Orion')] },
+      providers: { 'openai-codex': { enabled: true }, 'cursor-agent': { enabled: true }, 'grok-build': { enabled: false } },
+      statuses: [
+        sourceStatus('openai-codex', { checking: true }),
+        sourceStatus('cursor-agent', { checking: true, ...waiting }),
+        sourceStatus('grok-build', { checking: true, ...waiting }),
+      ],
+    });
+    const store = createStore();
+    await openPicker(<ModelSelector currentModel="openai-codex:orion" onModelChange={() => {}} />, { store });
+
+    const checking = await screen.findByTestId('model-picker-checking-cursor-agent');
+    expect(checking.textContent).toBe('Checking for models…');
+    // It sits under the header of its own provider ...
+    const group = checking.closest('.model-selector-provider-group')!;
+    expect(group.querySelector('[data-testid="model-picker-provider-cursor-agent"]')).not.toBeNull();
+    // ... and not under a provider that has rows, or one that is off.
+    expect(screen.queryByTestId('model-picker-checking-openai-codex')).toBeNull();
+    expect(screen.queryByTestId('model-picker-checking-grok-build')).toBeNull();
+    expect(screen.queryByTestId('model-picker-provider-grok-build')).toBeNull();
+    // The footer waits while any check runs, even one that the app started.
+    expect(checkNowButton().textContent).toBe('Checking…');
+
+    // The check ends with a list, and main announces it.
+    api.state.grouped = { ...api.state.grouped, 'cursor-agent': [row('cursor-agent', 'auto', 'Cursor Auto')] };
+    api.state.statuses = [sourceStatus('openai-codex'), sourceStatus('cursor-agent'), sourceStatus('grok-build', waiting)];
+    act(() => {
+      store.set(modelCatalogChangeAtom, { version: 1, provider: 'cursor-agent' });
+      store.set(modelSourceStatusChangeAtom, { version: 1, provider: 'cursor-agent' });
+    });
+    await waitFor(() => expect(optionNames()).toEqual(['Orion', 'Cursor Auto']));
+    expect(screen.queryByTestId('model-picker-checking-cursor-agent')).toBeNull();
+    await waitFor(() => expect(checkNowButton().textContent).toBe('Check now'));
+  });
+
+  it('Check now calls ai:clearModelCache with no provider, and shows Checking… until the check and both re-reads end', async () => {
+    const api = installDetectionApi({
+      grouped: { 'openai-codex': [row('openai-codex', 'orion', 'Orion')] },
+      statuses: [sourceStatus('openai-codex')],
+    });
+    let finishCheck!: () => void;
+    api.aiClearModelCache.mockImplementation(
+      () => new Promise<{ success: boolean }>(resolve => {
+        finishCheck = () => resolve({ success: true });
+      }),
+    );
+    await openPicker(<ModelSelector currentModel="openai-codex:orion" onModelChange={() => {}} />);
+    expect(checkNowButton().textContent).toBe('Check now');
+    expect(checkNowButton().getAttribute('aria-disabled')).toBe('false');
+
+    fireEvent.click(checkNowButton());
+    // No provider: main checks every enabled source.
+    expect(api.aiClearModelCache.mock.calls).toEqual([[]]);
+    expect(checkNowButton().textContent).toBe('Checking…');
+    expect(checkNowButton().getAttribute('aria-disabled')).toBe('true');
+    // A second click while the check runs is ignored.
+    fireEvent.click(checkNowButton());
+    expect(api.aiClearModelCache).toHaveBeenCalledTimes(1);
+
+    // The check ends. The rows and the statuses are read again, and the footer waits for both.
+    let finishRows!: () => void;
+    let finishStatuses!: () => void;
+    api.gates.rows = new Promise<void>(resolve => {
+      finishRows = resolve;
+    });
+    api.gates.statuses = new Promise<void>(resolve => {
+      finishStatuses = resolve;
+    });
+    await act(async () => finishCheck());
+    expect(checkNowButton().textContent).toBe('Checking…');
+    await act(async () => finishRows());
+    expect(checkNowButton().textContent).toBe('Checking…');
+    await act(async () => finishStatuses());
+    expect(checkNowButton().textContent).toBe('Check now');
+    expect(checkNowButton().getAttribute('aria-disabled')).toBe('false');
+  });
+
+  it('after Check now, a model that the check added shows in the open picker with no catalog-change announcement', async () => {
+    const flash = row('antigravity-gemini-agent', 'agy/flash', 'Gemini Flash');
+    const carbon = row('antigravity-gemini-agent', 'carbon', 'Gemini 4 Carbon');
+    const api = installDetectionApi({
+      grouped: { 'antigravity-gemini-agent': [flash] },
+      statuses: [sourceStatus('antigravity-gemini-agent')],
+    });
+    // The check ends with a longer list. A cold registry read announces nothing,
+    // so neither atom that main moves is touched in this test.
+    api.aiClearModelCache.mockImplementation(async () => {
+      api.state.grouped = { 'antigravity-gemini-agent': [flash, carbon] };
+      api.state.statuses = [sourceStatus('antigravity-gemini-agent', { state: 'new-models', newModelIds: [carbon.id], modelCount: 2 })];
+      return { success: true };
+    });
+    await openPicker(<ModelSelector currentModel="antigravity-gemini-agent:agy/flash" onModelChange={() => {}} />);
+    expect(optionNames()).toEqual(['Gemini Flash']);
+    const rowReads = api.aiGetModels.mock.calls.length;
+    const statusReads = api.statusReads();
+
+    fireEvent.click(checkNowButton());
+
+    await waitFor(() => expect(optionNames()).toEqual(['Gemini Flash', 'Gemini 4 Carbon']));
+    await waitFor(() => expect(checkNowButton().textContent).toBe('Check now'));
+    // The menu stays open, so the user sees the new row appear.
+    expect(screen.queryByRole('menu')).not.toBeNull();
+    expect(api.aiGetModels.mock.calls.length).toBe(rowReads + 1);
+    expect(api.statusReads()).toBe(statusReads + 1);
+  });
+
+  it('Check now still reads the rows and the statuses again when the call fails', async () => {
+    const flash = row('antigravity-gemini-agent', 'agy/flash', 'Gemini Flash');
+    const retired = row('antigravity-gemini-agent', 'retired', 'Retired Gemini');
+    const api = installDetectionApi({
+      grouped: { 'antigravity-gemini-agent': [flash, retired] },
+      statuses: [sourceStatus('antigravity-gemini-agent')],
+    });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      api.aiClearModelCache.mockImplementation(async () => {
+        // The check failed and main now serves the saved list.
+        api.state.grouped = { 'antigravity-gemini-agent': [flash] };
+        api.state.statuses = [
+          sourceStatus('antigravity-gemini-agent', {
+            state: 'cannot-reach',
+            origin: 'saved',
+            message: 'agy did not answer within 10 seconds',
+          }),
+        ];
+        throw new Error('IPC failed');
+      });
+      await openPicker(<ModelSelector currentModel="antigravity-gemini-agent:agy/flash" onModelChange={() => {}} />);
+      expect(optionNames()).toEqual(['Gemini Flash', 'Retired Gemini']);
+      expect(screen.queryByTestId('model-picker-saved-list-antigravity-gemini-agent')).toBeNull();
+
+      fireEvent.click(checkNowButton());
+
+      await waitFor(() => expect(optionNames()).toEqual(['Gemini Flash']));
+      await screen.findByTestId('model-picker-saved-list-antigravity-gemini-agent');
+      await waitFor(() => expect(checkNowButton().textContent).toBe('Check now'));
+      expect(logged.mock.calls.some(call => call.some(part => part instanceof Error && part.message === 'IPC failed'))).toBe(true);
+    } finally {
+      logged.mockRestore();
+    }
   });
 });

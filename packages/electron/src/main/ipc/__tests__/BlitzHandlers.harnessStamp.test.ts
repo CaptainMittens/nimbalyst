@@ -63,3 +63,26 @@ it('makes no git worktree and no session row for an assignment whose harness sta
   expect(h.repoCreate).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(result)).toContain('harness file is broken');
 });
+
+it('titles each blitz session with the short label of its model, a full Claude id included', async () => {
+  // Stop each child at the stamp, after the title is known, so no worktree is made.
+  const titles: string[] = [];
+  h.stamp.mockImplementation(async (payload: { parentSessionId?: string; title: string }) => {
+    if (payload.parentSessionId) {
+      titles.push(payload.title);
+      throw new Error('stop after the title');
+    }
+    return payload;
+  });
+
+  await h.handlers.get('blitz:create')!({}, {
+    workspacePath: '/p',
+    prompt: 'do it',
+    modelConfig: [
+      { provider: 'claude-code', model: 'claude-code:claude-mythos-5-2', count: 1 },
+      { provider: 'claude-code', model: 'claude-code:opus', count: 1 },
+    ],
+  });
+
+  expect(titles).toEqual(['Mythos 5.2', 'Opus 5.5']);
+});

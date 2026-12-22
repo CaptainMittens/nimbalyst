@@ -115,6 +115,33 @@ describe('start session button host', () => {
     expect(await resolveSessionFromButton({ ...request, prompt: 'Hi\u{E0064}' })).toEqual({ ok: false, error: expect.stringContaining('hidden') });
   });
 
+  // The model list also holds a model that the user uses but the tool no longer
+  // lists, marked `unavailable`. A turn on it can still work, and the button never
+  // refused such a model before, so a button with no model of its own keeps the
+  // default model when that row is `unavailable`.
+  it('keeps the default model for a button with no model of its own when that row is unavailable', async () => {
+    window.electronAPI.aiGetModels = async () => ({
+      success: true,
+      models: [],
+      grouped: {
+        'claude-code': [
+          { id: 'claude-code:sonnet', name: 'Sonnet', unavailable: true },
+          { id: 'claude-code:opus', name: 'Opus' },
+        ],
+      },
+    });
+
+    expect(await resolveSessionFromButton(request)).toEqual({
+      ok: true,
+      launch: expect.objectContaining({ model: 'claude-code:sonnet', modelName: 'Sonnet', usesDefaultModel: true }),
+    });
+    expect(await resolveSessionFromButton({ ...request, model: 'claude-code:sonnet' })).toMatchObject({ ok: true });
+    expect(await resolveSessionFromButton({ ...request, model: 'claude-code:nope' })).toEqual({
+      ok: false,
+      error: expect.stringContaining('Model "claude-code:nope" is not available'),
+    });
+  });
+
   it('runs a button with no effort at its model\'s pinned default, not the last effort used anywhere', async () => {
     state.values.set(atoms.effortDefaults, { pinned: { 'claude-code:opus': 'medium' }, lastByModel: { 'claude-code:opus': 'max' }, globalLast: 'high' });
     const resolved = await resolveSessionFromButton({ ...request, model: 'claude-code:opus' });

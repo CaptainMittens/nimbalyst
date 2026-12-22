@@ -39,21 +39,27 @@ export const MAX_AGENT_PROVIDERS_PER_EXTENSION = 4;
  *                contribution's `models` array. Use when the provider
  *                supports a small, stable set of models.
  * - `dynamic` -- the provider exposes a `listModels()` method on its
- *                protocol implementation. The host calls it lazily and
- *                caches the result for the session. Use when the set of
- *                models depends on user credentials or remote discovery.
+ *                protocol implementation. The host calls it in the
+ *                background after the provider becomes active, and keeps
+ *                the last good list. Use when the set of models depends
+ *                on user credentials or remote discovery.
  */
 export type AiAgentProviderModelDiscovery = 'static' | 'dynamic';
 
 /**
- * A single static model entry advertised by an agent provider. Used
- * only when `modelDiscovery` is `'static'`; dynamic providers populate
- * model metadata at runtime via `listModels()` on the protocol.
+ * A single model entry advertised by an agent provider. A `static`
+ * provider lists its models in the manifest. A `dynamic` provider
+ * reports its models at runtime through `listModels()` on the
+ * protocol. The manifest `models` of a `dynamic` provider are the
+ * fallback until its first good check.
  */
 export interface AiAgentProviderModel {
   /**
-   * Stable model id passed back to the provider on each turn. Opaque
-   * to the host; recorded in session history.
+   * Stable model id passed back to the provider on each turn, and
+   * recorded in session history. The host uses a manifest id as
+   * written. For a model that `listModels()` reports, the host adds
+   * the prefix `<provider id>:` unless the id has it already, and
+   * passes the full id back.
    */
   id: string;
 
@@ -167,10 +173,11 @@ export interface AiAgentProviderContribution {
   modelDiscovery: AiAgentProviderModelDiscovery;
 
   /**
-   * Static model list. Used when `modelDiscovery` is `'static'`;
-   * ignored when `modelDiscovery` is `'dynamic'` (the host calls
-   * `listModels()` on the protocol instead). Validators may still
-   * require a non-empty array when `modelDiscovery === 'static'`.
+   * Static model list. Used when `modelDiscovery` is `'static'`.
+   * When `modelDiscovery` is `'dynamic'`, the host calls `listModels()`
+   * on the protocol instead, and shows this list only until the first
+   * check succeeds. Validators may still require a non-empty array when
+   * `modelDiscovery === 'static'`.
    */
   models: AiAgentProviderModel[];
 

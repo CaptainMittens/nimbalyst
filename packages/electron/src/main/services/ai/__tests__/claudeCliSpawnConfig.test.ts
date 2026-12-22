@@ -1,4 +1,6 @@
-import { describe, it, expect } from 'vitest';
+// @vitest-environment node
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { setDetectedClaudePinLookup } from '@nimbalyst/runtime/ai/server/types';
 import { buildClaudeCliSpawnConfig, resolveClaudeCliModelArg } from '../claudeCliSpawnConfig';
 
 /**
@@ -192,6 +194,17 @@ describe('buildClaudeCliSpawnConfig', () => {
     const cfg = buildClaudeCliSpawnConfig({ ...base, model: 'claude-code-cli:opus-1m' });
     expect(cfg.args).toContain('--model');
     expect(cfg.args[cfg.args.indexOf('--model') + 1]).toBe('claude-opus-5-5[1m]');
+  });
+
+  it('passes a full claude- id to --model, so the CLI never starts on its default model instead', () => {
+    const cfg = buildClaudeCliSpawnConfig({ ...base, model: 'claude-code-cli:claude-mythos-5-2' });
+    expect(cfg.args).toContain('--model');
+    expect(cfg.args[cfg.args.indexOf('--model') + 1]).toBe('claude-mythos-5-2');
+  });
+
+  it('translates -1m on a full claude- id to the CLI `[1m]` form', () => {
+    const cfg = buildClaudeCliSpawnConfig({ ...base, model: 'claude-code-cli:claude-mythos-5-2-1m' });
+    expect(cfg.args[cfg.args.indexOf('--model') + 1]).toBe('claude-mythos-5-2[1m]');
   });
 
   // NIM-806: the genuine CLI ships its own built-in AskUserQuestion that renders
@@ -525,10 +538,107 @@ describe('resolveClaudeCliModelArg', () => {
     expect(resolveClaudeCliModelArg('claude-opus-4-1-20250805')).toBe('claude-opus-4-1-20250805');
   });
 
+  it('passes a parsed full claude- id through, with -1m translated to [1m]', () => {
+    expect(resolveClaudeCliModelArg('claude-code-cli:claude-mythos-5-2')).toBe('claude-mythos-5-2');
+    expect(resolveClaudeCliModelArg('claude-code:claude-mythos-5-2')).toBe('claude-mythos-5-2');
+    expect(resolveClaudeCliModelArg('claude-code-cli:claude-mythos-5-2-1m')).toBe('claude-mythos-5-2[1m]');
+  });
+
+  // The opus alias pins to the same value as claude-opus-5-5 today, so the first line cannot tell the
+  // id from the alias. "does not pin a full claude- id" below can.
+  it('passes the full id claude-opus-5-5 unchanged, and gives a pinned full id its variant value', () => {
+    expect(resolveClaudeCliModelArg('claude-code-cli:claude-opus-5-5')).toBe('claude-opus-5-5');
+    expect(resolveClaudeCliModelArg('claude-code-cli:claude-opus-4-8')).toBe('claude-opus-4-8');
+    expect(resolveClaudeCliModelArg('claude-code-cli:claude-opus-4-8-1m')).toBe('claude-opus-4-8[1m]');
+    expect(resolveClaudeCliModelArg('claude-code-cli:claude-haiku-4-5-20251001')).toBe('claude-haiku-4-5-20251001');
+  });
+
+  it('still drops a claude- id that belongs to a provider other than the Claude Code family', () => {
+    expect(resolveClaudeCliModelArg('claude:claude-opus-4-8')).toBeUndefined();
+  });
+
   it('drops a non-claude combined id (never sent to claude --model) and empty input', () => {
     expect(resolveClaudeCliModelArg('openai:gpt-5')).toBeUndefined();
     expect(resolveClaudeCliModelArg(undefined)).toBeUndefined();
     expect(resolveClaudeCliModelArg('   ')).toBeUndefined();
+  });
+
+  // Detection reports the model that Claude Code runs behind an alias such as
+  // `opus`. A session saved on the alias follows that model on this path too,
+  // the same as on the SDK path (`resolveClaudeCodeModelVariant`).
+  describe('with a detected pin', () => {
+    const DETECTED_OPUS = 'claude-opus-9-9';
+
+    // The real lookup has a pin only for a variant that detection listed with
+    // a different model behind it. Here that is `opus` for one provider.
+    function detectOpusFor(provider: string): void {
+      setDetectedClaudePinLookup((askedProvider, variant) =>
+        askedProvider === provider && variant === 'opus' ? DETECTED_OPUS : undefined
+      );
+    }
+
+    afterEach(() => setDetectedClaudePinLookup(undefined));
+
+    it('gives the detected pin for an alias', () => {
+      detectOpusFor('claude-code-cli');
+      expect(resolveClaudeCliModelArg('claude-code-cli:opus')).toBe(DETECTED_OPUS);
+    });
+
+    it('adds [1m] to the detected pin for the 1M pick', () => {
+      detectOpusFor('claude-code-cli');
+      expect(resolveClaudeCliModelArg('claude-code-cli:opus-1m')).toBe(`${DETECTED_OPUS}[1m]`);
+    });
+
+    it('asks for a bare value as the CLI provider', () => {
+      detectOpusFor('claude-code-cli');
+      expect(resolveClaudeCliModelArg('opus')).toBe(DETECTED_OPUS);
+      expect(resolveClaudeCliModelArg('opus-1m')).toBe(`${DETECTED_OPUS}[1m]`);
+    });
+
+    it('asks for the provider that the id names', () => {
+      detectOpusFor('claude-code');
+      expect(resolveClaudeCliModelArg('claude-code:opus')).toBe(DETECTED_OPUS);
+      expect(resolveClaudeCliModelArg('claude-code-cli:opus')).toBe('claude-opus-5-5');
+    });
+
+    it('gives the table pin for a variant that detection has no pin for', () => {
+      detectOpusFor('claude-code-cli');
+      expect(resolveClaudeCliModelArg('claude-code-cli:sonnet')).toBe('claude-sonnet-5-5');
+    });
+
+    it('keeps the table pin of a fixed variant', () => {
+      detectOpusFor('claude-code-cli');
+      expect(resolveClaudeCliModelArg('claude-code-cli:opus-4-8')).toBe('claude-opus-4-8');
+      expect(resolveClaudeCliModelArg('claude-code-cli:opus-4-8-1m')).toBe('claude-opus-4-8[1m]');
+    });
+
+    it('does not pin a full claude- id', () => {
+      detectOpusFor('claude-code-cli');
+      expect(resolveClaudeCliModelArg('claude-code-cli:claude-mythos-5-2')).toBe('claude-mythos-5-2');
+    });
+
+    it('gives the table pin once the lookup is cleared', () => {
+      detectOpusFor('claude-code-cli');
+      setDetectedClaudePinLookup(undefined);
+      expect(resolveClaudeCliModelArg('claude-code-cli:opus')).toBe('claude-opus-5-5');
+      expect(resolveClaudeCliModelArg('claude-code-cli:opus-1m')).toBe('claude-opus-5-5[1m]');
+    });
+  });
+
+  // The CLI launch path must not depend on what else has loaded the detected Claude lookups.
+  // A fresh module graph, with only this module loaded, shows what that path sets up by itself.
+  it('follows the model that Claude Code reports behind an alias, when this module is the only one loaded', async () => {
+    vi.resetModules();
+    const { recordReportedList } = await import('@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog');
+    const { resolveClaudeCliModelArg: resolveWhenLoadedAlone } = await import('../claudeCliSpawnConfig');
+
+    recordReportedList(
+      'claude-code-cli',
+      [{ rowId: 'claude-code-cli:opus', model: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-9-9' }],
+      { cacheKey: 'key', persist: false }
+    );
+
+    expect(resolveWhenLoadedAlone('claude-code-cli:opus')).toBe('claude-opus-9-9');
   });
 });
 

@@ -2283,6 +2283,12 @@ export function getDefaultAIModel(): string | undefined {
 }
 
 export function setDefaultAIModel(model: string): void {
+  // An empty model means "no default". The store cannot hold `undefined`, so the
+  // key goes away and the getter returns `undefined` again.
+  if (model === '') {
+    getAppStore().delete('defaultAIModel');
+    return;
+  }
   getAppStore().set('defaultAIModel', model);
 }
 

@@ -89,7 +89,8 @@ function setting<S extends z.ZodTypeAny>(
  *   - ai.apiKey.<name>  -- per-provider API key (string, may be empty)
  *   - ai.defaultProvider, ai.showToolCalls, ai.chatShowToolCalls, ai.aiDebugLogging,
  *     ai.showPromptAdditions, ai.customClaudeCodePath, ai.autoCommitEnabled,
- *     ai.showMcpSessionStatus, ai.trackerAutomation, ai.diffPeekSize
+ *     ai.showMcpSessionStatus, ai.trackerAutomation, ai.diffPeekSize,
+ *     ai.autoCheckModels
  */
 export const SETTINGS_REGISTRY = {
   // The default cap applies to additions, not current or restored projects.
@@ -234,6 +235,13 @@ export const SETTINGS_REGISTRY = {
     z.boolean(),
     { store: 'ai-settings', path: 'chatShowMessageTimes' },
     false,
+  ),
+  // Ask each AI tool which models it offers, in the background. On by default.
+  // When off, a check runs only when the user clicks "Check now".
+  'ai.autoCheckModels': setting(
+    z.boolean(),
+    { store: 'ai-settings', path: 'autoCheckModels' },
+    true,
   ),
   'ai.aiDebugLogging': setting(
     z.boolean(),

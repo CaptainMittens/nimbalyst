@@ -43,6 +43,8 @@ import {
   baseContextWindowForVariant,
 } from '../../modelConstants';
 import { withClaudeCustomModels } from '../../claudeCustomModels';
+import { getCatalogState, getUsedModelIds, requestBackgroundCheck } from '../modelCatalog/detectedModelCatalog';
+import { buildClaudeDetectedRows } from './claudeCode/claudeDetectedRows';
 import type { ProviderSessionData } from './ProviderSessionManager';
 
 export class ClaudeCodeCliProvider extends BaseAgentProvider {
@@ -79,9 +81,19 @@ export class ClaudeCodeCliProvider extends BaseAgentProvider {
   /**
    * Model catalog — shares the Claude variant set with `claude-code` but under
    * the `claude-code-cli:` namespace so the two providers stay distinct in the
-   * registry and the per-session billing lock holds.
+   * registry and the per-session billing lock holds. Once a check has listed the
+   * models that the `claude` CLI reports, the catalog follows that list instead.
    */
   static async getModels(workspacePath?: string): Promise<AIModel[]> {
+    const detected = getCatalogState('claude-code-cli').models;
+    // Ask for a new check when the last one is more than an hour old. The read does not wait for it.
+    requestBackgroundCheck('claude-code-cli', 60 * 60 * 1000);
+    if (detected !== null) {
+      // The tool's list is the whole list: a built-in variant that it does not report gets no row.
+      const detectedModels = new Set(detected.map((record) => record.model.toLowerCase()));
+      return withClaudeCustomModels('claude-code-cli', buildClaudeDetectedRows('claude-code-cli', detected), workspacePath, detectedModels, () => getUsedModelIds('claude-code-cli'));
+    }
+
     const models: AIModel[] = [];
 
     for (const variant of CLAUDE_CODE_VARIANTS) {

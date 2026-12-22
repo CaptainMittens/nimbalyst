@@ -6,6 +6,7 @@ import type { MessageStreamingHandler, SendMessageHandler } from '../MessageStre
 import type { HooklessAgentFileWatcher } from '../HooklessAgentFileWatcher';
 import type { DriveOutcome, DriveReason } from '../QueueDriveService';
 import type { ProviderWorkflowCatalog } from '../providerWorkflowCatalog';
+import type { ModelChecksDeps } from '../modelChecks';
 import type { InterruptCurrentTurnResult } from '../AIService';
 
 /**
@@ -68,6 +69,8 @@ export interface AIServiceContext {
   }): ProviderWorkflowCatalog;
   maskApiKey(key: string): string;
   maskApiKeys(keys: Record<string, string>): Record<string, string>;
+  /** What a provider model check needs from the running app (see modelChecks.ts). */
+  getModelChecksDeps(): ModelChecksDeps;
 
   // --- queue + turn control -----------------------------------------------
   publishQueueStateToSync(sessionId: string): Promise<void>;

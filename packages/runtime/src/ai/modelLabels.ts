@@ -2,8 +2,9 @@
  * Display labels for model and provider ids: the long picker label, the short
  * badge label, and provider names.
  *
- * Pure and table-driven (modelConstants.ts plus the Claude custom-model
- * registry), so the renderer and the main process share one implementation.
+ * Table-driven (modelConstants.ts plus the Claude custom-model registry), so
+ * the renderer and the main process share one implementation. The one hook is
+ * `setClaudeLabelLookup`, where the main process can register detected names.
  * The main process uses it to send the phone ready-made labels in the synced
  * settings payload (`SyncedAvailableModel.shortName`, `modelLabels`), so the
  * mobile apps carry no model tables of their own.
@@ -46,10 +47,11 @@ export function extractClaudeCodeVariant(modelId?: string): ClaudeCodeVariant | 
   const parsed = ModelIdentifier.tryParse(modelId);
   if (parsed && isClaudeCodeFamily(parsed.provider)) {
     // Covers both `claude-code` (SDK) and `claude-code-cli` (subscription CLI):
-    // they share the variant set, so neither must collapse to the sonnet fallback.
-    // baseVariant strips suffixes like -1m. Membership is checked against the
-    // shared CLAUDE_CODE_VARIANTS array so pinned variants (opus-4-6, ...)
-    // aren't silently dropped and fall back to sonnet in the picker label.
+    // they share the variant set. baseVariant strips suffixes like -1m.
+    // Membership is checked against the shared CLAUDE_CODE_VARIANTS array, so a
+    // pinned variant (opus-4-6, ...) is found. An id outside the array, such as a
+    // full id that detection reported, gives null here. Its label then comes
+    // from the detected name, or from the id itself (see getClaudeCodeModelShortLabel).
     const variant = parsed.baseVariant;
     if ((CLAUDE_CODE_VARIANTS as readonly string[]).includes(variant)) {
       return variant as ClaudeCodeVariant;
@@ -73,7 +75,7 @@ function formatVariantLabel(variant: ClaudeCodeVariant): string {
  * stays "Claude Agent"; the genuine subscription CLI gets its own name so the
  * two providers are distinguishable in the picker.
  */
-function getClaudeCodeFamilyPrefix(modelId?: string): string {
+export function getClaudeCodeFamilyPrefix(modelId?: string): string {
   const parsed = modelId ? ModelIdentifier.tryParse(modelId) : null;
   return parsed?.provider === 'claude-code-cli' ? 'Claude Code CLI' : 'Claude Agent';
 }
@@ -84,24 +86,70 @@ function customClaudeModelLabel(modelId?: string): string | null {
   return name ? getClaudeCustomModelOption(name)?.label ?? name : null;
 }
 
-export function getClaudeCodeModelLabel(modelId?: string): string {
-  const custom = customClaudeModelLabel(modelId);
-  if (custom) return `${getClaudeCodeFamilyPrefix(modelId)} · ${custom}`;
-  const variant = extractClaudeCodeVariant(modelId) ?? 'sonnet';
-  const parsed = modelId ? ModelIdentifier.tryParse(modelId) : null;
-  const version = CLAUDE_CODE_VARIANT_VERSIONS[variant];
-  const suffix = parsed?.isExtendedContext ? ' (1M)' : '';
-  return `${getClaudeCodeFamilyPrefix(modelId)} · ${formatVariantLabel(variant)} ${version}${suffix}`;
+/**
+ * A label made from a Claude model id alone: `claude-mythos-5-2` gives
+ * "Mythos 5.2" and `claude-haiku-4-5-20251001` gives "Haiku 4.5". It drops a
+ * `provider:` prefix, a `-1m` or `-200k` suffix, a trailing 8-digit date and
+ * `claude-`, capitalizes each word, and joins two number parts with a dot.
+ * This is the iOS `genericLabel` rule (`ModelLabel.swift`), so the phone and the
+ * desktop name an unlisted model the same way.
+ */
+export function labelFromClaudeModelId(model: string): string {
+  const id = model
+    .slice(model.indexOf(':') + 1)
+    .toLowerCase()
+    .replace(/-(?:1m|200k)$/, '')
+    .replace(/-\d{8}$/, '')
+    .replace(/^claude-/, '');
+  const words: string[] = [];
+  let previousWasNumber = false;
+  for (const token of id.split('-')) {
+    if (!token) continue;
+    const isNumber = /^\d+$/.test(token);
+    if (isNumber && previousWasNumber) {
+      words[words.length - 1] += `.${token}`;
+      previousWasNumber = false;
+      continue;
+    }
+    words.push(/^\d/.test(token) ? token : token.charAt(0).toUpperCase() + token.slice(1));
+    previousWasNumber = isNumber;
+  }
+  return words.join(' ');
 }
 
+let claudeLabelLookup: ((modelId: string) => string | undefined) | undefined;
+
+/**
+ * Set where detected display names come from, or pass `undefined` to clear it.
+ * The lookup gets the model id without a `-1m` suffix, such as
+ * `claude-code:claude-mythos-5-2`. Only the main process sets one; the renderer
+ * never does, so there a detected full id gets its label from `labelFromClaudeModelId`.
+ */
+export function setClaudeLabelLookup(lookup: ((modelId: string) => string | undefined) | undefined): void {
+  claudeLabelLookup = lookup;
+}
+
+export function getClaudeCodeModelLabel(modelId?: string): string {
+  return `${getClaudeCodeFamilyPrefix(modelId)} · ${getClaudeCodeModelShortLabel(modelId)}`;
+}
+
+/**
+ * The model's name, from the first source that has one: the `modelPicker` label
+ * of a custom gateway model, the detected display name, the variant tables, then
+ * a name made from the id. An id that no table lists is never named after Sonnet.
+ */
 export function getClaudeCodeModelShortLabel(modelId?: string): string {
   const custom = customClaudeModelLabel(modelId);
   if (custom) return custom;
-  const variant = extractClaudeCodeVariant(modelId) ?? 'sonnet';
   const parsed = modelId ? ModelIdentifier.tryParse(modelId) : null;
-  const version = CLAUDE_CODE_VARIANT_VERSIONS[variant];
   const suffix = parsed?.isExtendedContext ? ' (1M)' : '';
-  return `${formatVariantLabel(variant)} ${version}${suffix}`;
+  const detected = parsed && isClaudeCodeFamily(parsed.provider)
+    ? claudeLabelLookup?.(`${parsed.provider}:${parsed.baseVariant}`)
+    : undefined;
+  if (detected) return `${detected}${suffix}`;
+  const variant = extractClaudeCodeVariant(modelId);
+  if (variant) return `${formatVariantLabel(variant)} ${CLAUDE_CODE_VARIANT_VERSIONS[variant]}${suffix}`;
+  return `${labelFromClaudeModelId(parsed?.baseVariant ?? modelId ?? '')}${suffix}`;
 }
 
 /**
@@ -207,8 +255,8 @@ export function getModelDisplayName(provider: string, modelId: string): string {
   if (provider === 'claude') {
     const model = CLAUDE_MODELS.find(m => m.id === modelId);
     if (model) return model.displayName;
-    // Fallback for unknown models
-    return modelId.replace('claude-', '').replace(/-/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
+    // Unknown model: the same rule as every other Claude label
+    return labelFromClaudeModelId(modelId);
   }
   
   if (provider === 'openai') {
@@ -237,7 +285,8 @@ export function getModelShortName(provider: string, modelId: string): string {
   if (provider === 'claude') {
     const model = CLAUDE_MODELS.find(m => m.id === modelId);
     if (model) return model.shortName;
-    return modelId.replace('claude-', '');
+    // Unknown model: the same rule as every other Claude label
+    return labelFromClaudeModelId(modelId);
   }
   
   if (provider === 'openai') {
