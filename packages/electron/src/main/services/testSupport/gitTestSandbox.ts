@@ -68,11 +68,12 @@ export function gitSandboxEnv(
   delete env.SSH_ASKPASS;
   delete env.VISUAL;
   if (pinConfigPaths) {
-    // A path that does not exist reads as an empty config, so the developer's
-    // global identity, signing key, and core.hooksPath cannot apply.
-    const missingConfig = path.join(os.tmpdir(), 'nimbalyst-absent-gitconfig');
-    env.GIT_CONFIG_GLOBAL = missingConfig;
-    env.GIT_CONFIG_SYSTEM = missingConfig;
+    // Replace the developer's config files, so their global identity, signing
+    // key, and core.hooksPath cannot apply. A path that does not exist reads as
+    // an empty config. The global file only turns background maintenance off; it
+    // is a file because `git push` drops GIT_CONFIG_COUNT for a local remote.
+    env.GIT_CONFIG_GLOBAL = path.join(__dirname, 'fixture.gitconfig');
+    env.GIT_CONFIG_SYSTEM = path.join(os.tmpdir(), 'nimbalyst-absent-gitconfig');
   }
   // Stop upward repo discovery from ever reaching the enclosing checkout.
   env.GIT_CEILING_DIRECTORIES = fs.realpathSync(ceilingDir);
