@@ -376,7 +376,7 @@ export const ExitPlanModeWidget: React.FC<CustomToolWidgetProps> = ({
         </div>
 
         {answerError && (
-          <WidgetNoteRow rootClassName="exit-plan-mode-error mb-3 text-[var(--nim-error)]" testId="exit-plan-mode-error">
+          <WidgetNoteRow rootClassName="exit-plan-mode-error mb-3 !text-nim-error" testId="exit-plan-mode-error">
             {answerError}
           </WidgetNoteRow>
         )}
