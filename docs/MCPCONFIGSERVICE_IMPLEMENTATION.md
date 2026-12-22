@@ -77,7 +77,7 @@ const mcpServers = await this.mcpConfigService.getMcpServersConfig({
  * Responsibilities:
  * - Load and merge MCP configs from multiple sources
  * - Expand environment variables in config values
- * - Convert configs to SSE transport format for SDKs
+ * - Convert API keys to headers for user-configured SSE servers
  */
 
 import path from 'path';
@@ -89,6 +89,9 @@ import fs from 'fs';
 export interface McpConfigServiceDeps {
   /** Port for the shared nimbalyst-mcp server (if running) */
   mcpServerPort: number | null;
+
+  /** Per-launch bearer token for the internal servers */
+  mcpAuthToken?: string;
 
   /** Port for the session naming server (if running) */
   sessionNamingServerPort: number | null;
@@ -158,24 +161,34 @@ export class McpConfigService {
     const mcpServers: Record<string, any> = {};
 
     // 1. Add built-in Nimbalyst MCP servers (if running)
+    const authHeaders = this.deps.mcpAuthToken
+      ? { Authorization: `Bearer ${this.deps.mcpAuthToken}` }
+      : undefined;
+
     if (this.deps.mcpServerPort) {
       mcpServers['nimbalyst-mcp'] = {
-        type: 'sse',
-        url: `http://127.0.0.1:${this.deps.mcpServerPort}/sse`,
+        type: 'http',
+        transport: 'http',
+        url: `http://127.0.0.1:${this.deps.mcpServerPort}/mcp`,
+        ...(authHeaders ? { headers: { ...authHeaders } } : {}),
       };
     }
 
     if (this.deps.sessionNamingServerPort) {
       mcpServers['nimbalyst-session-naming'] = {
-        type: 'sse',
-        url: `http://127.0.0.1:${this.deps.sessionNamingServerPort}/sse`,
+        type: 'http',
+        transport: 'http',
+        url: `http://127.0.0.1:${this.deps.sessionNamingServerPort}/mcp`,
+        ...(authHeaders ? { headers: { ...authHeaders } } : {}),
       };
     }
 
     if (this.deps.extensionDevServerPort) {
       mcpServers['nimbalyst-extension-dev'] = {
-        type: 'sse',
-        url: `http://127.0.0.1:${this.deps.extensionDevServerPort}/sse`,
+        type: 'http',
+        transport: 'http',
+        url: `http://127.0.0.1:${this.deps.extensionDevServerPort}/mcp`,
+        ...(authHeaders ? { headers: { ...authHeaders } } : {}),
       };
     }
 

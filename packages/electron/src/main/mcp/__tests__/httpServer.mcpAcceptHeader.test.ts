@@ -520,11 +520,11 @@ describe.each([
   it("lists its tools over Streamable HTTP and answers 405 to a GET without a session", async () => {
     setMcpAuthTokenForTest("test-token");
     setProgressUpdateFn(async () => {});
-    const { port } = await start(startPort);
-    const url = new URL(`http://127.0.0.1:${port}/mcp?sessionId=s`);
     const headers = { Authorization: "Bearer test-token" };
     const client = new V1Client({ name: "test-client", version: "1" });
     try {
+      const { port } = await start(startPort);
+      const url = new URL(`http://127.0.0.1:${port}/mcp?sessionId=s`);
       await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers } }));
       expect((await client.listTools()).tools.map(({ name }) => name)).toContain(tool);
 

@@ -2787,7 +2787,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     initDictationService();
     registerWalkthroughHandlers();
 
-    // Start MCP SSE server
+    // Start MCP server
     markStart('mcp-servers');
 
     // Generate the per-launch bearer token before any MCP server starts.
@@ -2815,7 +2815,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     try {
         const result = await startMcpHttpServer(3456);
         mcpHttpServer = result.httpServer;
-        logger.mcp.info('MCP SSE server started on port', result.port);
+        logger.mcp.info('MCP server started on port', result.port);
 
         // Store the actual port for providers to use
         (global as any).mcpServerPort = result.port;
@@ -2884,7 +2884,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
             );
         });
     } catch (error) {
-            logger.mcp.error('Failed to start MCP SSE server:', error);
+            logger.mcp.error('Failed to start MCP server:', error);
     }
 
     // Session metadata fns injection (MCP consolidation Phase 7: no standalone
