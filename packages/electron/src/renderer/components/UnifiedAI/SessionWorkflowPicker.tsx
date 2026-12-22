@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import React, { useCallback, useEffect, useState } from 'react';
+import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import type { SessionMeta } from '@nimbalyst/runtime/ai/adapters/sessionStore';
 import { parseRunSheet } from '@nimbalyst/runtime/core/runSheet';
 import DropDown, { DropDownItem } from '@nimbalyst/runtime/editor/ui/DropDown';
 import { RUN_SHEET_CHANNELS, type MoveStepResult, type ProjectRunSheets } from '../../../shared/runSheet';
 import { sessionWorkflowAtom } from '../../store/atoms/sessions';
+import { sessionListChangeAtom } from '../../store/atoms/sessionListChange';
 import { setViewModeAtom } from '../../store/atoms/agentMode';
 import { workflowBuilderRequestAtom } from '../../store/atoms/commandCenterRequest';
 import { setWindowModeAtom } from '../../store/atoms/windowMode';
@@ -24,11 +25,14 @@ function WorkflowOptions({
   workspacePath,
   selected,
   choose,
+  onSelectedTitle,
 }: {
   workspacePath: string;
   selected?: string;
   choose: (id: string | null, title?: string) => void;
+  onSelectedTitle: (title: string) => void;
 }) {
+  const store = useStore();
   const [choices, setChoices] = useState<{ id: string; title: string; owner: string }[]>([]);
   const [notice, setNotice] = useState('Loading workflows…');
   const requestBuilder = useSetAtom(workflowBuilderRequestAtom);
@@ -72,23 +76,59 @@ function WorkflowOptions({
         })
         .sort((a, b) => a.title.localeCompare(b.title));
       setChoices(options);
+      const joined = selected && options.find(item => item.id === selected);
+      if (joined) onSelectedTitle(joined.title);
       setNotice(
         incomplete
           ? 'Some workflows could not be read.'
-          : selected && !options.some((item) => item.id === selected)
+          : selected && !joined
           ? 'The joined workflow is unavailable.'
           : options.length
           ? ''
           : 'No saved workflows in this project.'
       );
     }
-    void load().catch(() => {
-      if (!disposed) setNotice('Could not load workflows. Reopen to try again.');
+    // Keep a single read in flight. A change during that read queues one more.
+    let reading = false;
+    let pending = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function refresh() {
+      timer = undefined;
+      if (disposed || document.hidden) return;
+      pending = false;
+      reading = true;
+      try {
+        await load();
+      } catch {
+        if (!disposed) setNotice('Could not refresh workflows. Reopen to try again.');
+      } finally {
+        reading = false;
+        if (pending) schedule();
+      }
+    }
+    function schedule() {
+      if (disposed || document.hidden || timer !== undefined) return;
+      if (reading) pending = true;
+      else timer = setTimeout(refresh, 250);
+    }
+    const unsubscribe = store.sub(sessionListChangeAtom, () => {
+      const change = store.get(sessionListChangeAtom);
+      // Session-only hints carry no path. Only query the picker's own project.
+      if (change && (!change.workspacePath || change.workspacePath === workspacePath)) schedule();
     });
+    window.addEventListener('focus', schedule);
+    document.addEventListener('visibilitychange', schedule);
+    const reconcile = setInterval(schedule, 30_000);
+    void refresh();
     return () => {
       disposed = true;
+      unsubscribe();
+      window.removeEventListener('focus', schedule);
+      document.removeEventListener('visibilitychange', schedule);
+      clearTimeout(timer);
+      clearInterval(reconcile);
     };
-  }, [workspacePath, selected]);
+  }, [workspacePath, selected, store, onSelectedTitle]);
 
   return (
     <>
@@ -127,6 +167,16 @@ function WorkflowOptions({
 
 export function SessionWorkflowPicker({ sessionId, workspacePath }: Props) {
   const membership = useAtomValue(sessionWorkflowAtom(sessionId));
+  // A rename changes the sheet, not the session's saved membership.
+  const [resolved, setResolved] = useState<{
+    sessionId: string;
+    workspacePath: string;
+    membership: typeof membership;
+    title: string;
+  }>();
+  const rememberTitle = useCallback((title: string) => {
+    setResolved({ sessionId, workspacePath, membership, title });
+  }, [sessionId, workspacePath, membership]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -152,7 +202,9 @@ export function SessionWorkflowPicker({ sessionId, workspacePath }: Props) {
     }
   }
 
-  const label = saving ? 'Saving…' : membership?.title ?? 'Join workflow';
+  const currentTitle = resolved?.sessionId === sessionId && resolved.workspacePath === workspacePath &&
+    resolved.membership === membership ? resolved.title : membership?.title;
+  const label = saving ? 'Saving…' : currentTitle ?? 'Join workflow';
   return (
     <div className="session-workflow-picker flex min-w-0 max-w-full flex-wrap items-center gap-2">
       <DropDown
@@ -166,6 +218,7 @@ export function SessionWorkflowPicker({ sessionId, workspacePath }: Props) {
           workspacePath={workspacePath}
           selected={membership?.coordinatorSessionId}
           choose={choose}
+          onSelectedTitle={rememberTitle}
         />
       </DropDown>
       {error && (
