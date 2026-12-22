@@ -9,7 +9,16 @@ import * as rendererTools from "../tools/extensionToolHandler";
 import * as metaAgent from "../metaAgentServer";
 import { resolveMcpEndpoint } from "../mcpEndpointRouting";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { createSharedMcpServer, ensureMcpAcceptHeader } from "../httpServer";
+import {
+  createSharedMcpServer,
+  ensureMcpAcceptHeader,
+  shutdownHttpServer,
+  startMcpHttpServer,
+  updateDocumentState,
+} from "../httpServer";
+import { setMcpAuthTokenForTest } from "../mcpAuth";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { getExtensionLoader } from "@nimbalyst/runtime/extensions/ExtensionLoader";
 import { getMCPToolDefinitions } from "@nimbalyst/runtime/extensions/ExtensionAIToolsBridge";
 import { setExtensionPlatformService } from "@nimbalyst/runtime/extensions/ExtensionPlatformService";
@@ -280,4 +289,41 @@ describe("Gemini tool proxy", () => {
       dispatch.mockRestore();
     }
   });
+});
+
+// A late close of an old connection, such as an abandoned one, must not take the newer one's place in the map.
+it("keeps a newer connection of a session reachable when an older one closes", async () => {
+  setMcpAuthTokenForTest("test-token");
+  const { port } = await startMcpHttpServer(39460);
+  const connect = async () => {
+    const client = new Client({ name: "test-client", version: "1" });
+    const transport = new StreamableHTTPClientTransport(
+      new URL(`http://127.0.0.1:${port}/mcp?sessionId=shared&workspacePath=/project`),
+      { requestInit: { headers: { Authorization: "Bearer test-token" } } },
+    );
+    await client.connect(transport);
+    return { client, transport };
+  };
+  const older = await connect();
+  const newer = await connect();
+  try {
+    let notified = false;
+    newer.client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+      notified = true;
+    });
+
+    await older.transport.terminateSession();
+
+    let file = 0;
+    await vi.waitFor(() => {
+      // A changed file path sends the notification to the session's mapped server.
+      updateDocumentState({ workspacePath: "/project", filePath: `/project/${file++}` }, "shared");
+      expect(notified).toBe(true);
+    });
+  } finally {
+    await older.client.close();
+    await newer.client.close();
+    await shutdownHttpServer();
+    setMcpAuthTokenForTest(null);
+  }
 });

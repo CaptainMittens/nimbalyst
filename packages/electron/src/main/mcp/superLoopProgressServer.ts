@@ -21,6 +21,7 @@ import { createServer, IncomingMessage, ServerResponse } from "http";
 import { parse as parseUrl } from "url";
 import { randomUUID } from "crypto";
 import { cancelOnDisconnect } from "./cancelOnDisconnect";
+import { trackSessionActivity } from "./closeAbandonedSession";
 import type { SuperProgressFile, SuperLearning } from "../../shared/types/superLoop";
 
 // ============================================================================
@@ -522,6 +523,7 @@ async function tryCreateSuperLoopProgressServer(port: number): Promise<any> {
               return;
             }
 
+            trackSessionActivity(metadata.transport, "GET", res);
             try {
               await metadata.transport.handleRequest(req, res);
             } catch (error) {
@@ -686,6 +688,7 @@ async function tryCreateSuperLoopProgressServer(port: number): Promise<any> {
           }
 
           cancelOnDisconnect(parsedBody, res, streamableMetadata.transport);
+          trackSessionActivity(streamableMetadata.transport, "POST", res);
           try {
             await streamableMetadata.transport.handleRequest(
               req,

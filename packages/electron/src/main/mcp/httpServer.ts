@@ -7,6 +7,7 @@ import { extensionMcpToolFullName, sanitizeExtensionMcpToolName } from "@nimbaly
 import { activeExtensionDevTools, proxyToolSchemas, searchProxyCatalog, validateProxyArguments } from "./mcpToolProxy";
 import { connectMcpTransport } from "./connectMcpTransport";
 import { cancelOnDisconnect } from "./cancelOnDisconnect";
+import { trackSessionActivity } from "./closeAbandonedSession";
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
@@ -1056,6 +1057,7 @@ async function tryCreateServer(port: number): Promise<any> {
               return;
             }
 
+            trackSessionActivity(metadata.transport, "GET", res);
             try {
               await metadata.transport.handleRequest(req, res);
             } catch (error) {
@@ -1136,7 +1138,7 @@ async function tryCreateServer(port: number): Promise<any> {
           connectMcpTransport(server, transport, () => {
             clearInterval(keepaliveInterval);
             activeTransports.delete(transport.sessionId);
-            if (sessionId) {
+            if (sessionId && serverByNimbalystSession.get(sessionId) === server) {
               serverByNimbalystSession.delete(sessionId);
             }
             if (workspacePath) {
@@ -1147,7 +1149,7 @@ async function tryCreateServer(port: number): Promise<any> {
               console.error("[MCP Server] Connection error:", error);
               clearInterval(keepaliveInterval);
               activeTransports.delete(transport.sessionId);
-              if (sessionId) {
+              if (sessionId && serverByNimbalystSession.get(sessionId) === server) {
                 serverByNimbalystSession.delete(sessionId);
               }
               if (workspacePath) {
@@ -1274,7 +1276,7 @@ async function tryCreateServer(port: number): Promise<any> {
               if (streamableSessionId) {
                 activeStreamableTransports.delete(streamableSessionId);
               }
-              if (nimbalystSessionId) {
+              if (nimbalystSessionId && serverByNimbalystSession.get(nimbalystSessionId) === server) {
                 serverByNimbalystSession.delete(nimbalystSessionId);
               }
               if (workspacePath) {
@@ -1291,6 +1293,7 @@ async function tryCreateServer(port: number): Promise<any> {
           }
 
           cancelOnDisconnect(parsedBody, res, streamableMetadata.transport);
+          trackSessionActivity(streamableMetadata.transport, "POST", res);
           try {
             await streamableMetadata.transport.handleRequest(
               req,

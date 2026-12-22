@@ -36,6 +36,7 @@ import { getRestartSignalPath, getPackageRoot } from "../utils/appPaths";
 import { setActiveExtensionDevTools, type ExtensionDevToolHandlers } from "./mcpToolProxy";
 import { requireMcpAuth } from "./mcpAuth";
 import { cancelOnDisconnect } from "./cancelOnDisconnect";
+import { trackSessionActivity } from "./closeAbandonedSession";
 import { selectFocusedRestartSessions } from "./restartContinuationSelection";
 import { tailFile, grepTailFile } from "./logTail";
 import { app as electronApp } from "electron";
@@ -2828,6 +2829,7 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
               return;
             }
 
+            trackSessionActivity(metadata.transport, "GET", res);
             try {
               await metadata.transport.handleRequest(req, res);
             } catch (error) {
@@ -2971,6 +2973,7 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
           }
 
           cancelOnDisconnect(parsedBody, res, streamableMetadata.transport);
+          trackSessionActivity(streamableMetadata.transport, "POST", res);
           try {
             await streamableMetadata.transport.handleRequest(
               req,
