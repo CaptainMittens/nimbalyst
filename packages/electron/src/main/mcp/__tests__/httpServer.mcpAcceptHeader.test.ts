@@ -21,6 +21,8 @@ import {
   updateDocumentState,
 } from "../httpServer";
 import { setMcpAuthTokenForTest } from "../mcpAuth";
+import { shutdownExtensionDevServer, startExtensionDevServer } from "../extensionDevServer";
+import { setProgressUpdateFn, shutdownSuperLoopProgressServer, startSuperLoopProgressServer } from "../superLoopProgressServer";
 // The agents that call these servers still use SDK v1, so the tests over real HTTP do too.
 import { Client as V1Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -200,6 +202,12 @@ it("keeps the error code prefix in the text of a protocol error", async () => {
   } finally {
     vi.restoreAllMocks();
   }
+});
+
+it("tracker_ready accepts a call with no arguments", async () => {
+  const server = createSharedMcpServer(undefined, undefined, { kind: "firstParty", configKey: "nimbalyst-trackers" });
+  const result = await withMcpClient(server, client => client.callTool({ name: "tracker_ready" }));
+  expect(result.isError).toBe(false);
 });
 
 // Schemas from extensions that SDK v1 accepted.
@@ -501,5 +509,32 @@ describe("Streamable HTTP over real sockets", () => {
     expect(refused.response.statusCode).toBe(404);
     held.finish!();
     expect(await text(pending.response)).toContain("answered");
+  });
+});
+
+// One port each: `fetch` keeps the first server's sockets open, and a reused one is already closed.
+describe.each([
+  { name: "extensionDevServer", startPort: 39560, start: startExtensionDevServer, stop: shutdownExtensionDevServer, tool: "extension_reload" },
+  { name: "superLoopProgressServer", startPort: 39660, start: startSuperLoopProgressServer, stop: shutdownSuperLoopProgressServer, tool: "super_loop_progress_update" },
+])("$name", ({ startPort, start, stop, tool }) => {
+  it("lists its tools over Streamable HTTP and answers 405 to a GET without a session", async () => {
+    setMcpAuthTokenForTest("test-token");
+    setProgressUpdateFn(async () => {});
+    const { port } = await start(startPort);
+    const url = new URL(`http://127.0.0.1:${port}/mcp?sessionId=s`);
+    const headers = { Authorization: "Bearer test-token" };
+    const client = new V1Client({ name: "test-client", version: "1" });
+    try {
+      await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers } }));
+      expect((await client.listTools()).tools.map(({ name }) => name)).toContain(tool);
+
+      const response = await fetch(url, { headers: { ...headers, Accept: "text/event-stream" } });
+      expect(response.status).toBe(405);
+      expect(response.headers.get("allow")).toBe("POST, DELETE");
+    } finally {
+      await client.close();
+      await stop();
+      setMcpAuthTokenForTest(null);
+    }
   });
 });

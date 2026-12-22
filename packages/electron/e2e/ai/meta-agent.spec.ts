@@ -1,7 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { ElectronApplication, Page } from '@playwright/test';
-import { Client } from '@modelcontextprotocol/sdk/client';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { execSync } from 'child_process';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -171,7 +170,7 @@ async function callMetaAgentTool<T>(
     name,
     arguments: args,
   });
-  const toolText = result.content?.find?.((entry: { type: string }) => entry.type === 'text')?.text;
+  const toolText = result.content.find((entry) => entry.type === 'text')?.text;
   if (result.isError) {
     throw new Error(
       `Meta-agent tool ${name} failed: ${typeof toolText === 'string' ? toolText : JSON.stringify(result)}`
