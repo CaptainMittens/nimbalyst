@@ -242,6 +242,19 @@ it('reports an install-on-quit that left the old version in place, once per laun
   });
 });
 
+// The fork feed has no releases, so every background check failed and showed an
+// error toast once an hour. The fork build only updates by a manual install.
+it('runs no background update check when the feed is the fork', async () => {
+  vi.useFakeTimers();
+  const check = vi.spyOn(autoUpdater, 'checkForUpdatesAndNotify').mockResolvedValue(null);
+  const service = launch('0.87.0');
+  service.startAutoUpdateCheck(60);
+  await vi.advanceTimersByTimeAsync(30_000 + 3 * 60 * 60 * 1000);
+  service.stopAutoUpdateCheck();
+  expect(check).not.toHaveBeenCalled();
+  expect(electronApp.sent.filter((message) => message.channel === 'update-toast:error')).toHaveLength(0);
+});
+
 it('does not record a hand-off when the app quits with nothing downloaded or with a failure exit code', () => {
   launch('0.83.0');
   for (const listener of [...electronApp.quitListeners]) listener({}, 0);

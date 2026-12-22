@@ -709,6 +709,13 @@ export class AutoUpdaterService {
   public startAutoUpdateCheck(intervalMinutes = 60) {
     this.reportFailedInstall();
 
+    // Fork build: the fork feed has no releases, so a background check can only
+    // fail and show an error toast. The fork updates by a manual install.
+    if (GITHUB_UPDATE_PROVIDER.owner !== 'nimbalyst') {
+      log.info('Fork build: background update checks are off');
+      return;
+    }
+
     // Initial check after 30 seconds
     setTimeout(() => {
       this.checkForUpdates();
