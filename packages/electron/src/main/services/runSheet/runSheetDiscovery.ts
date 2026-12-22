@@ -16,7 +16,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { hasRunSheetFrontmatter, RUN_SHEET_DIR, type RunSheetResolution } from '../../../shared/runSheet';
-import { isCheckLogPath, type CheckLog, type ProjectRunSheets } from '../../../shared/runSheet';
+import { isCheckLogPath, WORKFLOW_DRAFT_DIR, type CheckLog, type ProjectRunSheets, type WorkflowDraftFile } from '../../../shared/runSheet';
 import { constants } from 'node:fs';
 import { isPathInWorkspace } from '../../../shared/pathUtils';
 
@@ -102,6 +102,38 @@ export async function readProjectRunSheets(
     }
   }
   return result;
+}
+
+/** Saved workflows that no chat has started. Same directory and size limits as sheets. */
+export async function readWorkflowDrafts(
+  workspacePath: string,
+): Promise<{ drafts: WorkflowDraftFile[]; incomplete: boolean }> {
+  const drafts: WorkflowDraftFile[] = [];
+  let incomplete = false;
+  try {
+    const actual = await fs.realpath(path.join(workspacePath, WORKFLOW_DRAFT_DIR));
+    if (actual !== path.join(await fs.realpath(workspacePath), WORKFLOW_DRAFT_DIR)) return { drafts, incomplete: true };
+    let remaining = 8 * 1024 * 1024;
+    for (const entry of await fs.readdir(actual, { withFileTypes: true })) {
+      if (!entry.isFile() || entry.name.startsWith('.') || !entry.name.endsWith('.md')) continue;
+      try {
+        const file = path.join(actual, entry.name);
+        const { size } = await fs.stat(file);
+        if (size > Math.min(remaining, 1024 * 1024)) {
+          incomplete = true;
+          continue;
+        }
+        remaining -= size;
+        const markdown = await fs.readFile(file, 'utf8');
+        if (hasRunSheetFrontmatter(markdown)) drafts.push({ file: entry.name, markdown });
+      } catch {
+        incomplete = true;
+      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') incomplete = true;
+  }
+  return { drafts, incomplete };
 }
 
 /** The `ai_sessions` facts the run sheet services read. */

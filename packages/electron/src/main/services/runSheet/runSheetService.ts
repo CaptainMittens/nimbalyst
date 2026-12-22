@@ -1,9 +1,9 @@
 import { database } from '../../database/PGLiteDatabaseWorker';
 import { sameWorkspaceIdentity } from '../../utils/workspaceIdentity';
-import type { RunSheetResolveResult } from '../../../shared/runSheet';
-import { readProjectRunSheets, readRunSheetHead, resolveRunSheetForSession, type BoardSheetSession, type RunSheetSessionRow } from './runSheetDiscovery';
+import type { ProjectRunSheets, RunSheetResolveResult } from '../../../shared/runSheet';
+import { readProjectRunSheets, readRunSheetHead, readWorkflowDrafts, resolveRunSheetForSession, type BoardSheetSession, type RunSheetSessionRow } from './runSheetDiscovery';
 
-export async function listProjectRunSheets(workspacePath: string, sessions: BoardSheetSession[]) {
+export async function listProjectRunSheets(workspacePath: string, sessions: BoardSheetSession[]): Promise<ProjectRunSheets> {
   const worktrees = new Map<string, string>();
   if (sessions.some(s => s.worktreeId && !s.remoteHostDeviceId && !s.isArchived)) {
     const { rows } = await database.query<{ id: string; path: string }>(
@@ -11,7 +11,11 @@ export async function listProjectRunSheets(workspacePath: string, sessions: Boar
        JOIN worktrees w ON s.worktree_id = w.id WHERE s.workspace_id = $1`, [workspacePath]);
     for (const row of rows) worktrees.set(row.id, row.path);
   }
-  return readProjectRunSheets(workspacePath, sessions, worktrees);
+  const [result, saved] = await Promise.all([
+    readProjectRunSheets(workspacePath, sessions, worktrees),
+    readWorkflowDrafts(workspacePath),
+  ]);
+  return { sheets: result.sheets, drafts: saved.drafts, incomplete: result.incomplete || saved.incomplete };
 }
 
 export async function getRunSheetSession(sessionId: string, workspacePath: string): Promise<RunSheetSessionRow | null> {

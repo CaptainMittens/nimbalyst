@@ -769,6 +769,117 @@ function editRunSheetStep(markdown: string, stepId: string, update: (
   return stable(parseRunSheet(result)) === stable(doc) ? result : null;
 }
 
+/** One task of a saved workflow, with the handoff settings the builder keeps beside it. */
+export interface RunSheetWorkflowItem {
+  id: string;
+  title: string;
+  owner?: string;
+  dependsOn: string[];
+  mode: 'continue' | 'review';
+  note: string;
+  automatic: boolean;
+}
+
+function onlyStepsFence(markdown: string): MarkdownFence | null {
+  const fences = scanMarkdownFences(markdown).filter((fence) => fence.language === RUN_SHEET_STEPS_LANGUAGE);
+  return fences.length === 1 && fences[0].closeLine !== null ? fences[0] : null;
+}
+
+function readHandoff(value: unknown): Pick<RunSheetWorkflowItem, 'mode' | 'note' | 'automatic'> {
+  const handoff = isRecord(value) ? value : {};
+  return {
+    mode: text(handoff.mode) === 'review' ? 'review' : 'continue',
+    note: typeof handoff.note === 'string' ? handoff.note : '',
+    automatic: bool(handoff.automatic),
+  };
+}
+
+/** Read a sheet as one editable workflow. Null when it has errors or more than one steps block. */
+export function readRunSheetWorkflow(
+  markdown: string,
+): { title: string; items: RunSheetWorkflowItem[]; layout?: unknown } | null {
+  const doc = parseRunSheet(markdown);
+  const fence = onlyStepsFence(markdown);
+  if (!doc.isRunSheet || doc.errors.length || !fence) return null;
+  const raw = load(fence.body) as { items?: Record<string, unknown>[]; layout?: unknown };
+  const items = doc.steps[0].items.map((step, index): RunSheetWorkflowItem => {
+    return {
+      id: step.id,
+      title: step.title || step.id,
+      ...(step.owner ? { owner: step.owner } : {}),
+      dependsOn: step.dependsOn ?? [],
+      ...readHandoff(raw.items?.[index].handoff),
+    };
+  });
+  if (!items.length || new Set(items.map((item) => item.id)).size !== items.length) return null;
+  return { title: doc.title ?? '', items, ...(raw.layout === undefined ? {} : { layout: raw.layout }) };
+}
+
+/**
+ * Save builder edits into an existing sheet. Prose, comments, checklists and
+ * fields the builder does not know stay as written. Null when the result would
+ * not read back as the requested workflow.
+ */
+export function writeRunSheetWorkflow(
+  markdown: string,
+  workflow: { title: string; items: RunSheetWorkflowItem[]; layout?: unknown },
+): string | null {
+  const fence = onlyStepsFence(markdown);
+  if (!readRunSheetWorkflow(markdown) || !fence) return null;
+  const newline = markdown.includes('\r\n') ? '\r\n' : '\n';
+  const doc = parseDocument(fence.body, { schema: 'failsafe' });
+  const rows = doc.get('items', true);
+  if (doc.errors.length || !isSeq(rows)) return null;
+  const existing = new Map(rows.items.flatMap((row) => (isMap(row) ? [[text(row.get('id')), row] as const] : [])));
+  rows.items = workflow.items.map((item) => {
+    const row = existing.get(item.id) ?? (doc.createNode({ id: item.id }) as YAMLMap);
+    const put = (name: string, value: unknown) => {
+      if (value === undefined) row.delete(name);
+      else if (stable(doc.createNode(value).toJSON()) !== stable((row.get(name, true) as { toJSON?(): unknown } | undefined)?.toJSON?.()))
+        row.set(name, doc.createNode(value, { flow: name === 'dependsOn' }));
+    };
+    put('title', item.title);
+    put('owner', item.owner);
+    // An owner change drops helpers that the builder cannot show.
+    if (!item.owner) row.delete('collaborators');
+    put('dependsOn', item.dependsOn.length ? item.dependsOn : undefined);
+    // Touch only the settings that changed, so other handoff fields stay.
+    const before = readHandoff((row.get('handoff', true) as { toJSON?(): unknown } | undefined)?.toJSON?.());
+    const change = (name: keyof typeof before, value: string | undefined) => {
+      if (before[name] === item[name]) return;
+      if (value === undefined) return void row.deleteIn(['handoff', name]);
+      if (!isMap(row.get('handoff', true))) row.set('handoff', doc.createNode({}));
+      const node = doc.createNode(value);
+      // A block scalar cannot keep blank lines at the end of the fence.
+      if (isScalar(node) && value !== value.trim()) node.type = 'QUOTE_DOUBLE';
+      row.setIn(['handoff', name], node);
+    };
+    change('mode', item.mode === 'review' ? 'review' : undefined);
+    change('note', item.note || undefined);
+    change('automatic', item.automatic ? 'true' : undefined);
+    const handoff = row.get('handoff', true);
+    if (isMap(handoff) && !handoff.items.length) row.delete('handoff');
+    return row;
+  });
+  if (workflow.layout === undefined) doc.delete('layout');
+  else doc.set('layout', doc.createNode(JSON.parse(JSON.stringify(workflow.layout), (_key, value) => (typeof value === 'boolean' ? String(value) : value)), { flow: true }));
+
+  const { lines, from, inFence } = scanMarkdownProse(markdown);
+  const body = doc.toString({ lineWidth: 0 }).trimEnd().split('\n').join(newline);
+  const eol = newline === '\r\n' ? '\r' : '';
+  const heading = lines.findIndex((line, index) => index >= from && !inFence[index] && /^ {0,3}#\s+\S/.test(line));
+  const title = '# ' + workflow.title + eol;
+  const changed = [...lines];
+  changed.splice(fence.bodyStartLine, fence.bodyEndLine - fence.bodyStartLine, body + eol);
+  // The heading can sit after the steps block, so use its position in the changed list.
+  const shift = heading > fence.bodyStartLine ? 1 - (fence.bodyEndLine - fence.bodyStartLine) : 0;
+  if (heading >= 0) changed[heading + shift] = title;
+  else changed.splice(from, 0, title, eol);
+  const result = changed.join('\n');
+  const saved = readRunSheetWorkflow(result);
+  return saved && saved.title === workflow.title && stable(saved.items) === stable(workflow.items) ? result : null;
+}
+
 export function setStepChildDone(body: string, stepId: string, childIndex: number, done: boolean): string | null {
   const parsed = parseStepsFence(body);
   if (!parsed.ok) return null;

@@ -324,6 +324,7 @@ function Board({
             projects={projects}
             project={project}
             records={records}
+            saved={snapshot?.drafts ?? []}
             select={select}
             refresh={refresh}
           />

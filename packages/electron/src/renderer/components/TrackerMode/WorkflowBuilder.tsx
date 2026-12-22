@@ -10,13 +10,27 @@ import {
   type HandoffSession,
   type WorkflowStep,
 } from '../../../shared/commandCenterHandoff';
-import { workflowNodes, workflowConflict, type WorkflowLayout } from '../../../shared/visualWorkflow';
+import { readRunSheetWorkflow } from '@nimbalyst/runtime/core/runSheet';
+import {
+  layoutFromTasks,
+  WORKFLOW_TASK_ID,
+  workflowNodes,
+  workflowConflict,
+  type WorkflowLayout,
+} from '../../../shared/visualWorkflow';
 import { WorkflowRoute, type WorkflowCard } from './WorkflowRoute';
 import { identity, matches } from './CommandCenterHandoff';
 import { handoffRevisionAtom } from './useRestoreHandoffs';
-import { sessionKey, type BoardSession, type BoardTask, type Project } from './commandCenterSessions';
+import { sessionKey, type BoardSession, type BoardTask, type Project, type SavedWorkflow } from './commandCenterSessions';
 
-import { RUN_SHEET_CHANNELS, type CreateWorkflowRequest, type MoveStepResult } from '../../../shared/runSheet';
+import {
+  RUN_SHEET_CHANNELS,
+  type CreateWorkflowRequest,
+  type MoveStepResult,
+  type SaveWorkflowDraftRequest,
+  type SaveWorkflowDraftResult,
+  type WorkflowDraftFile,
+} from '../../../shared/runSheet';
 
 interface Props {
   active: boolean;
@@ -24,6 +38,8 @@ interface Props {
   projects: Project[];
   project: string;
   records: Map<string, BoardSession>;
+  /** Saved workflows that no chat has started. */
+  saved: SavedWorkflow[];
   select: (key: string, taskKey?: string) => void;
   refresh: () => void;
 }
@@ -60,7 +76,21 @@ function draft({ row, task }: Entry): Draft {
 }
 
 const unassigned: HandoffSession = { id: '', title: 'Unassigned', provider: '', worktreeId: null };
-type Source = Entry | 'blank' | 'example' | 'starter';
+interface Saved {
+  draft: SavedWorkflow;
+  items: NonNullable<ReturnType<typeof readRunSheetWorkflow>>['items'];
+  layout: WorkflowLayout;
+}
+type Source = Entry | Saved | 'blank' | 'example' | 'starter';
+
+/** Undefined when the file has steps or dependencies that the builder cannot show. */
+function editable(draft: SavedWorkflow): Saved | undefined {
+  const sheet = readRunSheetWorkflow(draft.markdown);
+  const layout = sheet && layoutFromTasks(sheet.items, sheet.layout);
+  if (!layout || sheet.items.length > 100 || sheet.items.some((item) => !WORKFLOW_TASK_ID.test(item.id)))
+    return undefined;
+  return { draft, items: sheet.items, layout };
+}
 function localSessions(records: Props['records'], path: string) {
   return [...records.values()].filter((r) => r.project.path === path && !r.meta.remoteHostDeviceId);
 }
@@ -71,6 +101,17 @@ function newDraft(title: string, people: BoardSession[], from?: string): Draft {
 
 function seed(source: Source, people: BoardSession[]) {
   const lane = (id: string, independent = false) => ({ tasks: [id], independent });
+  if (typeof source !== 'string' && 'draft' in source) {
+    const drafts = new Map(
+      source.items.map(({ id, title, owner, mode, note, automatic }) => {
+        const row = people.find((p) => p.meta.id === owner);
+        // Keep an owner that is not an open local chat, so a save never drops it.
+        const absent = owner ? { ...unassigned, id: owner, title: owner, provider: 'not a chat here' } : unassigned;
+        return [id, { title, session: row ? identity(row) : absent, mode, note, automatic }];
+      }),
+    );
+    return { layout: source.layout, drafts, name: source.draft.title, selected: source.layout[0][0].tasks[0] };
+  }
   if (typeof source !== 'string') {
     const id = source.task.step.id;
     return {
@@ -179,11 +220,19 @@ function Editor({
   projects,
   project,
   records,
+  saved,
   select,
   refresh,
 }: Props & { source: Source; replace: (source: Source) => void }) {
-  const start = typeof source === 'string' ? undefined : source;
-  const [path, setPath] = useState(start?.row.project.path || project || projects[0].path);
+  const start = typeof source === 'string' || 'draft' in source ? undefined : source;
+  const opened = typeof source !== 'string' && 'draft' in source ? source.draft : undefined;
+  // The file this editor updates. Without one, a save makes a new file.
+  const [draftFile, setDraftFile] = useState<WorkflowDraftFile | undefined>(
+    opened && { file: opened.file, markdown: opened.markdown },
+  );
+  // The text of a saved workflow that moved to another project.
+  const [template, setTemplate] = useState<string>();
+  const [path, setPath] = useState(opened?.project.path || start?.row.project.path || project || projects[0].path);
   const people = localSessions(records, path);
   const [initial] = useState(() => seed(source, people));
   const [sheetTitle, rename] = useState(initial.name);
@@ -206,9 +255,10 @@ function Editor({
   const [replacement, confirm] = useState<Source>();
   // The saved state is the baseline. A save resets it, so saved work does not warn.
   const baseline = useRef(initial);
+  const edited =
+    drafts !== baseline.current.drafts || layout !== baseline.current.layout || sheetTitle !== baseline.current.name;
   const open = (next: Source) => {
-    const base = baseline.current;
-    if (drafts !== base.drafts || layout !== base.layout || sheetTitle !== base.name) confirm(next);
+    if (edited) confirm(next);
     else replace(next);
   };
   const starts = choices([...records.values()]);
@@ -341,7 +391,12 @@ function Editor({
   }
   function add(kind: 'next' | 'split' | 'side' | 'extend') {
     if (!designing && !adding) return;
-    const id = designing ? 'step-' + ++serial.current : adding.task.step.id;
+    let id = designing ? '' : adding.task.step.id;
+    // A saved workflow can already use any number.
+    // Do not reuse a removed task's ID: its checklist is still in the file.
+    const text = draftFile?.markdown ?? template;
+    const used = new Set(text ? readRunSheetWorkflow(text)?.items.map((item) => item.id) : []);
+    while (designing && (!id || drafts.has(id) || used.has(id))) id = 'step-' + ++serial.current;
     const next = structuredClone(layout);
     const branch = { tasks: [id], independent: kind === 'side' };
     if (kind === 'next') next.push([branch]);
@@ -384,6 +439,39 @@ function Editor({
     choose(from);
     report(undefined);
   }
+  async function save() {
+    if (pending.current || problem || !steps.length) return;
+    pending.current = true;
+    setBusy(true);
+    report(undefined);
+    try {
+      const request: SaveWorkflowDraftRequest = {
+        workspacePath: path,
+        title: sheetTitle.trim(),
+        layout,
+        tasks: nodes.map(({ id }) => {
+          const { title, session, mode, note, automatic } = drafts.get(id)!;
+          return { id, title: title.trim(), sessionId: session.id, mode, note, automatic };
+        }),
+        draft: draftFile,
+        template,
+      };
+      const response: SaveWorkflowDraftResult = await window.electronAPI.invoke(RUN_SHEET_CHANNELS.saveDraft, request);
+      if (!response.success) {
+        report(response);
+        return;
+      }
+      setDraftFile(response.draft);
+      rename(request.title);
+      baseline.current = { ...baseline.current, drafts, layout, name: request.title };
+      refresh();
+    } catch {
+      report({ success: false, message: 'Could not confirm the save. Refresh before you try again.' });
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
   async function submit() {
     if (!steps.length || pending.current || problem || assignmentProblem || preview) return;
     pending.current = true;
@@ -398,8 +486,11 @@ function Editor({
           layout,
           tasks: nodes.map(({ id }) => {
             const d = drafts.get(id)!;
-            return { id, title: d.title.trim(), sessionId: d.session.id };
+            const { mode, note, automatic } = d;
+            return { id, title: d.title.trim(), sessionId: d.session.id, mode, note, automatic };
           }),
+          draft: draftFile,
+          template,
         };
         const saved: MoveStepResult = await window.electronAPI.invoke(RUN_SHEET_CHANNELS.createWorkflow, request);
         if (!saved.success) {
@@ -457,6 +548,31 @@ function Editor({
         <div className="cc-line">
           <button onClick={() => open('blank')}>Start blank</button>
           <button onClick={() => open('example')}>Load example</button>
+          {saved.length > 0 && (
+            <label>
+              Saved workflow
+              <select
+                value=""
+                onChange={(e) => {
+                  const next = editable(saved[Number(e.target.value)]);
+                  if (next) open(next);
+                }}
+              >
+                <option disabled value="">
+                  Open a saved workflow
+                </option>
+                {saved.map((draft, i) => {
+                  const shown = editable(draft);
+                  return (
+                    <option key={draft.project.path + '/' + draft.file} value={i} disabled={!shown}>
+                      {draft.project.name} · {draft.title}
+                      {shown ? '' : ' · edit in its file'}
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+          )}
           {starts.length > 0 && (
             <label>
               Starting task
@@ -493,6 +609,8 @@ function Editor({
               value={path}
               onChange={(e) => {
                 setPath(e.target.value);
+                if (draftFile) setTemplate(draftFile.markdown);
+                setDraftFile(undefined);
                 setCoordinator('');
                 setDrafts(new Map([...drafts].map(([id, d]) => [id, { ...d, session: unassigned }])));
                 report(undefined);
@@ -539,6 +657,11 @@ function Editor({
           <button aria-pressed={preview} disabled={!steps.length || !!problem} onClick={() => resetPreview(true)}>
             {preview ? 'Restart preview' : 'Run preview'}
           </button>
+          {!preview && designing && (
+            <button disabled={!steps.length || !!problem || (!!draftFile && !edited)} onClick={save}>
+              {draftFile && !edited ? 'Saved' : 'Save workflow'}
+            </button>
+          )}
           {!preview && (
             <button
               className="cc-primary"
@@ -554,7 +677,7 @@ function Editor({
         <p>
           {designing
             ? assignmentProblem ||
-              'Create a sheet to save tasks and assignments. Review and schedule messages separately.'
+              'Save the workflow to reuse it. Create a sheet to start it with these sessions.'
             : created && !markdown
             ? 'Waiting for the new Planning sheet. Refresh to check again.'
             : 'Confirm each handoff to schedule it. Sessions use their own checkout and permissions.'}
@@ -698,6 +821,9 @@ function Editor({
                   }}
                 >
                   {designing && <option value="">Unassigned</option>}
+                  {designing && entry.session.id && !people.some((p) => p.meta.id === entry.session.id) && (
+                    <option value={entry.session.id}>{cards.get(selected)!.session}</option>
+                  )}
                   {(designing ? people : options.filter((e) => e.task.step.id === selected).map((e) => e.row)).map(
                     (r) => (
                       <option key={r.key} value={r.meta.id}>

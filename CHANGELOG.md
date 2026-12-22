@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Extension backend modules can read this workspace's sessions, tool usage and file edits through fixed read-only queries, and never another workspace's rows.
 - Open AI Command Center from the Agent sidebar or Kanban to track sessions, costs and workload by role, review pending decisions, follow dependencies on a map, and preview parallel workflows before scheduling handoffs.
 - Use **Join workflow** beside **Actions** in the chat toolbar to open the workflow builder for the current project or to join, switch or leave a saved workflow without changing task assignments.
+- Save a workflow in the workflow builder, open it later to change every part, and start a copy of it from **Join workflow**. Workflow files in `nimbalyst-local/plans/workflows` show in both places.
 - Pick a saved agent harness rule set for each session from a picker above the message field
 - Each AI provider now asks its own tool or API which models it offers, so new models appear in the model pickers without an app update. The last good list shows at start and offline, new models carry a New tag, and a model you use stays, tagged "No longer offered", when its tool stops listing it. Search the session model picker, check for models on demand, and see every source on the new All models settings page
 - Opus 5.6 and Sonnet 5.6 for Claude Agent, Claude Code CLI and the Claude API; the Opus and Sonnet rows now run 5.6, and Opus 5.5 and Sonnet 5.5 stay selectable. The Claude API default stays Opus 5.5
