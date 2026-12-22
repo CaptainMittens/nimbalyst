@@ -53,7 +53,6 @@ export default defineConfig(({ mode }) => ({
       // `dist/index.d.ts -> ./runtime/src/index` expects.
       compilerOptions: { rootDir: '..' },
       include: ['src'],
-      exclude: ['src/ai/server/providers/mcp-stdio-server.ts'],
     }),
     viteStaticCopy({
       targets: [

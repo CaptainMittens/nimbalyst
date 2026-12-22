@@ -9,38 +9,6 @@
 // diffing the .d.ts by hand. The package is a hard dependency, so its shipped
 // types resolve; do not reintroduce an ambient shim for it.
 
-declare module '@modelcontextprotocol/sdk/server/index.js' {
-  export class Server {
-    constructor(info: any, options?: any);
-    setRequestHandler(schema: any, handler: any): void;
-    connect(transport: any): Promise<void>;
-    close(): Promise<void>;
-    sendToolListChanged(): Promise<void>;
-  }
-}
-
-declare module '@modelcontextprotocol/sdk/server/stdio.js' {
-  export class StdioServerTransport {
-    constructor();
-  }
-}
-
-declare module '@modelcontextprotocol/sdk/types.js' {
-  export const CallToolRequestSchema: any;
-  export const ListToolsRequestSchema: any;
-  export const ErrorCode: {
-    InternalError: number;
-    InvalidRequest: number;
-    MethodNotFound: number;
-    InvalidParams: number;
-    [key: string]: number;
-  };
-  export class McpError extends Error {
-    constructor(code: number, message: string);
-  }
-  export type Tool = any;
-}
-
 declare module 'gifuct-js' {
   export function parseGIF(data: ArrayBuffer): any;
   export function decompressFrames(gif: any, buildImagePatches?: boolean): any[];

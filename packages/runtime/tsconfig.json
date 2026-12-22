@@ -29,6 +29,5 @@
       "@nimbalyst/extension-sdk/*": ["../extension-sdk/src/*"]
     }
   },
-  "include": ["src", "src/types/optional-deps.d.ts", "src/types/vite.d.ts"],
-  "exclude": ["src/ai/server/providers/mcp-stdio-server.ts"]
+  "include": ["src", "src/types/optional-deps.d.ts", "src/types/vite.d.ts"]
 }
