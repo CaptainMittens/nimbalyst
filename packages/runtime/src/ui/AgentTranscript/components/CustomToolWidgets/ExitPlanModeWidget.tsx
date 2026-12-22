@@ -130,10 +130,7 @@ export const ExitPlanModeWidget: React.FC<CustomToolWidgetProps> = ({
     setHasResponded(true);
 
     try {
-      if ((await host.exitPlanModeApprove(requestId))?.pending) {
-        setLocalResult(null);
-        setIsSent(true);
-      }
+      if ((await host.exitPlanModeApprove(requestId))?.pending) setIsSent(true);
     } catch (error) {
       console.error('[ExitPlanModeWidget] Failed to approve:', error);
       setAnswerError(error instanceof Error ? error.message : String(error));
@@ -175,10 +172,7 @@ export const ExitPlanModeWidget: React.FC<CustomToolWidgetProps> = ({
     setHasResponded(true);
 
     try {
-      if ((await host.exitPlanModeDeny(requestId, feedbackText))?.pending) {
-        setLocalResult(null);
-        setIsSent(true);
-      }
+      if ((await host.exitPlanModeDeny(requestId, feedbackText))?.pending) setIsSent(true);
     } catch (error) {
       console.error('[ExitPlanModeWidget] Failed to deny:', error);
       setAnswerError(error instanceof Error ? error.message : String(error));
@@ -258,7 +252,7 @@ export const ExitPlanModeWidget: React.FC<CustomToolWidgetProps> = ({
     const view = {
       sent: {
         title: 'Answer sent to your computer',
-        badge: 'Waiting for the agent',
+        badge: 'Sent',
         border: 'border-nim',
         tone: 'text-nim-muted',
         badgeTone: 'text-nim-muted bg-nim-tertiary',

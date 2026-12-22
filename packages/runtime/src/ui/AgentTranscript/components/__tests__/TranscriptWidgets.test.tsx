@@ -1891,7 +1891,8 @@ describe('ExitPlanModeWidget', () => {
     expect(screen.getByTestId('exit-plan-mode-widget').dataset.state).toBe('sent');
     expect(screen.queryByTestId('exit-plan-mode-approve')).toBeNull();
 
-    view.rerender(card('User approved the plan'));
+    // The result repeats the whole plan, so its words must not decide the answer.
+    view.rerender(card('User has approved your plan.\n## Approved Plan:\n1. Fix the missing error when a job is cancelled or denied'));
     expect(screen.getByTestId('exit-plan-mode-widget').dataset.state).toBe('approved');
   });
 

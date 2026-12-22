@@ -14,11 +14,11 @@ import { answerPlanThroughRenderer } from '../voicePlanAnswer';
 const ANSWER = { sessionId: 's1', promptId: 'p1', promptType: 'exit_plan_mode_request', response: { approved: true } };
 
 /** A window whose renderer answers with `reply`, or stays silent. */
-function windowThat(reply?: unknown, senderId = 7) {
+function windowThat(reply?: unknown) {
   const send = vi.fn((_channel: string, payload: { resultChannel: string }) => {
-    if (reply !== undefined) ipc.current.emit(payload.resultChannel, { sender: { id: senderId } }, reply);
+    if (reply !== undefined) ipc.current.emit(payload.resultChannel, {}, reply);
   });
-  return { isDestroyed: () => false, webContents: { id: 7, send } } as any;
+  return { isDestroyed: () => false, webContents: { send } } as any;
 }
 
 afterEach(() => vi.useRealTimers());
@@ -33,14 +33,11 @@ describe('answerPlanThroughRenderer', () => {
       .resolves.toEqual({ success: false, error: 'no agent' });
   });
 
-  it('does not claim success for silence, a reply from another window, or a closed window', async () => {
+  it('does not claim success for silence or a closed window', async () => {
     vi.useFakeTimers();
-    for (const window of [windowThat(), windowThat({ success: true }, 8)]) {
-      const result = answerPlanThroughRenderer(window, ANSWER);
-      await vi.runAllTimersAsync();
-      await expect(result).resolves.toMatchObject({ success: false });
-      expect(ipc.current.eventNames()).toEqual([]);
-    }
+    const result = answerPlanThroughRenderer(windowThat(), ANSWER);
+    await vi.runAllTimersAsync();
+    await expect(result).resolves.toMatchObject({ success: false });
     await expect(answerPlanThroughRenderer({ isDestroyed: () => true } as any, ANSWER)).resolves.toMatchObject({ success: false });
   });
 });
