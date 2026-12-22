@@ -12,8 +12,8 @@
  *   4. Website-style /clip requests are rejected.
  *   5. Extension-origin JSON /clip requests still succeed.
  *
- * The token is fetched via a test-only `mcp:get-auth-token` IPC handler, the
- * same pattern used for `meta-agent:get-server-port`.
+ * The port and token come from the test-only `mcp:get-server-port` and
+ * `mcp:get-auth-token` IPC handlers. All MCP tools share one server.
  */
 import { test, expect } from '@playwright/test';
 import type { ElectronApplication, Page } from '@playwright/test';
@@ -40,16 +40,6 @@ async function invokeElectron<T>(channel: string, ...args: unknown[]): Promise<T
     },
     { invokeChannel: channel, invokeArgs: args }
   );
-}
-
-async function getMetaAgentServerPort(): Promise<number> {
-  const result = await invokeElectron<{ success: boolean; port: number | null }>(
-    'meta-agent:get-server-port',
-  );
-  if (!result.success || !result.port) {
-    throw new Error(`Meta-agent MCP server port unavailable: ${JSON.stringify(result)}`);
-  }
-  return result.port;
 }
 
 async function getMcpServerPort(): Promise<number> {
@@ -83,14 +73,26 @@ const INITIALIZE_PAYLOAD = {
   },
 };
 
+/**
+ * Send one MCP `initialize` request to the shared server.
+ *
+ * Args:
+ *     port::number
+ *         The port of the shared MCP server.
+ *     headers::Record<string, string>
+ *         Extra request headers, for example `Authorization`.
+ *
+ * Returns:
+ *     The HTTP response.
+ */
 async function postInitialize(port: number, headers: Record<string, string>): Promise<Response> {
-  // The meta-agent server expects sessionId and workspaceId on the URL when
+  // The `/mcp/host` endpoint takes sessionId and workspacePath on the URL when
   // a new MCP session is being initialized. We pass placeholders so the
   // happy-path test reaches the initialize handler -- the auth check runs
   // before any of that.
   // Run the fetch from the Node test process so the request really is
   // anonymous (no preload, no IPC, no implicit token plumbing).
-  const url = `http://127.0.0.1:${port}/mcp?sessionId=auth-spec&workspaceId=${encodeURIComponent(workspacePath)}`;
+  const url = `http://127.0.0.1:${port}/mcp/host?sessionId=auth-spec&workspacePath=${encodeURIComponent(workspacePath)}`;
   return await fetch(url, {
     method: 'POST',
     headers: {
@@ -141,22 +143,22 @@ test.afterAll(async () => {
   await fs.rm(workspacePath, { recursive: true, force: true }).catch(() => undefined);
 });
 
-test('anonymous requests to the meta-agent MCP server are rejected with 401', async () => {
-  const port = await getMetaAgentServerPort();
+test('anonymous requests to the shared MCP server are rejected with 401', async () => {
+  const port = await getMcpServerPort();
   const response = await postInitialize(port, {});
   expect(response.status).toBe(401);
 });
 
-test('wrong-token requests to the meta-agent MCP server are rejected with 401', async () => {
-  const port = await getMetaAgentServerPort();
+test('wrong-token requests to the shared MCP server are rejected with 401', async () => {
+  const port = await getMcpServerPort();
   const response = await postInitialize(port, {
     Authorization: 'Bearer this-is-not-the-real-token',
   });
   expect(response.status).toBe(401);
 });
 
-test('correct-token requests to the meta-agent MCP server succeed', async () => {
-  const port = await getMetaAgentServerPort();
+test('correct-token requests to the shared MCP server succeed', async () => {
+  const port = await getMcpServerPort();
   const token = await getMcpAuthToken();
   const response = await postInitialize(port, {
     Authorization: `Bearer ${token}`,
