@@ -109,7 +109,8 @@ test('should show context usage display for Claude Code sessions', async () => {
     const isVisible = await contextUsage.isVisible().catch(() => false);
     if (isVisible) {
       const usageText = await contextUsage.textContent();
-      expect(usageText).toMatch(/\d+k?\/\d+k Tokens \(\d+%\)/);
+      // A session that has not run a turn shows `--`.
+      expect(usageText).toMatch(/^--$|^[\d.]+[kM]?\/[\d.]+[kM]? \(\d+%\)$/);
     }
   }
 
