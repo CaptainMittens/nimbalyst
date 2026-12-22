@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { acceptsMcpAppMessage, mountMcpAppFrame, watchMcpAppAnchor } from '../mcpAppFrame';
+import { acceptsMcpAppMessage, createMcpAppTransport, mountMcpAppFrame, watchMcpAppAnchor } from '../mcpAppFrame';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -14,6 +14,37 @@ describe('MCP App frame', () => {
     expect(acceptsMcpAppMessage({ source: sibling, origin: 'null' }, app, true)).toBe(false);
     expect(acceptsMcpAppMessage({ source: app, origin: 'https://example.test' }, app, true)).toBe(false);
     expect(acceptsMcpAppMessage({ source: app, origin: 'null' }, app, false)).toBe(false);
+  });
+
+  it('delivers only well-formed JSON-RPC from its own live frame', async () => {
+    const app = { postMessage: vi.fn() } as unknown as Window;
+    let active = true;
+    const transport = createMcpAppTransport(app, () => active);
+    const received = vi.fn();
+    transport.onmessage = received;
+    await transport.start();
+    const send = (data: unknown, source: object = app, origin = 'null') =>
+      window.dispatchEvent(Object.assign(new Event('message'), { data, source, origin }));
+    const ping = { jsonrpc: '2.0', id: 1, method: 'ping' } as const;
+    send(ping);
+    expect(received.mock.calls).toEqual([[ping]]);
+    received.mockClear();
+    send({ ...ping, extra: true });
+    send({ ...ping, id: null });
+    send({ ...ping, params: 'text' });
+    send({ ...ping, jsonrpc: '1.0' });
+    send({ jsonrpc: '2.0', id: 1, result: {}, method: 'ping' });
+    send(ping, {});
+    send(ping, app, 'https://example.test');
+    active = false;
+    send(ping);
+    expect(received).not.toHaveBeenCalled();
+    await expect(transport.send(ping)).rejects.toThrow('revoked');
+    expect(app.postMessage).not.toHaveBeenCalled();
+    await transport.close();
+    active = true;
+    send(ping);
+    expect(received).not.toHaveBeenCalled();
   });
 
   it('keeps the same browsing context across virtual row and workstream remounts', () => {

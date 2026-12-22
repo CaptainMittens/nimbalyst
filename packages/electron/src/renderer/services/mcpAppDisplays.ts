@@ -1,5 +1,5 @@
 import { AppBridge, type McpUiHostContext, type McpUiStyles, type McpUiStyleVariableKey } from '@modelcontextprotocol/ext-apps/app-bridge';
-import { ContentBlockSchema } from '@modelcontextprotocol/sdk/types.js';
+import { ContentBlockSchema } from '@modelcontextprotocol/core';
 import { isDarkThemeAtom, store } from '@nimbalyst/runtime/store';
 import type { McpAppCall, McpAppCallReference, McpAppChange, McpAppData, McpAppDisplay, McpAppTabResult } from '../../shared/mcpAppDisplay';
 import { MCP_APP_THEME_UPDATE, MCP_APP_WHEEL } from '../../shared/mcpAppDisplay';
