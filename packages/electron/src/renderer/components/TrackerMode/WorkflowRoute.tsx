@@ -45,6 +45,18 @@ function Junction({ stage, join = false }: { stage: WorkflowLayout[number]; join
 }
 export function WorkflowRoute({ layout, cards, selected, choose, swap, live }: Props) {
   const drag = useRef<string | null>(null);
+  const route = useRef<HTMLDivElement>(null);
+  const [columns, setColumns] = React.useState(1);
+  React.useLayoutEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return;
+    // Measure the route beside its inspector. Each split can have a different lane count.
+    const observer = new ResizeObserver(([{ contentRect }]) => {
+      const capacity = Math.floor(contentRect.width / 166);
+      setColumns(capacity < 3 ? 1 : capacity);
+    });
+    observer.observe(route.current!);
+    return () => observer.disconnect();
+  }, []);
   const nodes = workflowNodes(layout);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const required = nodes.filter((n) => !n.independent);
@@ -62,11 +74,10 @@ export function WorkflowRoute({ layout, cards, selected, choose, swap, live }: P
         <span>Break-off · no wait</span>
       </div>
       <div className="wf-scroll" tabIndex={0} role="region" aria-label="Connected steps">
-        <div
-          style={{ minWidth: 'calc(var(--lane-width, 148px) * ' + Math.max(...layout.map((l) => l.length)) + ')' }}
-        >
+        <div ref={route}>
           {layout.map((stage, i) => {
             const parallel = stage.length > 1;
+            const stacked = stage.length > columns;
             const prior = layout[i - 1];
             const incoming = prior?.filter((l) => !l.independent);
             return (
@@ -75,7 +86,7 @@ export function WorkflowRoute({ layout, cards, selected, choose, swap, live }: P
                   <>
                     {prior.length > 1 && (
                       <>
-                        <Junction stage={prior} join />
+                        {prior.length <= columns && <Junction stage={prior} join />}
                         <div className="wf-link">
                           Join · {incoming.filter((l) => accepted(l.tasks[l.tasks.length - 1])).length} of{' '}
                           {incoming.length} required paths ready
@@ -89,10 +100,10 @@ export function WorkflowRoute({ layout, cards, selected, choose, swap, live }: P
                         ? 'Automatic handoff'
                         : 'Approval required'}
                     </div>
-                    {parallel && <Junction stage={stage} />}
+                    {parallel && !stacked && <Junction stage={stage} />}
                   </>
                 )}
-                <div className="wf-stage">
+                <div className="wf-stage" data-stacked={stacked}>
                   {stage.map(({ tasks, independent }, l) => (
                     <div className="wf-lane" key={l} data-side={independent}>
                       {parallel && <span className="wf-kind">{independent ? 'Break-off' : 'Required'}</span>}

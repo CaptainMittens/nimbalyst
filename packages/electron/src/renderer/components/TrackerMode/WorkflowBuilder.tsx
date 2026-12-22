@@ -264,6 +264,13 @@ function Editor({
   const starts = choices([...records.values()]);
   const [candidate, pick] = useState('');
   const [preview, simulate] = useState(false);
+  const lastPreview = useRef<{
+    drafts: typeof drafts;
+    layout: WorkflowLayout;
+    sheetTitle: string;
+    coordinatorSessionId: string;
+    markdown: string;
+  } | null>(null);
   const [done, accept] = useState<string[]>([]);
   const [approved, approve] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -378,11 +385,24 @@ function Editor({
   if (!designing) problem ||= assignmentProblem;
   problem ||= workflowConflict(nodes, requirements) ?? '';
   const status = cards.get(selected)!.status;
-  const resetPreview = (on: boolean) => {
-    simulate(on);
-    accept([]);
-    approve([]);
-    choose(root);
+  const runPreview = () => {
+    // Drafts and layout are replaced on edit. Saving a draft can change the
+    // unsaved-work baseline without changing the simulated workflow.
+    const previous = lastPreview.current;
+    if (
+      preview ||
+      previous?.drafts !== drafts ||
+      previous.layout !== layout ||
+      previous.sheetTitle !== sheetTitle ||
+      previous.coordinatorSessionId !== coordinatorSessionId ||
+      previous.markdown !== markdown
+    ) {
+      accept([]);
+      approve([]);
+      choose(root);
+    }
+    lastPreview.current = { drafts, layout, sheetTitle, coordinatorSessionId, markdown };
+    simulate(true);
     report(undefined);
   };
   function update(changes: Partial<Draft>) {
@@ -654,7 +674,7 @@ function Editor({
         </small>
         <div className="cc-line">
           {preview && <button onClick={() => simulate(false)}>Edit workflow</button>}
-          <button aria-pressed={preview} disabled={!steps.length || !!problem} onClick={() => resetPreview(true)}>
+          <button aria-pressed={preview} disabled={!steps.length || !!problem} onClick={runPreview}>
             {preview ? 'Restart preview' : 'Run preview'}
           </button>
           {!preview && designing && (
