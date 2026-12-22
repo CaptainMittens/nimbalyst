@@ -36,10 +36,8 @@ test.beforeAll(async () => {
   projectDir = await createTempWorkspace();
   await fs.writeFile(path.join(projectDir, 'README.md'), '# My project\n', 'utf8');
 
-  // A brand-new profile. NIMBALYST_USER_DATA_DIR alone does not isolate the app
-  // settings store (it lands in the shared Electron appData folder and keeps
-  // onboarding-completed and recents from earlier runs), so set userData and
-  // appData before main loads, as project-rail-new-window.spec.ts does.
+  // A brand-new profile, set before main loads so no onboarding-completed flag
+  // or recents from an earlier run can reach it.
   profileRoot = await createTempWorkspace();
   const electronRoot = path.resolve(__dirname, '../..');
   const mainPath = process.env.NIMBALYST_E2E_MAIN_PATH ?? path.join(electronRoot, 'out/main/index.js');

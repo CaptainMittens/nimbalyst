@@ -1,12 +1,9 @@
 /**
  * Bootstrap file - Entry point for electron-vite.
  *
- * This file handles custom user-data-dir configuration, which must be set
- * before any electron-store usage.
- *
- * Note: electron-store is lazy-initialized in store.ts, so we can use static
- * imports without worrying about load order. The stores are created on first
- * access, which happens well after app.setPath() is called here.
+ * Static imports run before this file's body, and modules under ./index.js open
+ * settings stores while they load. The custom user data folder is therefore set
+ * by ./customUserDataDir, which must stay the first import.
  *
  * Native modules (node-pty) are handled via explicit path resolution in
  * TerminalSessionManager.ts using createRequire, which eliminates the need
@@ -22,8 +19,8 @@
  *   npm run dev -- --user-data-dir=/path/to/dir
  */
 
+import './customUserDataDir';
 import { app } from 'electron';
-import * as path from 'path';
 import Store, { hardenExistingSettings } from './utils/privateSettingsStore';
 import { createUncaughtExceptionHandler } from './uncaughtException';
 import { remoteDebuggingPort } from './utils/remoteDebuggingPort';
@@ -58,34 +55,6 @@ delete process.env.OPENAI_API_KEY;
 // EPIPE feedback-loop guard (#502) live in ./uncaughtException, extracted so
 // they can be unit tested.
 process.on('uncaughtException', createUncaughtExceptionHandler());
-
-// Parse --user-data-dir from command line args or environment variable
-function getCustomUserDataDir(): string | undefined {
-  // Check environment variable first (more reliable for npm scripts)
-  if (process.env.NIMBALYST_USER_DATA_DIR) {
-    return process.env.NIMBALYST_USER_DATA_DIR;
-  }
-
-  // Check command line args
-  for (const arg of process.argv) {
-    if (arg.startsWith('--user-data-dir=')) {
-      return arg.substring('--user-data-dir='.length);
-    }
-  }
-
-  return undefined;
-}
-
-const customUserDataDir = getCustomUserDataDir();
-
-if (customUserDataDir) {
-  // Set userData path before any electron-store instances are created.
-  // With lazy initialization in store.ts, this is guaranteed to run first.
-  app.setPath('userData', customUserDataDir);
-  // Also set appData to parent directory for consistency
-  app.setPath('appData', path.dirname(customUserDataDir));
-  // console.log(`[Bootstrap] Using custom userData directory: ${customUserDataDir}`);
-}
 
 hardenExistingSettings(app.getPath('userData'));
 
@@ -123,6 +92,6 @@ if (cdpPort) {
 
 // Static import - no chunk boundary, no module duplication issues.
 // This works because:
-// 1. electron-store is lazy-initialized (store.ts)
+// 1. ./customUserDataDir sets the user data folder before this import runs
 // 2. node-pty uses explicit path resolution (TerminalSessionManager.ts)
 import './index.js';
