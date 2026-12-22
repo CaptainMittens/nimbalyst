@@ -84,5 +84,5 @@ it('titles each blitz session with the short label of its model, a full Claude i
     ],
   });
 
-  expect(titles).toEqual(['Mythos 5.2', 'Opus 5.5']);
+  expect(titles).toEqual(['Mythos 5.2', 'Opus 5.6']);
 });

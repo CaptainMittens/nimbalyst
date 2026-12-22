@@ -212,7 +212,7 @@ it('removes its folder even when the query cannot start', async () => {
   expect(existsSync(queryCall().options.cwd)).toBe(false);
 });
 
-// The 15 values that Claude Code 2.1.336 reported, plus the pin of an alias.
+// The 17 values that Claude Code 2.1.354 reported, plus the pin of an alias.
 it.each([
   ['default', null],
   ['opus', 'claude-code:opus'],
@@ -229,8 +229,11 @@ it.each([
   ['claude-opus-4-6', 'claude-code:opus-4-6'],
   ['claude-mythos-5-2', 'claude-code:claude-mythos-5-2'],
   ['claude-mythos-5-1', 'claude-code:claude-mythos-5-1'],
+  // The previous generation keeps its own row beside the alias.
+  ['claude-opus-5-5', 'claude-code:opus-5-5'],
+  ['claude-sonnet-5-5', 'claude-code:sonnet-5-5'],
   // The pin that the `opus` alias has today is not a fixed model: it stays a full id.
-  ['claude-opus-5-5', 'claude-code:claude-opus-5-5'],
+  ['claude-opus-5-6', 'claude-code:claude-opus-5-6'],
 ])('claudeRowIdFor(%s)', (value, id) => {
   expect(claudeRowIdFor('claude-code', value)).toBe(id);
 });

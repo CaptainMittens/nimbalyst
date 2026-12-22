@@ -40,7 +40,7 @@ describe('Claude labels for a full id that the variant tables do not list', () =
   });
 
   it('keeps the bare legacy claude-code id on Sonnet, because that id means Sonnet', () => {
-    expect(getClaudeCodeModelShortLabel('claude-code')).toBe('Sonnet 5.5');
+    expect(getClaudeCodeModelShortLabel('claude-code')).toBe('Sonnet 5.6');
   });
 
   it('gives the phone label path the same name', () => {
@@ -81,7 +81,7 @@ describe('the detected-name lookup', () => {
   it('wins over the variant tables', () => {
     setClaudeLabelLookup((id) => (id === 'claude-code:opus' ? 'Opus 5.6' : undefined));
     expect(getClaudeCodeModelShortLabel('claude-code:opus')).toBe('Opus 5.6');
-    expect(getClaudeCodeModelShortLabel('claude-code:sonnet')).toBe('Sonnet 5.5');
+    expect(getClaudeCodeModelShortLabel('claude-code:sonnet')).toBe('Sonnet 5.6');
   });
 
   it('never replaces the label of a custom gateway model from modelPicker', () => {
