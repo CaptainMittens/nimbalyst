@@ -562,20 +562,23 @@ export class SuperLoopService {
     // Give this session the progress tool before its agent starts
     registerSuperLoopSession(sessionId, (progress) => this.writeProgressFile(runner.worktreePath, progress));
 
-    // Send the prompt to Claude Code
-    // This needs to be done via the renderer process which handles the AI communication
-    // We'll emit an event that the renderer can listen to and process
-    this.emitIterationPrompt(superLoopId, sessionId, prompt, runner.worktreePath, runner.workspaceId);
+    let result: { success: boolean };
+    try {
+      // Send the prompt to Claude Code
+      // This needs to be done via the renderer process which handles the AI communication
+      // We'll emit an event that the renderer can listen to and process
+      this.emitIterationPrompt(superLoopId, sessionId, prompt, runner.worktreePath, runner.workspaceId);
 
-    // Inject progress snapshot at START of iteration (after prompt is emitted so the
-    // snapshot messages don't exist when the renderer loads the session for ai:sendMessage)
-    await this.injectProgressSnapshot(sessionId, runner.worktreePath, 'iteration-start', iterationNumber, superLoopId);
+      // Inject progress snapshot at START of iteration (after prompt is emitted so the
+      // snapshot messages don't exist when the renderer loads the session for ai:sendMessage)
+      await this.injectProgressSnapshot(sessionId, runner.worktreePath, 'iteration-start', iterationNumber, superLoopId);
 
-    // Wait for the session to complete
-    // The renderer will call back when the session is done
-    const result = await this.waitForSessionComplete(sessionId);
-
-    unregisterSuperLoopSession(sessionId);
+      // Wait for the session to complete
+      // The renderer will call back when the session is done
+      result = await this.waitForSessionComplete(sessionId);
+    } finally {
+      unregisterSuperLoopSession(sessionId);
+    }
 
     if (result.success) {
       // Inject progress snapshot at END of iteration

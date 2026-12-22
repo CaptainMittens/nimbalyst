@@ -16,7 +16,7 @@ vi.mock('@nimbalyst/runtime/ai/server/harness', () => ({
 }));
 
 import { createSharedMcpServer } from '../../mcp/httpServer';
-import { wasProgressToolCalled } from '../../mcp/tools/superLoopProgressTool';
+import { getSuperLoopProgressToolSchemas, wasProgressToolCalled } from '../../mcp/tools/superLoopProgressTool';
 import { getSuperLoopService } from '../SuperLoopService';
 
 const TOOL = 'super_loop_progress_update';
@@ -48,17 +48,11 @@ const findTool = (sessionId: string) =>
   asAgent(sessionId, async client => (await client.listTools()).tools.find(({ name }) => name === TOOL));
 
 let worktreePath: string;
+let service: any;
 beforeEach(async () => {
   worktreePath = await mkdtemp(join(tmpdir(), 'super-loop-'));
   await mkdir(join(worktreePath, '.superloop'));
-});
-afterEach(async () => {
-  vi.restoreAllMocks();
-  await rm(worktreePath, { recursive: true, force: true });
-});
-
-it('gives the progress tool to the session of an iteration only, and saves what the agent reports', async () => {
-  const service = getSuperLoopService() as any;
+  service = getSuperLoopService();
   vi.spyOn(service, 'ensureStores').mockResolvedValue({
     superLoopStore: {
       incrementIteration: async () => 1,
@@ -67,15 +61,28 @@ it('gives the progress tool to the session of an iteration only, and saves what 
     },
   });
   vi.spyOn(service, 'emitEvent').mockImplementation(() => {});
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await rm(worktreePath, { recursive: true, force: true });
+});
+
+const runIteration = (): Promise<void> => service.runIteration('loop-1', {
+  loop: { worktreeId: 'wt-1' }, worktreePath, workspaceId: '/project',
+});
+
+it('gives the progress tool to the session of an iteration only, and saves what the agent reports', async () => {
   const prompted = new Promise<string>(resolve => {
-    vi.spyOn(service, 'emitIterationPrompt').mockImplementation((_loop: any, sessionId: any) => resolve(sessionId));
+    vi.spyOn(service, 'emitIterationPrompt').mockImplementation((_loop: any, sessionId: any) => {
+      // The agent can list its tools from here on, so the session must have the tool already.
+      expect(getSuperLoopProgressToolSchemas(sessionId)).toHaveLength(1);
+      resolve(sessionId);
+    });
   });
 
   const waiting = vi.spyOn(service, 'waitForSessionComplete');
 
-  const iteration = service.runIteration('loop-1', {
-    loop: { worktreeId: 'wt-1' }, worktreePath, workspaceId: '/project',
-  });
+  const iteration = runIteration();
   const sessionId = await prompted;
 
   // Eager: the prompt orders the agent to call it, so it must not hide behind tool search.
@@ -96,4 +103,14 @@ it('gives the progress tool to the session of an iteration only, and saves what 
   expect(await findTool(sessionId)).toBeUndefined();
   const late = await asAgent(sessionId, client => client.callTool({ name: TOOL, arguments: PROGRESS }));
   expect(late.isError).toBe(true);
+});
+
+it('takes the tool away when the iteration fails before its agent finishes', async () => {
+  let sessionId = '';
+  vi.spyOn(service, 'emitIterationPrompt').mockImplementation((_loop: any, id: any) => { sessionId = id; });
+  vi.spyOn(service, 'injectProgressSnapshot').mockRejectedValue(new Error('database is closed'));
+
+  await expect(runIteration()).rejects.toThrow('database is closed');
+
+  expect(getSuperLoopProgressToolSchemas(sessionId)).toEqual([]);
 });
