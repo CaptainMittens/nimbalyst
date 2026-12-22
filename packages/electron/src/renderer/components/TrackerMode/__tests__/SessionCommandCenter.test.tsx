@@ -960,6 +960,37 @@ describe('AI Command Center', () => {
     expect((screen.getByText('Schedule workflow') as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('resumes the selected preview task and its approval until a restart or an edit', async () => {
+    mount();
+    await screen.findByText('4 of 4 sessions');
+    const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    const progress = () => screen.getByText(/required tasks accepted/).textContent;
+    click('Workflows');
+    click('Load example');
+    click('Run preview');
+    click('Accept task & continue');
+    click('Approve handoff');
+    click('Edit workflow');
+    click('Run preview');
+    expect(progress()).toBe('1 of 5 required tasks accepted');
+    // Continue the already approved branch without approving it a second time.
+    click('Accept task & continue');
+    expect(progress()).toBe('2 of 5 required tasks accepted');
+    click('Restart preview');
+    expect(progress()).toBe('0 of 5 required tasks accepted');
+    click('Accept task & continue');
+    click('Approve handoff');
+    click('Edit this path');
+    fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Check small windows too' } });
+    click('Run preview');
+    expect(progress()).toBe('0 of 5 required tasks accepted');
+    click('Accept task & continue');
+    expect(screen.queryByRole('button', { name: 'Accept task & continue' })).toBeNull();
+    click('Approve handoff');
+    click('Accept task & continue');
+    expect(progress()).toBe('2 of 5 required tasks accepted');
+  });
+
   it('opens an editable workflow with no sessions or sheets and previews a split without writing', async () => {
     invoke.mockResolvedValue({ success: true, sessions: [] });
     mount();
