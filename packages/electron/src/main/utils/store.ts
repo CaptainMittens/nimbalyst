@@ -809,7 +809,7 @@ export interface PersistedPermissionGrant {
 }
 
 // Lazy-initialized stores to avoid reading userData path at module load time.
-// This allows bootstrap.ts to set a custom userData path before stores are created.
+// customUserDataDir.ts sets a custom userData path before stores are created.
 // The stores are created on first access via getAppStore() and getWorkspaceStore().
 let _appStore: Store<AppStoreSchema> | null = null;
 let _workspaceStore: Store<Record<string, WorkspaceState>> | null = null;
