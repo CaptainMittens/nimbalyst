@@ -9,7 +9,7 @@
  *
  * Reading spawns `agy`, so the service runs no timer. It reads only when asked:
  * when the usage popover opens, after a Gemini turn completes, and once for the
- * first `gemini-usage:get` when agy is installed. Reads are throttled to one per
+ * first `provider-usage:get` for Gemini when agy is installed. Reads are throttled to one per
  * READ_THROTTLE_MS, concurrent requests share the one in flight, and a failed
  * read keeps the last snapshot instead of retrying.
  */
@@ -18,42 +18,24 @@ import { BrowserWindow } from 'electron';
 import { logger } from '../utils/logger';
 import { GeminiCodingAgentProvider } from '@nimbalyst/runtime/ai/server/providers/GeminiCodingAgentProvider';
 import type { AgyUsageSnapshot } from '@nimbalyst/runtime/ai/server/providers/geminiAntigravity/agyUsage';
+import { usageHistoryStore } from './UsageHistoryStore';
+import type { UsageWeekRecord } from '../../shared/usageHistory';
+import type { ProviderUsageSnapshot } from '../../shared/providerUsage';
+import { geminiUsageSnapshot, type GeminiUsageData, type GeminiUsageGroup } from '../../shared/geminiUsage';
 
 export const READ_THROTTLE_MS = 60 * 1000;
 
 export const GEMINI_USAGE_NOT_INSTALLED_MESSAGE = 'Install the Antigravity CLI to see Gemini usage.';
 export const GEMINI_USAGE_UNREADABLE_MESSAGE = 'The Antigravity CLI did not report usage. Check that you are signed in with `agy login`.';
 
-export interface GeminiUsageBucket {
-  /** `weekly` or `5h`, as agy reports it. */
-  window: string;
-  name: string;
-  /** 0..1 */
-  remainingFraction: number;
-  resetsAt: string | null;
-}
-
-export interface GeminiUsageGroup {
-  name: string;
-  description?: string;
-  buckets: GeminiUsageBucket[];
-}
-
-export interface GeminiUsageData {
-  groups: GeminiUsageGroup[];
-  available: boolean;
-  /** When the groups were read from agy (0 when never read). */
-  lastUpdated: number;
-  /** Why the last read produced nothing. Set alongside stale groups when a later read failed. */
-  error?: string;
-  /** agy is not installed. The indicator stays hidden in this state. */
-  notInstalled?: boolean;
-}
+export type { GeminiUsageBucket, GeminiUsageData, GeminiUsageGroup } from '../../shared/geminiUsage';
 
 export interface GeminiUsageServiceDeps {
   readUsage: () => Promise<AgyUsageSnapshot | null>;
   isInstalled: () => boolean | Promise<boolean>;
   broadcast: (data: GeminiUsageData) => void;
+  /** Records the snapshot's weekly meters and returns Gemini's stored history. */
+  recordHistory?: (snapshot: ProviderUsageSnapshot) => UsageWeekRecord[];
   now?: () => number;
 }
 
@@ -133,7 +115,15 @@ export class GeminiUsageServiceImpl {
         logger.main.warn('[GeminiUsageService] agy usage read threw:', error);
       }
       if (snapshot) {
-        next = { groups: convertSnapshot(snapshot), available: true, lastUpdated: snapshot.fetchedAt || this.now() };
+        const groups = convertSnapshot(snapshot);
+        next = { groups, available: true, lastUpdated: snapshot.fetchedAt || this.now() };
+        if (this.deps.recordHistory) {
+          try {
+            next.weeklyHistory = this.deps.recordHistory(geminiUsageSnapshot(next));
+          } catch (error) {
+            logger.main.warn('[GeminiUsageService] Recording usage history failed:', error);
+          }
+        }
       } else if (this.cachedUsage && this.cachedUsage.groups.length > 0) {
         // Keep the last snapshot; say it is stale.
         next = { ...this.cachedUsage, error: GEMINI_USAGE_UNREADABLE_MESSAGE };
@@ -149,7 +139,7 @@ export class GeminiUsageServiceImpl {
 
 function broadcastToWindows(data: GeminiUsageData): void {
   for (const window of BrowserWindow.getAllWindows()) {
-    if (!window.isDestroyed()) window.webContents.send('gemini-usage:update', data);
+    if (!window.isDestroyed()) window.webContents.send('provider-usage:update', geminiUsageSnapshot(data));
   }
 }
 
@@ -157,4 +147,5 @@ export const geminiUsageService = new GeminiUsageServiceImpl({
   readUsage: () => GeminiCodingAgentProvider.readUsage(),
   isInstalled: () => GeminiCodingAgentProvider.cliPath() !== null,
   broadcast: broadcastToWindows,
+  recordHistory: (snapshot) => usageHistoryStore.record(snapshot),
 });

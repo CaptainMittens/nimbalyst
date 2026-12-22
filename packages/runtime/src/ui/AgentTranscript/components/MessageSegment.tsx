@@ -20,13 +20,14 @@ import { useTranscriptImageGallery } from './transcriptImageGalleryContext';
 import { attachmentImageKey, attachmentImageSrc, hasViewableImage, isExpiredImageAttachment } from '../utils/transcriptImages';
 
 interface MessageSegmentProps {
+  nestedReply?: boolean;
   childUpdate?: ChildUpdateDisplay | null;
   message: TranscriptViewMessage;
   isUser: boolean;
   isCollapsed?: boolean;
   showToolCalls: boolean;
   showThinking: boolean;
-  expandedTools: Set<string>;
+  expandedTools?: ReadonlySet<string>;
   onToggleToolExpand: (toolId: string) => void;
   documentContext?: { filePath?: string }; // For passing file path to edits
   shouldShowLoginWidget?: boolean; // Control whether to show login widget
@@ -46,6 +47,7 @@ interface MessageSegmentProps {
 
 export const MessageSegment = React.memo(function MessageSegment({
   message,
+  nestedReply,
   childUpdate,
   isUser,
   isCollapsed = false,
@@ -185,6 +187,18 @@ export const MessageSegment = React.memo(function MessageSegment({
     );
   };
 
+  if (nestedReply) {
+    return (
+      <>
+        {renderThinking()}
+        {message.text?.trim() && (
+          <MarkdownRenderer content={message.text} isUser={false} messageId={message.id}
+            onOpenFile={onOpenFile} onOpenSession={onOpenSession} />
+        )}
+      </>
+    );
+  }
+
   // Render text content
   const renderTextContent = () => {
     if (!message.text?.trim()) return null;
@@ -291,7 +305,7 @@ export const MessageSegment = React.memo(function MessageSegment({
     if (!showToolCalls || !message.toolCall) return null;
 
     const tool = message.toolCall;
-    const isExpanded = expandedTools.has(tool.providerToolCallId || tool.toolName);
+    const isExpanded = expandedTools?.has(tool.providerToolCallId || tool.toolName) ?? false;
     const toolResult = tool.result;
     let resultDetails: Record<string, unknown> | null = null;
     if (typeof toolResult === 'string') {

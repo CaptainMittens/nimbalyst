@@ -65,6 +65,8 @@ export interface TranscriptViewMessage {
   createdAt: Date;
   type: TranscriptEventType;
   text?: string;
+  /** Event boundaries for a coalesced reply, including its first event. */
+  textParts?: { id: number; length: number }[];
   mode?: 'agent' | 'planning' | 'auto';
   attachments?: UserMessagePayload['attachments'];
   /** user_message only: who sent the prompt, when the raw row recorded it. */
@@ -147,7 +149,7 @@ export class TranscriptProjector {
    * - Merging stateful event data (already in payload)
    * - Surfacing stable tool IDs for diff rendering
    */
-  static project(events: TranscriptEvent[]): TranscriptViewModel {
+  static project(events: TranscriptEvent[], snapshot: readonly TranscriptViewMessage[] = []): TranscriptViewModel {
     if (events.length === 0) {
       return { messages: [] };
     }
@@ -187,21 +189,56 @@ export class TranscriptProjector {
     }
 
     // Second pass: group events by subagent ownership
-    for (const msg of allMessages) {
-      if (msg.subagentId && subagentParents.has(msg.subagentId) && msg.type !== 'subagent') {
-        subagentEvents.get(msg.subagentId)!.push(msg);
-      } else {
-        topLevel.push(msg);
+    // A window can start receiving events after it loaded the agent card.
+    // Borrow that card only when this batch has one of its children.
+    const snapshotParents = new Map<string, TranscriptViewMessage>();
+    let borrowedParent = false;
+    const owners = new Map<string, string>();
+    function indexCards(rows: readonly TranscriptViewMessage[], owner?: string) {
+      for (const row of rows) {
+        if (!row.subagent || !row.subagentId) continue;
+        snapshotParents.set(row.subagentId, row);
+        if (owner) owners.set(row.subagentId, owner);
+        indexCards(row.subagent.childEvents, row.subagentId);
       }
+    }
+    indexCards(snapshot);
+
+    // Copy the path to a changed card, leaving all other branches intact.
+    function childrenOf(id: string): TranscriptViewMessage[] | undefined {
+      if (subagentEvents.has(id)) return subagentEvents.get(id);
+      const row = snapshotParents.get(id);
+      if (!row?.subagent) return;
+      const parent = { ...row, subagent: { ...row.subagent } };
+      subagentParents.set(id, parent);
+      const children: TranscriptViewMessage[] = [];
+      subagentEvents.set(id, children);
+      borrowedParent = true;
+      const owner = owners.get(id);
+      (owner ? childrenOf(owner) ?? topLevel : topLevel).push(parent);
+      return children;
+    }
+    for (const msg of allMessages) {
+      const owner = msg.type === 'subagent' && msg.subagentId ? owners.get(msg.subagentId) : msg.subagentId;
+      (owner ? childrenOf(owner) ?? topLevel : topLevel).push(msg);
     }
 
     // Attach child events to subagent parents
     for (const [subagentId, parent] of subagentParents) {
       if (parent.subagent) {
-        parent.subagent.childEvents = subagentEvents.get(subagentId) ?? [];
+        const children = subagentEvents.get(subagentId) ?? [];
+        const previous = snapshotParents.get(subagentId)?.subagent?.childEvents;
+        if (previous?.length) {
+          const byId = new Map(previous.map(child => [child.id, child]));
+          for (const child of children) byId.set(child.id, child);
+          parent.subagent.childEvents = [...byId.values()].sort((a, b) => a.sequence - b.sequence || a.id - b.id);
+        } else {
+          parent.subagent.childEvents = children;
+        }
       }
     }
 
+    if (borrowedParent) topLevel.sort((a, b) => a.sequence - b.sequence || a.id - b.id);
     return { messages: coalesceAdjacentAssistantMessages(topLevel) };
   }
 
@@ -219,6 +256,12 @@ export class TranscriptProjector {
 // Helpers
 // ---------------------------------------------------------------------------
 
+export function canJoinAssistantText(previous: TranscriptViewMessage, message: TranscriptViewMessage): boolean {
+  return previous.type === 'assistant_message' && message.type === 'assistant_message' &&
+    previous.subagentId === message.subagentId && previous.mode === message.mode &&
+    previous.model === message.model && previous.thinking === undefined && message.thinking === undefined;
+}
+
 function coalesceAdjacentAssistantMessages(
   messages: TranscriptViewMessage[],
 ): TranscriptViewMessage[] {
@@ -226,17 +269,9 @@ function coalesceAdjacentAssistantMessages(
 
   for (const message of messages) {
     const previous = coalesced[coalesced.length - 1];
-    if (
-      previous &&
-      previous.type === 'assistant_message' &&
-      message.type === 'assistant_message' &&
-      previous.subagentId === message.subagentId &&
-      previous.mode === message.mode &&
-      // Don't fuse a thinking-only message into a regular text message --
-      // the renderer needs them as distinct UI blocks.
-      previous.thinking === undefined &&
-      message.thinking === undefined
-    ) {
+    if (previous && canJoinAssistantText(previous, message)) {
+      previous.textParts ??= [{ id: previous.id, length: previous.text?.length ?? 0 }];
+      previous.textParts.push({ id: message.id, length: message.text?.length ?? 0 });
       previous.text = `${previous.text ?? ''}${message.text ?? ''}`;
       continue;
     }

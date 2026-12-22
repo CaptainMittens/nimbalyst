@@ -13,12 +13,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Detect & Add AI Models** in **Settings → Application → Agent Providers** checks Claude API, Claude Agent and Codex, marks Claude models with a 1M context window in Settings and chat, and reports context updates and provider failures without changing your selections.
 - Evolution extension: a daily pass that files tracker items for blocked and broken tool calls, writes short lessons for repeated agent failures into Claude Code's memory, and retires lessons that did not help.
 - Extension backend modules can read this workspace's sessions, tool usage and file edits through fixed read-only queries, and never another workspace's rows.
-- Dashboards (alpha): on desktop, you can open `*.dashboard.html` files in an isolated preview. **Connect dashboard** lets you review prepared sources together and choose which fields to share once or on a schedule. **Refresh all** rereads all scheduled reports immediately. A source can name a Run Manager target that Refresh runs in the background before rereading its report. Editing a dashboard keeps its approved access, and the toolbar says it changed since approval
-- Extensions can show their own widget for their tool calls in the agent transcript, an extension tool can wait for you to answer in that widget, and a widget can send a message to its session
-- Extensions can add their own mode to the Agent mode right panel. It works with the session beside it and can send that session messages labelled as from the extension
-- Claude Code sessions show an MCP tool's app inside its tool card, with the tool's text result collapsed beneath it and the network sources it may reach listed in the card header. The app can call its own server's tools and send messages to the session, also after the agent has replied, can open in its own tab, can open http and https links in your browser, and follows the light or dark theme
-- Choose Fast or Standard for each Codex session on supported models, or leave it on Config to follow your Codex settings
-- Send into the running turn now works for text-only messages in Codex app-server sessions, with a warning and a copy of your text if delivery is uncertain
 - Open AI Command Center from the Agent sidebar or Kanban to track sessions, costs and workload by role, review pending decisions, follow dependencies on a map, and preview parallel workflows before scheduling handoffs.
 - Use **Join workflow** beside **Actions** in the chat toolbar to open the workflow builder for the current project or to join, switch or leave a saved workflow without changing task assignments.
 - Pick a saved agent harness rule set for each session from a picker above the message field
@@ -28,8 +22,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 <!-- Changes to existing functionality go here -->
 - Sign-in to a remote MCP server now needs an https sign-in address, unless that address is on this computer, and Settings explains when sign-in stops for this reason
-- New Agent sessions start with the right pane open or closed as you last chose
-- Run Manager no longer requires developer mode
 - Claude Agent sessions that wait for your answer now free their memory after 5 minutes. The question stays open, and your answer continues the same conversation. Change the time in Settings > Agent Features.
 
 ### Fixed
@@ -43,17 +35,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Exporting an animation while it is still opening no longer saves an empty animation over your earlier export
 - An organization setup you discard with the header close no longer comes back the next time you open it when your account list finished loading just after the discard
 - A session with an agent harness no longer has every tool call denied while the machine is busy; the harness check now waits up to 10 seconds instead of 2 before it gives up
-- Archiving a session now shows an error when it fails, and no longer hangs when a worktree's git remote stops responding
 - An extension's first-use permission prompt that nobody answered no longer keeps its backend off until restart: the prompt shows again in any window that waits on it, moves to another window when its window closes, and Settings > Extensions now has an "enable" button for each backend module
 - The daily evolution pass no longer stops with "Query result is too large to return" in a busy workspace: the tool-failure counts now read two weeks of tool calls in small pages
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.87.1] - 2026-12-20
+
+
+### Added
+<!-- New features go here -->
+- Dashboards (alpha): on desktop, you can open `*.dashboard.html` files in an isolated preview. **Connect dashboard** lets you review prepared sources together and choose which fields to share once or on a schedule. **Refresh all** rereads all scheduled reports immediately. A source can name a Run Manager target that Refresh runs in the background before rereading its report. Editing a dashboard keeps its approved access, and the toolbar says it changed since approval
+- Extensions can show their own widget for their tool calls in the agent transcript, an extension tool can wait for you to answer in that widget, and a widget can send a message to its session
+- Extensions can add their own mode to the Agent mode right panel. It works with the session beside it and can send that session messages labelled as from the extension
+- Claude Code sessions show an MCP tool's app inside its tool card, with the tool's text result collapsed beneath it and the network sources it may reach listed in the card header. The app can call its own server's tools and send messages to the session, also after the agent has replied, can open in its own tab, can open http and https links in your browser, and follows the light or dark theme
+- Choose Fast or Standard for each Codex session on supported models, or leave it on Config to follow your Codex settings
+- Send into the running turn now works for text-only messages in Codex app-server sessions, with a warning and a copy of your text if delivery is uncertain
+- The Gemini usage popover shows weekly usage history for each quota group's weekly limit, recorded while Nimbalyst is running, as the Claude and Codex popovers do
+
+### Changed
+<!-- Changes to existing functionality go here -->
+- New Agent sessions start with the right pane open or closed as you last chose
+- Run Manager no longer requires developer mode
+- The Claude, Codex and Gemini usage popovers share one layout. Gemini's gutter ring and popover now show the time-elapsed pace marker and limit ratio, and each gutter tooltip lists every limit with its reset time
+
+### Fixed
+<!-- Bug fixes go here -->
+- An Agent card you collapse while its session is running stays collapsed as new messages arrive
+- Tool cards stay expanded when an earlier tool call is added to the same transcript group or Agent card
+- A transcript you have open keeps its rows in place when activity in other sessions fills the transcript cache
+- Claude Code replies from background and foreground subagents stay in their own transcript cards instead of interrupting the lead reply
+- Moving or renaming a project keeps its scheduled session wakeups and its queued tracker changes
+- If a move or rename fails, Nimbalyst restores records for each project or worktree folder that returns to its original location and warns you if recovery is incomplete
+- Installing a Claude Code plugin no longer erases the other installed plugins when their list file cannot be read
+- Dictating into the chat input no longer replaces words you typed earlier when you type in front of the dictated text
+- On Windows, turning an MCP server off for Claude Code takes effect in the Claude Code CLI and no longer hides the project's other servers
+- Voice mode no longer stays on, blocking dictation, when the connection drops after you switch to another session during a call
 - Links from a page to a teammate's tracker item stay in that item's Links and backlinks instead of disappearing
 - On iOS and Android, an OpenCode tool with a large output still shows its tool card, with the output shortened
 - A session's Files Edited list no longer goes empty when loading its file links fails
 - Files with accented or non-Latin names show their git status in the file tree
 - On the SQLite database, the AI edit diff compares against the real starting version of a file instead of a guessed one
+- After the GitHub Copilot CLI restarts between turns, Nimbalyst repeats its startup handshake with the new process
+- File pickers (@-mentions, Quick Open, the canvas card picker) show the results for the query you typed last, even when an earlier search answers later
 - Text an LM Studio or Claude (API key) agent writes into a document keeps its backslashes and special characters, instead of gaining stray line breaks or raw escape codes
 - Project file sync no longer deletes synced docs when the workspace folder or a linked folder is replaced at its path, when a file is evicted to an iCloud placeholder, or when a newer version from another device could not be written here
 - An agent's file search returns an empty result when nothing matches, instead of reporting an error
+- Committing a large selection of files on Windows no longer fails when the list of paths exceeds the command-line limit
 - The transcript no longer jumps back to a pending permission request when you scroll it back into view
 - File links in a meta-agent session's transcript open the file instead of doing nothing
 - Relative file links in a transcript, such as `docs/plan.md`, open the file
@@ -79,6 +108,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Agent Mode now shows Changes, Review and Chat directly in the right pane, plus Files when tabs are on the right. With Planning enabled, Progress opens a shared checklist where you can see estimates for active steps, answer questions, correct a requirement or change priorities. The first sheet opens once in a visible pane still on the default Changes view. Agent edits to run sheets appear without approval in Progress and Files. Use the progress strip to jump to a step or open question. The orchestration skill respects projects that track tasks exclusively in Beads or another system.
 - In the iOS and Android apps, a session that belongs to an orchestrated effort with a synced run sheet has an Overview entry in its menu. It opens the run sheet with its steps, findings, ship state and questions; a question can be answered there, which syncs back like any other edit to the file, and nothing else in the sheet can be changed from the phone
 - Settings > Gemini and Gemini chats offer to install the Antigravity CLI, opening a terminal with Google's install command ready to run, and to sign in with `agy login`
+- Themes can set the desktop terminal’s font family, size, normal and bold weights, line height and letter spacing. Open terminals update when you switch themes.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
