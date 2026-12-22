@@ -1,4 +1,5 @@
 import { reservePromptAnswer } from './PromptAnswerReservation';
+import { findPlanWaiter, PLAN_HAS_NO_WAITER } from './planAnswerWaiter';
 import { sessionInbox } from './sessionInboxService';
 import { resolveProviderApiKey } from './resolveProviderApiKey';
 import { SAVED_CREDENTIAL, withoutProviderConfigCredentials } from '../../../shared/providerCredentials';
@@ -847,17 +848,12 @@ export class AIService {
       }
     }
 
-    // A saved plan answer hides the prompt, so check that a provider can take the
-    // answer before the save. A refused prompt stays pending.
-    let planProvider: ReturnType<typeof ProviderFactory.getProvider> = null;
-    if (promptType === 'exit_plan_mode_request') {
-      planProvider = ProviderFactory.getProvider(session.provider as AIProviderType, sessionId);
-      if (!planProvider) {
-        return { success: false, error: 'Provider not found' };
-      }
-      if (typeof (planProvider as any).resolveExitPlanModeConfirmation !== 'function') {
-        return { success: false, error: 'Provider does not support ExitPlanMode responses' };
-      }
+    // A refused plan answer is not saved, so the plan stays pending.
+    const planWaiter = promptType === 'exit_plan_mode_request'
+      ? findPlanWaiter(session.provider, sessionId, promptId)
+      : null;
+    if (promptType === 'exit_plan_mode_request' && !planWaiter) {
+      return { success: false, error: PLAN_HAS_NO_WAITER };
     }
 
     if (promptType === 'permission_request' || promptType === 'ask_user_question_request') {
@@ -978,7 +974,7 @@ export class AIService {
         : { success: false, error: 'Question not found' };
     }
 
-    (planProvider as any).resolveExitPlanModeConfirmation(promptId, response, sessionId, respondedBy);
+    planWaiter?.resolveExitPlanModeConfirmation(promptId, response, sessionId, respondedBy);
     if (response.approved) {
       await AISessionsRepository.updateMetadata(sessionId, { mode: 'agent' });
     }

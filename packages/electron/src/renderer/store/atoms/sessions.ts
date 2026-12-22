@@ -471,6 +471,7 @@ export const refreshPendingPromptsAtom = atom(
 /**
  * Action atom to respond to an interactive prompt.
  * Creates a response message in the database and notifies the provider.
+ * Returns the reason when the app did not take the answer.
  */
 export const respondToPromptAtom = atom(
   null,
@@ -479,7 +480,7 @@ export const respondToPromptAtom = atom(
     promptId: string;
     promptType: 'permission_request' | 'ask_user_question_request' | 'exit_plan_mode_request' | 'request_user_input_request';
     response: any;
-  }) => {
+  }): Promise<{ success: boolean; error?: string }> => {
     const { sessionId, promptId, promptType, response } = params;
 
     try {
@@ -494,7 +495,7 @@ export const respondToPromptAtom = atom(
 
       if (!result.success) {
         console.error('[respondToPromptAtom] Failed to persist response:', result.error);
-        return false;
+        return { success: false, error: result.error };
       }
 
       // 2. Notify provider directly for immediate resolution
@@ -517,10 +518,10 @@ export const respondToPromptAtom = atom(
       // 3. Refresh pending prompts to remove the answered one
       await set(refreshPendingPromptsAtom, sessionId);
 
-      return true;
+      return { success: true };
     } catch (error) {
       console.error('[respondToPromptAtom] Error:', error);
-      return false;
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
 );

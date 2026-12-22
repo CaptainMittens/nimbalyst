@@ -64,6 +64,9 @@ export function isAskUserQuestionProvider(provider: AIProvider): provider is AIP
  * Implemented by agent providers that surface a plan-approval prompt.
  */
 export interface ExitPlanModeConfirmationProvider {
+  /** Whether the agent waits for an answer to this request now. False after a stop. */
+  hasPendingExitPlanModeConfirmation(requestId: string): boolean;
+
   resolveExitPlanModeConfirmation(
     requestId: string,
     response: ExitPlanModeResponse,

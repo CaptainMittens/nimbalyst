@@ -12,6 +12,7 @@ import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react'
 import { useAtomValue } from 'jotai';
 import type { CustomToolWidgetProps } from './index';
 import { interactiveWidgetHostAtom } from '../../../../store/atoms/interactiveWidgetHost';
+import { WidgetNoteRow } from './shared/InteractiveWidgetChrome';
 import { parseExitPlanModeDeferral, type ExitPlanModeDeferral } from '../../../../ai/exitPlanModeDeferral';
 
 // ============================================================
@@ -59,6 +60,8 @@ export const ExitPlanModeWidget: React.FC<CustomToolWidgetProps> = ({
   const [feedback, setFeedback] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [hasResponded, setHasResponded] = useState(false);
+  /** Why the app did not take the last answer. */
+  const [answerError, setAnswerError] = useState<string | null>(null);
   const [localResult, setLocalResult] = useState<{
     approved: boolean;
     feedback?: string;
@@ -121,12 +124,14 @@ export const ExitPlanModeWidget: React.FC<CustomToolWidgetProps> = ({
 
     setIsSubmitting(true);
     setLocalResult({ approved: true });
+    setAnswerError(null);
     setHasResponded(true);
 
     try {
       await host.exitPlanModeApprove(requestId);
     } catch (error) {
       console.error('[ExitPlanModeWidget] Failed to approve:', error);
+      setAnswerError(error instanceof Error ? error.message : String(error));
       setLocalResult(null);
       setHasResponded(false);
     } finally {
@@ -161,12 +166,14 @@ export const ExitPlanModeWidget: React.FC<CustomToolWidgetProps> = ({
 
     setIsSubmitting(true);
     setLocalResult({ approved: false, feedback: feedbackText });
+    setAnswerError(null);
     setHasResponded(true);
 
     try {
       await host.exitPlanModeDeny(requestId, feedbackText);
     } catch (error) {
       console.error('[ExitPlanModeWidget] Failed to deny:', error);
+      setAnswerError(error instanceof Error ? error.message : String(error));
       setLocalResult(null);
       setHasResponded(false);
     } finally {
@@ -367,6 +374,12 @@ export const ExitPlanModeWidget: React.FC<CustomToolWidgetProps> = ({
         <div className="mb-3 text-[13px] text-nim">
           Would you like to proceed?
         </div>
+
+        {answerError && (
+          <WidgetNoteRow rootClassName="exit-plan-mode-error mb-3 text-[var(--nim-error)]" testId="exit-plan-mode-error">
+            {answerError}
+          </WidgetNoteRow>
+        )}
 
         <div className="flex flex-col gap-2">
           <button

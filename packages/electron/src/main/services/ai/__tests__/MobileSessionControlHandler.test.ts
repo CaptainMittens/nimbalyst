@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => {
   const provider = {
     resolveAskUserQuestion: vi.fn(() => true),
     rejectAskUserQuestion: vi.fn(),
+    hasPendingExitPlanModeConfirmation: vi.fn((_requestId: string) => true),
     resolveExitPlanModeConfirmation: vi.fn(),
     resolveToolPermission: vi.fn(),
   };
@@ -289,6 +290,22 @@ describe('MobileSessionControlHandler', () => {
       'mobile',
     );
     expect(mocks.onPromptResolved).toHaveBeenCalledWith('session-1');
+  });
+
+  // A saved answer hides the plan everywhere, so an answer with no waiter must save nothing.
+  it('leaves a plan open when the agent no longer waits for it', async () => {
+    mocks.getSession.mockResolvedValue({ provider: 'claude-code' });
+    mocks.getProvider.mockReturnValue(mocks.provider);
+    mocks.provider.hasPendingExitPlanModeConfirmation.mockReturnValueOnce(false);
+
+    resolveVoicePromptResponse('session-1', {
+      promptType: 'exit_plan_mode', promptId: 'call_plan_old', response: { approved: true },
+    });
+
+    await vi.waitFor(() => expect(mocks.provider.hasPendingExitPlanModeConfirmation).toHaveBeenCalledWith('call_plan_old'));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(mocks.createMessage).not.toHaveBeenCalled();
+    expect(mocks.onPromptResolved).not.toHaveBeenCalled();
   });
 
   it('persists before waking provider and IPC consumers', async () => {

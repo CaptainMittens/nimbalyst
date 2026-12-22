@@ -1706,7 +1706,7 @@ export function initVoiceModeListeners(): () => void {
       }
 
       // Use the respondToPromptAtom to persist and resolve the prompt. Its
-      // boolean is the persist result: the claim was taken before this ran, so
+      // result says if the answer was saved: the claim was taken before this ran, so
       // a failure here would otherwise leave the question permanently
       // unanswerable with nothing recorded.
       void Promise.resolve(
@@ -1716,8 +1716,8 @@ export function initVoiceModeListeners(): () => void {
           promptType: payload.promptType as any,
           response,
         }),
-      ).then((persisted) => {
-        if (persisted === false) releaseClaim('persisting the answer failed');
+      ).then((result) => {
+        if (result?.success === false) releaseClaim('persisting the answer failed');
       });
     })
   );

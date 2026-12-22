@@ -595,7 +595,7 @@ test('respond_to_prompt resolves child permission_request prompts', async () => 
   expect(resolvedResult.pendingPrompt).toBeNull();
 });
 
-test('respond_to_prompt resolves child exit_plan_mode_request prompts', async () => {
+test('respond_to_prompt leaves a child plan open when no agent waits for it', async () => {
   const waitingSessionId = await createSessionWithProvider();
 
   const requestId = `plan-${Date.now()}`;
@@ -622,7 +622,8 @@ test('respond_to_prompt resolves child exit_plan_mode_request prompts', async ()
     promptType: 'exit_plan_mode_request',
   });
 
-  const response = await callMetaAgentTool<{ success: boolean }>(
+  // The saved row has no live turn behind it, as after a stop.
+  await expect(callMetaAgentTool(
     metaAgentClient,
     'respond_to_prompt',
     {
@@ -631,13 +632,12 @@ test('respond_to_prompt resolves child exit_plan_mode_request prompts', async ()
       promptType: 'exit_plan_mode_request',
       response: { approved: true, clearContext: false },
     }
-  );
-  expect(response.success).toBe(true);
+  )).rejects.toThrow('no longer waits for this plan');
 
-  const resolvedResult = await callMetaAgentTool<{
+  const resultAfterRefusal = await callMetaAgentTool<{
     pendingPrompt: null | { promptId: string };
   }>(metaAgentClient, 'get_session_result', { sessionId: waitingSessionId });
-  expect(resolvedResult.pendingPrompt).toBeNull();
+  expect(resultAfterRefusal.pendingPrompt).toMatchObject({ promptId: requestId });
 });
 
 test('send_prompt queues a follow-up message to a child session', async () => {

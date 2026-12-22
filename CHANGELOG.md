@@ -34,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- Bug fixes go here -->
 - An older (SSE) remote MCP server that never answers no longer keeps an agent waiting without end: the connection attempt stops after 30 seconds
 - A built-in tool that fails on a call with no arguments now shows the agent the real error
-- A plan stays open for approval when another agent answers it while the planning agent is not running
+- A plan stays open for approval when the planning agent has stopped, and the plan card says why instead of showing the plan as approved
 - Super Loop can record progress between iterations again, so a loop moves from planning to building and stops when the task is complete
 - Claude Code chats now continue automatically when a resumed background agent finishes its work
 - Exporting an animation while it is still opening no longer saves an empty animation over your earlier export

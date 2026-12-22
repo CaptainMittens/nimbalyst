@@ -3814,6 +3814,10 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     }
   }
 
+  public hasPendingExitPlanModeConfirmation(requestId: string): boolean {
+    return this.pendingExitPlanModeConfirmations.has(requestId);
+  }
+
   /**
    * Resolve a pending ExitPlanMode confirmation request
    * Called by AIService when renderer responds to confirmation prompt

@@ -155,19 +155,20 @@ describe('respondToInteractivePrompt and a plan approval', () => {
 
   // A saved answer hides the prompt, so a refused one must save nothing.
   it.each([
-    ['no provider is running', null, 'Provider not found'],
-    ['the provider takes no plan answers', {}, 'Provider does not support ExitPlanMode responses'],
-  ])('saves nothing when %s, so the plan stays pending', async (_label, provider, error) => {
+    ['no provider is running', null],
+    ['the provider takes no plan answers', {}],
+    ['the agent stopped and no longer waits', { hasPendingExitPlanModeConfirmation: () => false, resolveExitPlanModeConfirmation: vi.fn() }],
+  ])('saves nothing when %s, so the plan stays pending', async (_label, provider) => {
     getProvider.mockReturnValue(provider);
 
-    expect(await approve()).toEqual({ success: false, error });
+    expect(await approve()).toEqual({ success: false, error: expect.stringContaining('no longer waits for this plan') });
 
     expect(dbQuery).not.toHaveBeenCalled();
   });
 
-  it('saves and delivers the approval when the provider is running', async () => {
+  it('saves and delivers the approval when the agent waits for it', async () => {
     const resolveExitPlanModeConfirmation = vi.fn();
-    getProvider.mockReturnValue({ resolveExitPlanModeConfirmation });
+    getProvider.mockReturnValue({ hasPendingExitPlanModeConfirmation: (id: string) => id === PROMPT_ID, resolveExitPlanModeConfirmation });
 
     expect(await approve()).toEqual({ success: true });
 

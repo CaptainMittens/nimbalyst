@@ -19,7 +19,7 @@ const h = vi.hoisted(() => {
     reservations: new Map<string, unknown>(),
     handlers: new Map<string, (...args: any[]) => any>(),
     provider: 'claude-code',
-    providerInstance: undefined as undefined | { rejectAskUserQuestion?: (...a: unknown[]) => void; abort?: () => void; isLeadBusy?: () => boolean },
+    providerInstance: undefined as undefined | { rejectAskUserQuestion?: (...a: unknown[]) => void; abort?: () => void; isLeadBusy?: () => boolean; hasPendingExitPlanModeConfirmation?: (id: string) => boolean },
     queued: new Map<string, { id: string; sessionId: string; prompt: string; documentContext?: unknown; status?: string }>(),
     /** Rows the turn-end dispatch claims between our list and our claim. */
     raced: new Set<string>(),
@@ -590,5 +590,41 @@ describe('Stop and Cancel on a released session', () => {
     expect(await answerQuestion(sendMessageHandler, 'toolu_q')).toEqual({ success: true });
     await settle();
     expect(sendMessageHandler).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a plan answer from the desktop card', () => {
+  const answerPlan = async (response: Record<string, unknown>) => {
+    registerSessionPromptResponseHandler();
+    const { database } = await import('../../../database/PGLiteDatabaseWorker');
+    const result = await h.handlers.get('messages:respond-to-prompt')!({ sender: { send: vi.fn() } }, {
+      sessionId: sid, promptId: 'plan-1', promptType: 'exit_plan_mode_request', response, respondedBy: 'desktop',
+    });
+    return { result, saved: vi.mocked(database.query).mock.calls.length };
+  };
+
+  it.each([
+    ['no provider is running', undefined],
+    ['the agent stopped', { hasPendingExitPlanModeConfirmation: () => false }],
+  ])('saves nothing and says why when %s', async (_label, provider) => {
+    h.providerInstance = provider;
+    const { result, saved } = await answerPlan({ approved: true });
+    expect(result).toEqual({ success: false, error: expect.stringContaining('no longer waits for this plan') });
+    expect(saved).toBe(0);
+    expect(setSessionPendingPrompt).not.toHaveBeenCalled();
+  });
+
+  it('saves the answer while the agent waits for this plan', async () => {
+    h.providerInstance = { hasPendingExitPlanModeConfirmation: (id) => id === 'plan-1' };
+    const { result, saved } = await answerPlan({ approved: true });
+    expect(result.success).toBe(true);
+    expect(saved).toBe(1);
+  });
+
+  // "Stop for now" and "start new session" close the plan themselves, so they need no waiter.
+  it('still closes the plan when nobody waits', async () => {
+    const { result, saved } = await answerPlan({ approved: false, cancelled: true });
+    expect(result.success).toBe(true);
+    expect(saved).toBe(1);
   });
 });

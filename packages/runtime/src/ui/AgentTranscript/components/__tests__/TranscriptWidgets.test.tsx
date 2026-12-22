@@ -1872,6 +1872,26 @@ describe('ExitPlanModeWidget', () => {
     expect(screen.getByTestId('exit-plan-mode-widget').dataset.state).toBe('deferred');
   });
 
+  it('stays answerable and says why when the app refuses the answer', async () => {
+    const exitPlanModeApprove = vi.fn().mockRejectedValueOnce(new Error('The agent no longer waits for this plan.')).mockResolvedValue(undefined);
+    setInteractiveWidgetHost('refused-plan', { exitPlanModeApprove } as unknown as InteractiveWidgetHost);
+    render(
+      <JotaiProvider store={globalStore}>
+        <ExitPlanModeWidget
+          message={makeToolMessage('ExitPlanMode', { planFilePath: 'plan.md' })}
+          isExpanded={false}
+          onToggle={() => {}}
+          sessionId="refused-plan"
+        />
+      </JotaiProvider>
+    );
+    await rtl.act(async () => { fireEvent.click(screen.getByTestId('exit-plan-mode-approve')); });
+    expect(screen.getByTestId('exit-plan-mode-error').textContent).toBe('The agent no longer waits for this plan.');
+
+    await rtl.act(async () => { fireEvent.click(screen.getByTestId('exit-plan-mode-approve')); });
+    expect(screen.getByTestId('exit-plan-mode-widget').dataset.state).toBe('approved');
+  });
+
   it('shows plan file path as clickable link', () => {
     const message = makeToolMessage(
       'ExitPlanMode',
