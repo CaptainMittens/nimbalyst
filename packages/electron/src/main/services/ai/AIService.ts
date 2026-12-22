@@ -847,6 +847,19 @@ export class AIService {
       }
     }
 
+    // A saved plan answer hides the prompt, so check that a provider can take the
+    // answer before the save. A refused prompt stays pending.
+    let planProvider: ReturnType<typeof ProviderFactory.getProvider> = null;
+    if (promptType === 'exit_plan_mode_request') {
+      planProvider = ProviderFactory.getProvider(session.provider as AIProviderType, sessionId);
+      if (!planProvider) {
+        return { success: false, error: 'Provider not found' };
+      }
+      if (typeof (planProvider as any).resolveExitPlanModeConfirmation !== 'function') {
+        return { success: false, error: 'Provider does not support ExitPlanMode responses' };
+      }
+    }
+
     if (promptType === 'permission_request' || promptType === 'ask_user_question_request') {
       const answer = promptType === 'permission_request' ? response : { answers: response.answers ?? response, cancelled: response.cancelled === true };
       if (!reservePromptAnswer(sessionId, promptType === 'permission_request' ? 'permission' : 'question', promptId, answer)) return { success: false, error: 'This prompt was already answered or delivery is unknown.' };
@@ -965,16 +978,7 @@ export class AIService {
         : { success: false, error: 'Question not found' };
     }
 
-    const provider = ProviderFactory.getProvider(session.provider as AIProviderType, sessionId);
-    if (!provider) {
-      return { success: false, error: 'Provider not found' };
-    }
-
-    if (typeof (provider as any).resolveExitPlanModeConfirmation !== 'function') {
-      return { success: false, error: 'Provider does not support ExitPlanMode responses' };
-    }
-
-    (provider as any).resolveExitPlanModeConfirmation(promptId, response, sessionId, respondedBy);
+    (planProvider as any).resolveExitPlanModeConfirmation(promptId, response, sessionId, respondedBy);
     if (response.approved) {
       await AISessionsRepository.updateMetadata(sessionId, { mode: 'agent' });
     }

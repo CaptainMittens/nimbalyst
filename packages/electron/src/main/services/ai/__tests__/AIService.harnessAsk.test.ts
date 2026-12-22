@@ -142,6 +142,40 @@ describe('respondToInteractivePrompt and a harness ask', () => {
   });
 });
 
+describe('respondToInteractivePrompt and a plan approval', () => {
+  const approve = () => AIService.prototype.respondToInteractivePrompt.call({}, {
+    sessionId: SESSION_ID, promptId: PROMPT_ID, promptType: 'exit_plan_mode_request',
+    response: { approved: true }, respondedBy: 'desktop',
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getSession.mockResolvedValue({ id: SESSION_ID, provider: 'claude-code' });
+  });
+
+  // A saved answer hides the prompt, so a refused one must save nothing.
+  it.each([
+    ['no provider is running', null, 'Provider not found'],
+    ['the provider takes no plan answers', {}, 'Provider does not support ExitPlanMode responses'],
+  ])('saves nothing when %s, so the plan stays pending', async (_label, provider, error) => {
+    getProvider.mockReturnValue(provider);
+
+    expect(await approve()).toEqual({ success: false, error });
+
+    expect(dbQuery).not.toHaveBeenCalled();
+  });
+
+  it('saves and delivers the approval when the provider is running', async () => {
+    const resolveExitPlanModeConfirmation = vi.fn();
+    getProvider.mockReturnValue({ resolveExitPlanModeConfirmation });
+
+    expect(await approve()).toEqual({ success: true });
+
+    expect(dbQuery).toHaveBeenCalledOnce();
+    expect(resolveExitPlanModeConfirmation).toHaveBeenCalledExactlyOnceWith(PROMPT_ID, { approved: true }, SESSION_ID, 'desktop');
+  });
+});
+
 /** The raw `claude-code` assistant row that production saves for an AskUserQuestion call. */
 const QUESTION_ROW = {
   content: JSON.stringify({
