@@ -24,12 +24,8 @@ import { ModelDetectionError, type DetectedModelRecord } from '../modelCatalog/t
 /** A model list request may take 5 seconds. */
 const MODEL_LIST_TIMEOUT_MS = 5_000;
 
-/**
- * The size of a row that comes from the catalog. The saved list holds no sizes,
- * and LM Studio's own list does not report them, so every row gets the size that
- * a row got when the server reported none.
- */
-const LISTED_MODEL_TOKENS = 4096;
+/** The reply limit of a row. LM Studio does not report one. */
+const LISTED_MODEL_MAX_TOKENS = 4096;
 
 /** The failure for a reply that is not a list of models. */
 function unreadableModelList(product: string): ModelDetectionError {
@@ -903,6 +899,7 @@ export class LMStudioProvider extends BaseAIProvider {
   static async getModels(baseUrl: string = LMSTUDIO_DEFAULT_BASE_URL): Promise<AIModel[]> {
     const { state } = await runDetection({
       provider: 'lmstudio',
+      scope: baseUrl,
       getCacheKey: () => baseUrl,
       detect: () => LMStudioProvider.listServerModels(baseUrl),
     });
@@ -925,20 +922,25 @@ export class LMStudioProvider extends BaseAIProvider {
       id: record.rowId,
       name: record.displayName,
       provider: 'lmstudio' as const,
-      maxTokens: LISTED_MODEL_TOKENS,
-      contextWindow: LISTED_MODEL_TOKENS,
+      maxTokens: LISTED_MODEL_MAX_TOKENS,
+      ...(record.contextWindow !== undefined && { contextWindow: record.contextWindow }),
     }));
   }
 
   /** The models that the server at `baseUrl` lists, in the order of their ids. Throws `ModelDetectionError`. */
   private static async listServerModels(baseUrl: string): Promise<DetectedModelRecord[]> {
+    const signal = AbortSignal.timeout(MODEL_LIST_TIMEOUT_MS);
     let body: unknown;
+    let sizes: Map<string, number>;
     try {
-      const response = await fetch(`${baseUrl}/v1/models`, { signal: AbortSignal.timeout(MODEL_LIST_TIMEOUT_MS) });
+      const listRequest = fetch(`${baseUrl}/v1/models`, { signal });
+      const sizeRequest = LMStudioProvider.readLoadedContextSizes(baseUrl, signal);
+      const response = await listRequest;
       if (!response.ok) {
         throw new ModelDetectionError('check-failed', `LM Studio returned ${response.status}`);
       }
       body = await response.json();
+      sizes = await sizeRequest;
     } catch (error) {
       throw explainModelListFetchError(error, 'LM Studio', MODEL_LIST_TIMEOUT_MS);
     }
@@ -949,7 +951,34 @@ export class LMStudioProvider extends BaseAIProvider {
       rowId: ModelIdentifier.create('lmstudio', id).combined,
       model: id,
       displayName: LMStudioProvider.formatModelName(id),
+      contextWindow: sizes.get(id),
     })));
+  }
+
+  /**
+   * The context size that each loaded model runs with, by the ids that `/v1/models` can
+   * list: the loaded copy's id and the model's key. Only LM Studio's own API reports it
+   * (0.4.0 and newer). A model that is not loaded has no entry: its size is set when it
+   * loads, and can be far below its maximum. Never throws; without an answer it is empty.
+   */
+  private static async readLoadedContextSizes(baseUrl: string, signal: AbortSignal): Promise<Map<string, number>> {
+    const sizes = new Map<string, number>();
+    try {
+      const response = await fetch(`${baseUrl}/api/v1/models`, { signal });
+      if (!response.ok) return sizes;
+      const { models } = await response.json();
+      for (const model of models) {
+        for (const instance of model?.loaded_instances ?? []) {
+          const size = instance?.config?.context_length;
+          if (typeof size !== 'number' || size <= 0) continue;
+          sizes.set(instance.id, size);
+          if (!sizes.has(model.key)) sizes.set(model.key, size);
+        }
+      }
+    } catch {
+      // The sizes are extra. The model list works without them.
+    }
+    return sizes;
   }
 
   /**

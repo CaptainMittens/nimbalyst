@@ -17,6 +17,8 @@ export interface DetectedModelRecord {
   effortLevels?: string[];
   /** Codex rows only: the tool lists a fast service tier for the model. */
   supportsCodexFast?: boolean;
+  /** LM Studio rows only: the context size that the loaded model runs with. */
+  contextWindow?: number;
 }
 
 /** The last good list for one provider, as the store keeps it. */
@@ -96,6 +98,11 @@ export class ModelDetectionError extends Error {
 
 export interface DetectionSource {
   provider: string;
+  /**
+   * What `detect()` asks, for a provider with more than one address. Two callers
+   * share a running check only when this is the same for both.
+   */
+  scope?: string;
   /**
    * Names the install and login that `detect()` reads. After a check, a saved
    * list under another key is not served.

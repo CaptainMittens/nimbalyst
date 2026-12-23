@@ -364,6 +364,31 @@ describe('OpenAICompatibleProvider', () => {
       expect(saveList).toHaveBeenCalledOnce();
     });
 
+    it('checks the new URL when an endpoint is edited while a check runs', async () => {
+      const NEW_URL = 'http://new.example:9000/v1';
+      answerWith({ [ROUTER_URL]: ['alpha'], [LOCAL_URL]: ['old'], [`${NEW_URL}/models`]: ['fresh'] });
+
+      const answer = fetchMock.getMockImplementation()!;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      fetchMock.mockImplementation(async (url: string) => {
+        await held;
+        return answer(url);
+      });
+
+      const before = OpenAICompatibleProvider.getModels();
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+      endpoints.ep_open = { ...endpoints.ep_open, baseUrl: NEW_URL };
+      const after = OpenAICompatibleProvider.getModels();
+      // Let the second read reach the check that still runs.
+      await new Promise((resolve) => setImmediate(resolve));
+      release();
+
+      expect(ids(await before)).toContain('openai-compatible:ep_open/old');
+      expect(ids(await after)).toContain('openai-compatible:ep_open/fresh');
+      expect(ids(await after)).not.toContain('openai-compatible:ep_open/old');
+    });
+
     it('builds each row from the endpoints as they are now, so a rename shows and a removed endpoint does not', async () => {
       configureCatalog({
         autoCheck: false,

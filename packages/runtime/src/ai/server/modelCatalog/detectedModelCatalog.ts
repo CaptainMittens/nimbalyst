@@ -136,7 +136,7 @@ const entries = new Map<string, ProviderEntry>();
 const scans = new Map<string, SavedModelScan>();
 const sources = new Map<string, SourceFactory>();
 /** One detection per provider at a time (`runDetection`). */
-const detectionsInFlight = new Map<string, Promise<DetectionResult>>();
+const detectionsInFlight = new Map<string, { scope: string | undefined; run: Promise<DetectionResult> }>();
 /** One `checkProvider` per provider at a time, so callers that share a check announce once. */
 const checksInFlight = new Map<string, Promise<DetectionResult>>();
 /**
@@ -210,8 +210,9 @@ export function requestExplicitCheck(provider: string): void {
 
 /**
  * Check one source and record the result. Never throws. Two callers for the same
- * provider share one run. A run that has not ended after 60 seconds counts as
- * `check-failed`, so one stuck source cannot hold its provider.
+ * provider share one run, unless their sources have different scopes: then the
+ * second check starts when the first one ends. A run that has not ended after
+ * 60 seconds counts as `check-failed`, so one stuck source cannot hold its provider.
  *
  * With auto-check off, a run that is not explicit does not call the source (and
  * does not ask for its cache key): it returns the state as it is, so a cold read
@@ -236,17 +237,20 @@ export function runDetection(
   explicitChecks.delete(provider);
   const marked = markedAt !== undefined && Date.now() - markedAt <= EXPLICIT_MARK_MS;
 
-  const running = detectionsInFlight.get(provider);
-  if (running) return running;
-
   const explicit = options.explicit === true || marked;
+  const running = detectionsInFlight.get(provider);
+  if (running) {
+    if (running.scope === source.scope) return running.run;
+    return running.run.then(() => runDetection(source, now, { explicit }));
+  }
+
   if (!explicit && !callHost('isAutoCheckEnabled', false, () => deps.isAutoCheckEnabled())) {
     return Promise.resolve({ state: getCatalogState(provider, now), changed: false });
   }
 
   getEntry(provider).checking = true;
   const run = detectAndRecord(source, now).finally(() => detectionsInFlight.delete(provider));
-  detectionsInFlight.set(provider, run);
+  detectionsInFlight.set(provider, { scope: source.scope, run });
   notifyStatusChanged(provider);
   return run;
 }

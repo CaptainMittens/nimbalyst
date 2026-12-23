@@ -25,6 +25,7 @@ const detectedModelRecordSchema = z.object({
   resolvedModel: z.string().optional(),
   effortLevels: z.array(z.string()).optional(),
   supportsCodexFast: z.boolean().optional(),
+  contextWindow: z.number().optional(),
 });
 
 /**

@@ -38,7 +38,7 @@ function savedList(provider: string, overrides: Partial<SavedModelList> = {}): S
         resolvedModel: 'claude-opus-4-7',
         effortLevels: ['low', 'high'],
       },
-      { rowId: `${provider}:haiku`, model: 'haiku', displayName: 'Haiku' },
+      { rowId: `${provider}:haiku`, model: 'haiku', displayName: 'Haiku', contextWindow: 32768 },
     ],
     ...overrides,
   };

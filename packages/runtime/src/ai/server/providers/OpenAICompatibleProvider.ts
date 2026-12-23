@@ -244,6 +244,7 @@ export class OpenAICompatibleProvider extends LMStudioProvider {
     const run: { partial?: PartialCheck } = {};
     await runDetection({
       provider: OPENAI_COMPATIBLE_PROVIDER,
+      scope: cacheKey,
       getCacheKey: () => cacheKey,
       detect: () => OpenAICompatibleProvider.detectEndpointModels(endpoints, (partial) => { run.partial = partial; }),
     });
