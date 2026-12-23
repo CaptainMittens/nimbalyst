@@ -8,6 +8,18 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
+// macOS can deliver fs.watch events many seconds late, or not at all, when the
+// computer is loaded. The tests send the events themselves.
+const watched = vi.hoisted(() => new Map<string, Set<() => void>>());
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const watch = (dir: string, _options: unknown, listener: () => void) => {
+    const listeners = watched.get(dir) ?? new Set();
+    watched.set(dir, listeners.add(listener));
+    return { on: () => {}, close: () => listeners.delete(listener) };
+  };
+  return { ...actual, watch, default: { ...actual, watch } };
+});
 vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [] } }));
 vi.mock('../../../utils/ipcRegistry', () => ({ safeHandle: vi.fn() }));
 vi.mock('../../../utils/logger', () => ({ logger: { main: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } }));
@@ -178,44 +190,24 @@ describe('LocalWikiService', () => {
   // after the window already read an empty snapshot.
   it('announces a wiki another process creates after an empty read, at the default or a newly configured location', async () => {
     const watching = new LocalWikiService({ broadcast, watch: true });
-    // macOS fs.watch can drop an event that lands right after the watch starts;
-    // in the app the watch is armed long before another process writes.
-    const settle = () => new Promise((resolve) => setTimeout(resolve, 150));
+    const change = (dir: string) => [...(watched.get(dir) ?? [])].forEach((listener) => listener());
     try {
       expect((await watching.snapshot(project)).exists).toBe(false);
-      await settle();
-      const root = path.join(project, 'nimbalyst-local', 'wiki');
-      await initWiki(root);
-      // Under a loaded full-suite run the event for the new folders can arrive
-      // before the project watch is live and is never delivered. Touch a file in
-      // the project folder on every poll so the watch sees a change and looks.
-      const poke = path.join(project, '.poke');
-      await vi.waitFor(
-        () => {
-          fs.writeFileSync(poke, String(Date.now()));
-          expect(broadcast).toHaveBeenCalledWith(project);
-        },
-        { timeout: 5000, interval: 200 },
-      );
-      fs.rmSync(poke, { force: true });
+      change(project);
+      expect(broadcast).not.toHaveBeenCalled();
+      await initWiki(path.join(project, 'nimbalyst-local', 'wiki'));
+      change(project);
+      expect(broadcast).toHaveBeenCalledWith(project);
       expect((await watching.snapshot(project)).exists).toBe(true);
 
       const other = fs.mkdtempSync(path.join(os.tmpdir(), 'local-wiki-service-'));
       try {
         fs.mkdirSync(path.join(other, '.nimbalyst'));
         expect((await watching.snapshot(other)).exists).toBe(false);
-        await settle();
-        // Rewrite on every poll: under a loaded full-suite run a single write can
-        // still land before the watch is live and the event is never delivered.
-        // Delivery itself can lag past 3s under that load, so wait as long as above.
-        const config = path.join(other, '.nimbalyst', 'local-wiki.json');
-        await vi.waitFor(
-          () => {
-            fs.writeFileSync(config, JSON.stringify({ location: 'docs/wiki' }));
-            expect(broadcast).toHaveBeenCalledWith(other);
-          },
-          { timeout: 5000, interval: 200 },
-        );
+        const configDir = path.join(other, '.nimbalyst');
+        fs.writeFileSync(path.join(configDir, 'local-wiki.json'), JSON.stringify({ location: 'docs/wiki' }));
+        change(configDir);
+        expect(broadcast).toHaveBeenCalledWith(other);
       } finally {
         fs.rmSync(other, { recursive: true, force: true });
       }
