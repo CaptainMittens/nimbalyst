@@ -368,7 +368,7 @@ describe('OpenAICompatibleProvider', () => {
       const NEW_URL = 'http://new.example:9000/v1';
       answerWith({ [ROUTER_URL]: ['alpha'], [LOCAL_URL]: ['old'], [`${NEW_URL}/models`]: ['fresh'] });
 
-      const answer = fetchMock.getMockImplementation()!;
+      const answer = fetchMock.getMockImplementation() as (url: string) => Promise<Response>;
       let release!: () => void;
       const held = new Promise<void>((resolve) => { release = resolve; });
       fetchMock.mockImplementation(async (url: string) => {
