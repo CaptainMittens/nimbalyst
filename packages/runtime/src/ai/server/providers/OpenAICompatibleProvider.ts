@@ -23,6 +23,7 @@ import {
   OPENAI_COMPATIBLE_PROVIDER,
   assertHttpBaseUrl,
   formatOpenAICompatibleModelId,
+  loginInUrlError,
   parseOpenAICompatibleModelId,
   resolveApiRoot,
   type ResolvedOpenAICompatibleEndpoint,
@@ -141,6 +142,8 @@ export class OpenAICompatibleProvider extends LMStudioProvider {
       );
     }
     assertHttpBaseUrl(endpoint.baseUrl, endpoint.name);
+    const loginError = loginInUrlError(endpoint.baseUrl, endpoint.name);
+    if (loginError) throw loginError;
     this.baseUrl = resolveApiRoot(endpoint.baseUrl);
     this.displayName = endpoint.name;
     this.apiKey = endpoint.apiKey || undefined;
@@ -173,6 +176,8 @@ export class OpenAICompatibleProvider extends LMStudioProvider {
     const response = await fetch(`${apiRoot}/models`, {
       headers: OpenAICompatibleProvider.headersFor(endpoint.apiKey),
       signal: AbortSignal.timeout(MODEL_LIST_TIMEOUT_MS),
+    }).catch((error) => {
+      throw loginInUrlError(endpoint.baseUrl, endpoint.name) ?? error;
     });
     if (!response.ok) {
       // A key that the endpoint rejects is the one failure that a user fixes in Settings.

@@ -82,6 +82,27 @@ export function assertHttpBaseUrl(baseUrl: string, endpointName = 'This endpoint
 }
 
 /**
+ * The error for a base URL with a login in it (`https://user:pass@host`).
+ * `fetch` always refuses such a URL, and its error text holds the whole URL.
+ *
+ * Args:
+ *   baseUrl::string
+ *     The base URL that the user typed
+ *   endpointName::string
+ *     The name that the error shows
+ *
+ * Returns:
+ *   Error | null
+ *     Null when the URL has no login or is not a URL
+ */
+export function loginInUrlError(baseUrl: string, endpointName: string): Error | null {
+  if (!URL.canParse(baseUrl.trim())) return null;
+  const { username, password } = new URL(baseUrl.trim());
+  if (!username && !password) return null;
+  return new Error(`${endpointName} has a login in its base URL. Remove the login from the URL and use the API key field.`);
+}
+
+/**
  * The API root requests are made against. A URL with a path is used as given
  * (`https://host/api/v1`, `https://host/openai/v1beta`); a bare host gets the
  * conventional `/v1` (`http://localhost:11434` -> `http://localhost:11434/v1`).

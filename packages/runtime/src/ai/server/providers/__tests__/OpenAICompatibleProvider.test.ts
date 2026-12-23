@@ -137,6 +137,20 @@ describe('OpenAICompatibleProvider', () => {
     expect(fetchMock.mock.calls.every((c) => /^https?:/.test(c[0] as string))).toBe(true);
   });
 
+  // The real `fetch` refuses an address with a login, and its error text holds the whole address.
+  it('says where the key goes, without the login, when a base URL has a login in it', async () => {
+    vi.unstubAllGlobals();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    endpoints = { ep_login: { id: 'ep_login', name: 'Private', baseUrl: 'https://user:secret-pass@example.invalid/v1' } };
+    const refusal = 'Private has a login in its base URL. Remove the login from the URL and use the API key field.';
+
+    await expect(OpenAICompatibleProvider.fetchEndpointModelIds(endpoints.ep_login)).rejects.toThrow(refusal);
+    await expect(createProvider('ep_login/m')).rejects.toThrow(refusal);
+    await OpenAICompatibleProvider.listModels();
+    expect(JSON.stringify(warn.mock.calls)).toContain(refusal);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-pass');
+  });
+
   it('lists each endpoint models plus manual ids, keeping manual ids when listing fails', async () => {
     fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
       if (url === 'https://router.example/api/v1/models') {
