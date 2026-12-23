@@ -43,15 +43,29 @@ export function claudeRowIdFor(provider: ClaudeDetectorOptions['provider'], valu
 /** The values that Claude Code itself reads as "on" in a flag such as `CLAUDE_CODE_USE_BEDROCK`. */
 const CLAUDE_FLAG_ON = /^(?:1|true|yes|on)$/i;
 
+/** The flags that make Claude Code ask another service than the Anthropic API, and the name of each service in the key. */
+const CLAUDE_SERVICE_FLAGS: readonly (readonly [flag: string, name: string])[] = [
+  ['CLAUDE_CODE_USE_BEDROCK', 'bedrock'],
+  ['CLAUDE_CODE_USE_VERTEX', 'vertex'],
+  ['CLAUDE_CODE_USE_FOUNDRY', 'foundry'],
+  ['CLAUDE_CODE_USE_ANTHROPIC_AWS', 'anthropic-aws'],
+  ['CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'anthropic-google-cloud'],
+  ['CLAUDE_CODE_USE_MANTLE', 'mantle'],
+];
+
 function gatewayHost(baseUrl: string): string {
   try { return new URL(baseUrl).host; }
   catch { return ''; }
 }
 
-/** Names who serves the models, so a saved list from one backend is not served for another. */
+/**
+ * Names who serves the models, so a saved list from one backend is not served for another.
+ * Claude Code decides which service wins when more than one flag is on, so the name holds
+ * all of them.
+ */
 function envProviderOf(env: ClaudeDetectorOptions['env']): string {
-  if (CLAUDE_FLAG_ON.test(env.CLAUDE_CODE_USE_BEDROCK ?? '')) return 'bedrock';
-  if (CLAUDE_FLAG_ON.test(env.CLAUDE_CODE_USE_VERTEX ?? '')) return 'vertex';
+  const services = CLAUDE_SERVICE_FLAGS.filter(([flag]) => CLAUDE_FLAG_ON.test(env[flag] ?? '')).map(([, name]) => name);
+  if (services.length > 0) return services.join('+');
   // Only the host: the path and the login details of the URL stay out of the key.
   return env.ANTHROPIC_BASE_URL ? `gateway:${gatewayHost(env.ANTHROPIC_BASE_URL)}` : 'first-party';
 }

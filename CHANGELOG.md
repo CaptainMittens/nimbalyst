@@ -34,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The OpenCode model status says that the check failed when the OpenCode server does not start; before, it could still say the list was up to date
 - Two LM Studio addresses, or a custom endpoint whose address you change during a check, each get their own model list; before, one could show the models of the other
 - A loaded LM Studio model shows the context size it runs with instead of always 4,096 tokens, and other LM Studio models show no size
+- Claude Agent setups on Microsoft Foundry, Claude on AWS, Claude on Google Cloud and Mantle each keep their own saved model list; before, one could show the models of another
+- A Gemini tool that cannot start shows the real error in the model status; before, it asked you to sign in
+- Settings of an extension agent with a dot in its id are saved, so its models in use stay in the picker and new models carry the New tag
+- Sending a message with a version-free model such as "GPT Sol" no longer makes the next model picker ask the provider again
+- Extensions that use LM Studio now reach it at the address in Settings
 - Questions from OpenCode show their answer card in the correct chat, also when more than one OpenCode chat runs in the same project, and stay open for longer than one minute
 - A Claude chat that you stop while it asks for permission no longer keeps the "waiting for input" status
 - An older (SSE) remote MCP server that never answers no longer keeps an agent waiting without end: the connection attempt stops after 30 seconds
