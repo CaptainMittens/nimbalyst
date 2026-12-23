@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A running Super Loop shows as running in the sidebar, its first pass opens at once, and the Loop Progress panel follows each pass
 - A login typed into the address of an OpenAI-compatible server no longer shows in error texts and logs; the error says to use the API key field
 - The OpenCode model status says that the check failed when the OpenCode server does not start; before, it could still say the list was up to date
+- Two LM Studio addresses, or a custom endpoint whose address you change during a check, each get their own model list; before, one could show the models of the other
+- A loaded LM Studio model shows the context size it runs with instead of always 4,096 tokens, and other LM Studio models show no size
 - Questions from OpenCode show their answer card in the correct chat, also when more than one OpenCode chat runs in the same project, and stay open for longer than one minute
 - A Claude chat that you stop while it asks for permission no longer keeps the "waiting for input" status
 - An older (SSE) remote MCP server that never answers no longer keeps an agent waiting without end: the connection attempt stops after 30 seconds

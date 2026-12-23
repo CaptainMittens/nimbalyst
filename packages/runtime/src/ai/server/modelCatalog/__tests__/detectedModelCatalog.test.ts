@@ -346,6 +346,38 @@ describe('one run per provider', () => {
     expect(s.detect).toHaveBeenCalledTimes(1);
     expect(second).toBe(first);
   });
+
+  it('checks a second address after the first one ends, and each caller gets its own list', async () => {
+    let answer!: (models: DetectedModelRecord[]) => void;
+    const pending = new Promise<DetectedModelRecord[]>((resolve) => { answer = resolve; });
+    const one = { ...source(() => pending, 'one'), scope: 'one' };
+    const two = { ...source([rec(OPUS_5)], 'two'), scope: 'two' };
+
+    const first = runDetection(one, T0);
+    const second = runDetection(two, T0);
+    const joined = runDetection(two, T0);
+    await settle();
+    expect(two.detect).not.toHaveBeenCalled();
+    answer([rec(OPUS)]);
+
+    expect(idsOf((await first).state.models)).toEqual([OPUS]);
+    expect(idsOf((await second).state.models)).toEqual([OPUS_5]);
+    expect(await joined).toBe(await second);
+    expect(two.detect).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a click on a second address while the first one runs with auto-check off', async () => {
+    configure({ autoCheck: false });
+    const one = { ...source([rec(OPUS)], 'one'), scope: 'one' };
+    const two = { ...source([rec(OPUS_5)], 'two'), scope: 'two' };
+
+    const first = runDetection(one, T0, { explicit: true });
+    requestExplicitCheck('claude-code');
+    const second = runDetection(two, T0);
+
+    await first;
+    expect(idsOf((await second).state.models)).toEqual([OPUS_5]);
+  });
 });
 
 describe('failures', () => {

@@ -778,7 +778,7 @@ describe('LM Studio catalog', () => {
   const fetchMock = vi.fn();
   const saveList = vi.fn<(record: SavedModelList) => void>();
   const record = (id: string, displayName: string): DetectedModelRecord => ({ rowId: `lmstudio:${id}`, model: id, displayName });
-  const row = (id: string, name: string): AIModel => ({ id: `lmstudio:${id}`, name, provider: 'lmstudio', maxTokens: 4096, contextWindow: 4096 });
+  const row = (id: string, name: string): AIModel => ({ id: `lmstudio:${id}`, name, provider: 'lmstudio', maxTokens: 4096 });
   const savedList = (models: DetectedModelRecord[], cacheKey = BASE_URL): SavedModelList =>
     ({ version: 1, provider: 'lmstudio', cacheKey, refreshedAt: Date.now() - 1000, models });
   const saved = record('saved-model', 'Saved Model');
@@ -864,7 +864,7 @@ describe('LM Studio catalog', () => {
     ['an HTTP error', 'check-failed', 'LM Studio returned 500',
       () => { fetchMock.mockResolvedValue(new Response('no', { status: 500 })); }],
     ['a reply that is not a model list', 'check-failed', 'LM Studio returned a model list that the app cannot read',
-      () => { fetchMock.mockResolvedValue(new Response(JSON.stringify({ error: 'no' }), { status: 200 })); }],
+      () => { fetchMock.mockImplementation(async () => new Response(JSON.stringify({ error: 'no' }), { status: 200 })); }],
     ['a list with no models', 'check-failed', 'The tool listed no models',
       () => { serverLists(); }],
   ])('keeps the saved list and reports %s', async (_label, state, message, failWith) => {
@@ -905,7 +905,48 @@ describe('LM Studio catalog', () => {
     requestExplicitCheck('lmstudio');
 
     expect(await LMStudioProvider.getModels(BASE_URL)).toEqual([row('llama-3-8b', 'Llama 3 8b')]);
-    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('gives a loaded model the context size it runs with, and leaves the size of the others unknown', async () => {
+    // The shape of `GET /api/v1/models` in the LM Studio docs.
+    const native = { models: [
+      { key: 'google/gemma-4', max_context_length: 262144, loaded_instances: [{ id: 'gemma-long', config: { context_length: 32768 } }] },
+      { key: 'deepseek-r1', max_context_length: 131072, loaded_instances: [] },
+    ] };
+    const listed = { data: [{ id: 'gemma-long' }, { id: 'google/gemma-4' }, { id: 'deepseek-r1' }] };
+    fetchMock.mockImplementation(async (url: string) =>
+      new Response(JSON.stringify(url === `${BASE_URL}/api/v1/models` ? native : listed), { status: 200 }));
+
+    const sizes = (rows: AIModel[]) => Object.fromEntries(rows.map((model) => [model.id, model.contextWindow]));
+    const expected = { 'lmstudio:gemma-long': 32768, 'lmstudio:google/gemma-4': 32768, 'lmstudio:deepseek-r1': undefined };
+
+    expect(sizes(await LMStudioProvider.getModels(BASE_URL))).toEqual(expected);
+    expect(sizes(LMStudioProvider.getKnownModels())).toEqual(expected);
+  });
+
+  it.each([
+    ['fails', () => Promise.reject(connectionRefused())],
+    ['answers with an error status', async () => new Response('no', { status: 404 })],
+    ['answers with something else', async () => new Response(JSON.stringify({ models: [null, { loaded_instances: [{ id: 'llama-3-8b' }] }] }), { status: 200 })],
+  ])('lists the models without sizes when the size request %s', async (_label, sizeReply) => {
+    fetchMock.mockImplementation((url: string) => url.endsWith('/api/v1/models')
+      ? sizeReply()
+      : Promise.resolve(new Response(JSON.stringify({ data: [{ id: 'llama-3-8b' }] }), { status: 200 })));
+
+    expect(await LMStudioProvider.getModels(BASE_URL)).toEqual([row('llama-3-8b', 'Llama 3 8b')]);
+    expect(getCatalogState('lmstudio').status.state).toBe('up-to-date');
+  });
+
+  it('gives each of two addresses that are read at once its own list', async () => {
+    const OTHER_URL = 'http://host.example:5678';
+    fetchMock.mockImplementation(async (url: string) =>
+      new Response(JSON.stringify({ data: [{ id: url.startsWith(OTHER_URL) ? 'model-b' : 'model-a' }] }), { status: 200 }));
+
+    const [here, there] = await Promise.all([LMStudioProvider.getModels(BASE_URL), LMStudioProvider.getModels(OTHER_URL)]);
+
+    expect(here.map((model) => model.id)).toEqual(['lmstudio:model-a']);
+    expect(there.map((model) => model.id)).toEqual(['lmstudio:model-b']);
   });
 
   it('reads the URL that the registry passes', async () => {
@@ -1038,7 +1079,7 @@ describe('ModelRegistry.getKnownModels', () => {
 
     saveList('lmstudio', [record('lmstudio:llama-3-8b', { displayName: 'Llama 3 8b' })]);
     expect(await ModelRegistry.getKnownModels('lmstudio')).toEqual([
-      { id: 'lmstudio:llama-3-8b', name: 'Llama 3 8b', provider: 'lmstudio', maxTokens: 4096, contextWindow: 4096 },
+      { id: 'lmstudio:llama-3-8b', name: 'Llama 3 8b', provider: 'lmstudio', maxTokens: 4096 },
     ]);
     startedNothing();
   });
