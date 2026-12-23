@@ -43,6 +43,7 @@ const PROVIDER = 'acme-agent';
 let autoCheck = true;
 const saveList = vi.fn();
 const onListChanged = vi.fn();
+const onStatusChanged = vi.fn();
 
 /**
  * The copies of the module that the fake host holds, one for each workspace, in the order of its
@@ -91,6 +92,7 @@ beforeEach(() => {
   host.list.mockImplementation(() => copies.map(moduleHandle));
   saveList.mockReset();
   onListChanged.mockReset();
+  onStatusChanged.mockReset();
   resetDetectedModelCatalogForTests();
   configureDetectedModelCatalog({
     persistence: { loadAll: () => ({ lists: [], firstSeen: [] }), saveList, saveFirstSeen: vi.fn() },
@@ -98,7 +100,7 @@ beforeEach(() => {
     isAutoCheckEnabled: () => autoCheck,
     onNewModels: vi.fn(),
     onListChanged,
-    onStatusChanged: vi.fn(),
+    onStatusChanged,
   });
   getAgentProviderRegistry().__resetForTests();
   installExtensionAgentBridge({ resolveActiveWorkspacePath: () => '/workspace' });
@@ -585,6 +587,21 @@ describe('when an extension agent becomes active', () => {
     expect(getCatalogState(PROVIDER).models).toEqual([
       { rowId: 'acme-agent:alpha', model: 'alpha', displayName: 'Alpha' },
     ]);
+  });
+
+  it('announces the agent while auto-check is off, when the registry already says that it runs', async () => {
+    autoCheck = false;
+    registerAgent('registered');
+    const announced: (string | undefined)[] = [];
+    onStatusChanged.mockImplementation(() => {
+      announced.push(getAgentProviderRegistry().get(EXTENSION, PROVIDER)?.status);
+    });
+
+    await initialize();
+    await settle();
+
+    expect(onStatusChanged).toHaveBeenCalledWith(PROVIDER);
+    expect(announced).toEqual(['active']);
   });
 
   it('starts no check and registers no source for a static agent', async () => {

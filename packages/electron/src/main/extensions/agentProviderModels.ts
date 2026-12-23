@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { AiAgentProviderModel } from '@nimbalyst/extension-sdk';
 import {
+  announceSourceReady,
   getCatalogState,
   registerDetectionSource,
   requestBackgroundCheck,
@@ -130,5 +131,6 @@ export function registerAgentProviderModelSource(
       detect: () => detectModels(current, bridge),
     };
   });
+  announceSourceReady(providerId);
   requestBackgroundCheck(providerId, 0);
 }

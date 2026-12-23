@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- **Settings → All models** shows the **Check** button of an extension agent as soon as the agent starts, and only for an agent that lists its own models
 - A form that you answer on the desktop and the phone at the same moment now starts one reply from the agent, not two
 - An answer you give to a Claude question before you allow the question tool now reaches the agent, which no longer waits without end
 - Super Loop runs its passes again; before, a new loop started and then did nothing

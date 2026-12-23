@@ -9,7 +9,7 @@ import type { ModelSourceStatus } from '@nimbalyst/runtime/ai/server/modelCatalo
 
 import { AllModelsPanel } from '../AllModelsPanel';
 import { registerSettingsChangeListener } from '../../../../store/atoms/settingAtomFamily';
-import { modelCatalogChangeAtom } from '../../../../store/atoms/modelCatalogAtoms';
+import { modelCatalogChangeAtom, modelSourceStatusChangeAtom } from '../../../../store/atoms/modelCatalogAtoms';
 
 const MINUTE = 60_000;
 
@@ -55,6 +55,8 @@ interface World {
   extensions: Record<string, string>;
   /** The registry status of each extension agent. An agent that is not named here is `registered`. */
   registry: Record<string, string>;
+  /** The agents whose manifest holds their models. Every other agent lists its own models. */
+  staticAgents: string[];
   statuses: ModelSourceStatus[];
   /** The rows that `ai:getAllModels` returns, by provider. */
   listed: Record<string, ReturnType<typeof listedRows>>;
@@ -69,6 +71,7 @@ function installApi(initial: Partial<World> = {}) {
     on: ['claude-code'],
     extensions: {},
     registry: {},
+    staticAgents: [],
     statuses: [],
     listed: {},
     gates: {},
@@ -90,6 +93,7 @@ function installApi(initial: Partial<World> = {}) {
           name,
           status: world.registry[id] ?? 'registered',
           models: [],
+          listsOwnModels: !world.staticAgents.includes(id),
         })),
       };
     }
@@ -490,6 +494,21 @@ describe('AllModelsPanel: the summary and the rows', () => {
 });
 
 describe('AllModelsPanel: reading the rows again', () => {
+  it('gives no check button to an agent that runs with a saved list but reads its models from the manifest', async () => {
+    installApi({
+      on: [],
+      extensions: { 'acme-agent': 'Acme Agent' },
+      registry: { 'acme-agent': 'active' },
+      staticAgents: ['acme-agent'],
+      statuses: [status('acme-agent', { state: 'saved-list', origin: 'saved' })],
+    });
+    renderPanel();
+    await tableReady();
+
+    expect(rowCheckButton('acme-agent')).toBeNull();
+    expect(rowOf('acme-agent').textContent).toContain("Read from the extension's manifest");
+  });
+
   it('after Check all now, reads the statuses and the model counts again, and never asks for a fresh read', async () => {
     const api = installApi({
       on: ['claude-code', 'openai-codex'],
@@ -624,6 +643,25 @@ describe('AllModelsPanel: reading the rows again', () => {
     expect(countOf('claude-code')).toBe('6');
     expect(rowCheckButton('acme-agent')).not.toBeNull();
     expect(errors).toHaveBeenCalled();
+  });
+
+  it('gives an agent its check button when the agent starts while the page is open', async () => {
+    const api = installApi({
+      on: [],
+      extensions: { 'acme-agent': 'Acme Agent' },
+      registry: { 'acme-agent': 'registered' },
+      statuses: [status('acme-agent', { state: 'saved-list', origin: 'saved' })],
+    });
+    const { store } = renderPanel();
+    await tableReady();
+    expect(rowCheckButton('acme-agent')).toBeNull();
+
+    api.world.registry['acme-agent'] = 'active';
+    act(() => {
+      store.set(modelSourceStatusChangeAtom, { version: 1, provider: 'acme-agent' });
+    });
+
+    await waitFor(() => expect(rowCheckButton('acme-agent')).not.toBeNull());
   });
 
   it('reads the model counts again, without a fresh read, when main announces a catalog change', async () => {

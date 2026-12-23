@@ -18,6 +18,7 @@ import {
   type SettingsDestination,
   type SettingsScope,
 } from './settingsRoutes';
+import { readAgentProviders, type AgentProviderListing } from './readAgentProviders';
 import {
   ExtensionSettingsRoutePanel,
   toSettingsRoute,
@@ -320,19 +321,11 @@ export function SettingsView({
   // Extension-contributed agent providers (id, owning extension, live status,
   // static model list) so the provider settings page can render the extension's
   // own panel component (e.g. Gemini Antigravity) wired like a built-in panel.
-  const [extAgentProviders, setExtAgentProviders] = useState<
-    Array<{ id: string; extensionId: string; name: string; status: string; models?: Array<{ id: string; name: string }> }>
-  >([]);
-  const refreshExtAgentProviders = useCallback(() => {
-    const invoke = window.electronAPI?.invoke;
-    if (!invoke) return;
-    invoke('agent-providers:list')
-      .then((res: { success?: boolean; data?: Array<{ id: string; extensionId: string; name: string; status: string; models?: Array<{ id: string; name: string }> }> }) => {
-        if (res?.success && Array.isArray(res.data)) setExtAgentProviders(res.data);
-      })
-      .catch(() => { /* registry unavailable; static fallback panel is used */ });
+  const [extAgentProviders, setExtAgentProviders] = useState<AgentProviderListing[]>([]);
+  useEffect(() => {
+    // A read that fails leaves the list empty, and the static fallback panel is used.
+    void readAgentProviders().then((agents) => { if (agents) setExtAgentProviders(agents); });
   }, []);
-  useEffect(() => { refreshExtAgentProviders(); }, [refreshExtAgentProviders]);
   const [scope, setScope] = useState<SettingsScope>(initialDestination?.scope ?? normalizedInitialScope);
   const [projectTarget, setProjectTarget] = useState<ProjectSettingsTarget | undefined>(
     requestedDestination?.scope === 'project'

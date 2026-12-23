@@ -1297,6 +1297,7 @@ export function registerExtensionHandlers(): void {
           name: entry.contribution.displayName || entry.contributionId,
           icon: entry.contribution.icon,
           status: entry.status,
+          listsOwnModels: entry.contribution.modelDiscovery === 'dynamic',
           models: getAgentProviderModels(entry).map((m) => ({ id: m.id, name: m.name })),
         }));
       return { success: true, data };
