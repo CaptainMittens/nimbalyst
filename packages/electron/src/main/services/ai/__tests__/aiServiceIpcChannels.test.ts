@@ -24,12 +24,12 @@ import { app, dialog } from 'electron';
 
 // vi.mock factories are hoisted above module-level consts, so the collector
 // array has to be hoisted with them.
-const { registered, handlers, pushChange, getProvider, senderWindow, readCatalog, listKeyModels } = vi.hoisted(() => ({
+const { registered, handlers, pushChange, getProvider, senderWindow, readCatalog, listKeyModels, createProvider } = vi.hoisted(() => ({
   registered: [] as string[], handlers: new Map<string, (...args: any[]) => any>(),
   pushChange: vi.fn(), getProvider: vi.fn(),
   senderWindow: { isDestroyed: () => false, webContents: { mainFrame: {} } },
   // What the handlers that import the runtime barrel call: the registry read and the raw OpenAI list.
-  readCatalog: vi.fn(), listKeyModels: vi.fn(),
+  readCatalog: vi.fn(), listKeyModels: vi.fn(), createProvider: vi.fn(),
 }));
 vi.mock('electron', async () => ({
   safeStorage: {
@@ -71,7 +71,7 @@ vi.mock('@nimbalyst/runtime/ai/server', () => ({
   OpenAICodexProvider: { normalizeModelSelection: (id: string) => id },
   ModelRegistry: { getModelsForProvider: readCatalog },
   listOpenAIChatModelsForKey: listKeyModels,
-  ProviderFactory: { getProvider },
+  ProviderFactory: { getProvider, createProvider },
   SessionManager: class {},
   isAskUserQuestionProvider: () => false,
 }));
@@ -356,6 +356,29 @@ describe('AIService IPC registrars', () => {
       windowStates.delete(1);
       catalog.mockRestore();
     }
+  });
+
+  it.each([
+    ['the address in the LM Studio settings', { baseUrl: 'http://lm.test:1' }, 'http://lm.test:1'],
+    ['the default address when the settings have none', {}, LMSTUDIO_DEFAULT_BASE_URL],
+  ])('lists and runs LM Studio models for extensions at %s', async (_name, lmstudio, address) => {
+    vi.spyOn(getProviderCredentials(), 'availableKeys').mockReturnValue({});
+    readCatalog.mockReset().mockResolvedValue([{ id: 'lmstudio:local', provider: 'lmstudio', name: 'Local' }]);
+    const initialize = vi.fn().mockRejectedValue(new Error('stop here'));
+    createProvider.mockReturnValue({ initialize });
+    registerExtensionChatHandlers({
+      getNormalizedProviderSettings: () => ({ claude: { enabled: false }, openai: { enabled: false }, lmstudio }),
+      getSettingsStore: () => ({ get: (_key: string, fallback: unknown) => fallback }),
+      isProviderEnabledForWorkspace: () => true, getApiKeyForProvider: () => 'not-required',
+    } as unknown as AIServiceContext);
+
+    expect(await handlers.get('extensions:ai-list-models')!({})).toEqual([{ id: 'lmstudio:local', provider: 'lmstudio', name: 'Local' }]);
+    expect(readCatalog.mock.calls).toEqual([['lmstudio', undefined, undefined, address]]);
+
+    await expect(handlers.get('extensions:ai-chat-completion')!({}, {
+      model: 'lmstudio:local', messages: [{ role: 'user', content: 'Hi' }],
+    })).rejects.toThrow('stop here');
+    expect(initialize).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: address }));
   });
 
   for (const [name, register] of Object.entries(REGISTRARS)) {

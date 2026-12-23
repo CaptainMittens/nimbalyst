@@ -72,16 +72,18 @@ const AGY_PROBE_TIMEOUT_MS = 15_000;
  * implementation bypasses test spies on `execFile`. Provider API keys are
  * scrubbed from the final map, as on agy's catalog and ACP launch paths.
  */
-function runAgy(cli: string, args: string[], env: Record<string, string>): Promise<{ stdout: string; exitCode: number }> {
+function runAgy(cli: string, args: string[], env: Record<string, string>): Promise<{ stdout: string; exitCode: number; failure?: Error }> {
   return new Promise(resolve => {
     try {
       execFile(cli, args, { env: scrubProviderApiKeys({ ...process.env, ...env }), timeout: AGY_PROBE_TIMEOUT_MS, windowsHide: true, maxBuffer: 1024 * 1024 },
         (error, stdout) => {
-          const code = error ? (typeof (error as { code?: unknown }).code === 'number' ? (error as { code: number }).code : -1) : 0;
-          resolve({ stdout: String(stdout ?? ''), exitCode: code });
+          const code = (error as { code?: unknown } | null)?.code;
+          // Only an exit of agy itself has a number as its code.
+          if (error && typeof code !== 'number') resolve({ stdout: String(stdout ?? ''), exitCode: -1, failure: error });
+          else resolve({ stdout: String(stdout ?? ''), exitCode: typeof code === 'number' ? code : 0 });
         });
-    } catch {
-      resolve({ stdout: '', exitCode: -1 });
+    } catch (error) {
+      resolve({ stdout: '', exitCode: -1, failure: error instanceof Error ? error : new Error(String(error)) });
     }
   });
 }
@@ -361,11 +363,16 @@ export class GeminiCodingAgentProvider extends BaseAgentProvider {
     return exitCode === 0 ? parseAgyUsageJson(stdout) : null;
   }
 
-  /** Sign-in state from `agy login --status`; signed out when agy is missing. */
+  /**
+   * Sign-in state from `agy login --status`; signed out when agy is missing.
+   * Throws when agy cannot start or does not answer in time, because the state
+   * is then not known.
+   */
   static async readLoginStatus(): Promise<AgyLoginStatus> {
     const cli = this.cliPath();
     if (!cli) return { signedIn: false };
-    const { stdout, exitCode } = await runAgy(cli, ['login', '--status'], this.childEnvironment());
+    const { stdout, exitCode, failure } = await runAgy(cli, ['login', '--status'], this.childEnvironment());
+    if (failure) throw failure;
     return parseAgyLoginStatus(stdout, exitCode);
   }
 

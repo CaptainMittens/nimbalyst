@@ -8,7 +8,9 @@ import {
 } from '@nimbalyst/runtime/ai/server/modelCatalog/detectedModelCatalog';
 import type { AIProviderType } from '@nimbalyst/runtime/ai/server/types';
 import { getAgentProviderRegistry } from '../../../extensions/AgentProviderRegistry';
+import { getProviderCredentials } from '../../credentials/providerCredentials';
 import { listEnabledModels, readKnownProviderModels, readProviderModels } from '../enabledModelCatalog';
+import { resolveModelForRun } from '../resolveModelForRun';
 
 // Grok Build, Cursor Agent and Antigravity ask the machine whether their tool is installed,
 // unless the settings say so. No provider in these tests leaves its setting open.
@@ -224,6 +226,38 @@ describe('readKnownProviderModels', () => {
 
     expect(models.map(model => model.id)).toEqual(['claude-code:model']);
     expect(asked('claude-code')).toEqual([['claude-code', '/project', undefined, undefined]]);
+  });
+});
+
+describe('resolveModelForRun', () => {
+  const run = (provider: AIProviderType, model: string, runKey: (workspacePath?: string) => string | undefined) =>
+    resolveModelForRun({
+      getNormalizedProviderSettings: () => ({ [provider]: { enabled: true } }),
+      getApiKeyForProvider: (_provider, workspacePath) => runKey(workspacePath),
+    }, provider, model, '/project');
+
+  beforeEach(() => {
+    vi.spyOn(getProviderCredentials(), 'availableKeys').mockReturnValue(globalKeys);
+    vendor.mockImplementation(async (provider: string) => [{ id: `${provider}:gpt-6-sol`, name: 'Sol', provider }]);
+  });
+
+  // Codex looks up its run key under another name than the picker does, so the two keys differ.
+  it('shares the list of the picker, so a run between two picker reads asks the vendor once', async () => {
+    const pick = () => listEnabledModels({ providerSettings: { 'openai-codex': { enabled: true } }, apiKeys: globalKeys });
+
+    await pick();
+    const resolved = await run('openai-codex', 'openai-codex:gpt-sol', () => undefined);
+    await pick();
+
+    expect(resolved).toBe('openai-codex:gpt-6-sol');
+    expect(asked('openai-codex')).toHaveLength(1);
+  });
+
+  it('keeps the key of the project, because that account can offer other models', async () => {
+    const resolved = await run('openai', 'openai:gpt-sol', workspacePath => (workspacePath ? 'sk-project' : 'sk-openai-global'));
+
+    expect(resolved).toBe('openai:gpt-6-sol');
+    expect(asked('openai')).toEqual([['openai', '/project', 'sk-project', undefined]]);
   });
 });
 

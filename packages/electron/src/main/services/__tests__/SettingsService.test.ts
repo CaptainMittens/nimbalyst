@@ -372,6 +372,24 @@ describe('SettingsService', () => {
     expect(onDisk.providerSettings['antigravity-gemini-agent']).toMatchObject({ enabled: true });
   });
 
+  it('saves an extension agent whose id has a dot under that id, not as nested settings', async () => {
+    const { getSettingsService, isSettingKey } = await import('../SettingsService');
+    const svc = getSettingsService();
+    const key = 'ai.provider.acme.agent';
+
+    expect(isSettingKey(key)).toBe(true);
+    svc.set(key as any, { enabled: true, models: ['acme.agent:one'] } as any);
+    expect(svc.get(key as any)).toMatchObject({ enabled: true, models: ['acme.agent:one'] });
+
+    // The rest of the app reads the whole `providerSettings` object by agent id.
+    const onDisk = JSON.parse(fs.readFileSync(path.join(tmpDir, 'ai-settings.json'), 'utf8'));
+    expect(onDisk.providerSettings['acme.agent']).toMatchObject({ enabled: true });
+    expect(onDisk.providerSettings).not.toHaveProperty(['acme']);
+
+    svc.delete(key as any);
+    expect(svc.get(key as any)).toMatchObject({ enabled: false });
+  });
+
   it('rejects provider-config credential writes without echoing the secret', async () => {
     const { getSettingsService } = await import('../SettingsService');
     const svc = getSettingsService();

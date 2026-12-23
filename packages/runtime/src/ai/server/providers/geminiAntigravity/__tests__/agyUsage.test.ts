@@ -87,4 +87,25 @@ describe('agy probes', () => {
       expect(options.env).toMatchObject({ KEEP_ME: '1', PATH: '/usr/bin' });
     }
   });
+
+  it('reads an agy that answers with an error exit as signed out', async () => {
+    vi.spyOn(GeminiCodingAgentProvider, 'cliPath').mockReturnValue('/usr/local/bin/agy');
+    execFileMock.mockImplementation((_cli, _args, _options, callback) => {
+      callback(Object.assign(new Error('Command failed'), { code: 1 }), 'Not signed in.', '');
+    });
+
+    expect(await GeminiCodingAgentProvider.readLoginStatus()).toEqual({ signedIn: false });
+  });
+
+  it.each([
+    ['cannot start', { code: 'EACCES' }],
+    ['does not answer in time', { code: null, killed: true, signal: 'SIGTERM' }],
+  ])('reports a failed login probe, not a signed-out account, when agy %s', async (_name, details) => {
+    vi.spyOn(GeminiCodingAgentProvider, 'cliPath').mockReturnValue('/usr/local/bin/agy');
+    execFileMock.mockImplementation((_cli, _args, _options, callback) => {
+      callback(Object.assign(new Error('spawn failed'), details), '', '');
+    });
+
+    await expect(GeminiCodingAgentProvider.readLoginStatus()).rejects.toThrow('spawn failed');
+  });
 });

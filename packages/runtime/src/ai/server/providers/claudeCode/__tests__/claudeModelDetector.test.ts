@@ -262,6 +262,11 @@ it.each([
   [{ CLAUDE_CODE_USE_BEDROCK: 'true' }, 'bedrock'],
   [{ CLAUDE_CODE_USE_BEDROCK: '0' }, 'first-party'],
   [{ CLAUDE_CODE_USE_VERTEX: '1' }, 'vertex'],
+  [{ CLAUDE_CODE_USE_FOUNDRY: '1' }, 'foundry'],
+  [{ CLAUDE_CODE_USE_ANTHROPIC_AWS: '1' }, 'anthropic-aws'],
+  [{ CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: '1' }, 'anthropic-google-cloud'],
+  [{ CLAUDE_CODE_USE_MANTLE: '1' }, 'mantle'],
+  [{ CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_USE_MANTLE: '1' }, 'bedrock+mantle'],
   [{ ANTHROPIC_BASE_URL: 'https://user:pass@gateway.example.com:8443/v1?token=secret' }, 'gateway:gateway.example.com:8443'],
   [{ ANTHROPIC_BASE_URL: 'not a url' }, 'gateway:'],
 ])('names the provider behind the env %j as %s', (env, provider) => {

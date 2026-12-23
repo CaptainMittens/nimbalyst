@@ -412,13 +412,14 @@ export const SETTING_KEYS = Object.keys(SETTINGS_REGISTRY) as SettingKey[];
  * static registry. Rejecting them made the provider look configurable while
  * every save threw "Unknown setting key" (issue #803 / NIM-1581).
  *
- * We accept any well-formed single-segment id under these two namespaces and
- * synthesize a descriptor that maps to the same on-disk shape as the built-ins
+ * We accept any well-formed id under these two namespaces and synthesize a
+ * descriptor that maps to the same on-disk shape as the built-ins
  * (`providerSettings.<id>` / `apiKeys.<id>`). The value is still Zod-validated,
  * so this is a scoped namespace, not a blanket bypass. The `<id>` charset is
- * kept conservative (dot-free) so a key stays a single storage segment.
+ * kept conservative. A provider id may hold dots (`acme.agent`); the path
+ * escapes them, because the store reads a plain dot as a nested object.
  */
-const DYNAMIC_PROVIDER_KEY = /^ai\.provider\.[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
+const DYNAMIC_PROVIDER_KEY = /^ai\.provider\.[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const DYNAMIC_API_KEY = /^ai\.apiKey\.[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
 
 function dynamicDescriptor(key: string): SettingDescriptor<z.ZodTypeAny> | undefined {
@@ -426,7 +427,7 @@ function dynamicDescriptor(key: string): SettingDescriptor<z.ZodTypeAny> | undef
     const id = key.slice('ai.provider.'.length);
     return setting(
       ProviderConfigSchema,
-      { store: 'ai-settings', path: `providerSettings.${id}` },
+      { store: 'ai-settings', path: `providerSettings.${id.replaceAll('.', '\\.')}` },
       { enabled: false, testStatus: 'idle' },
     );
   }

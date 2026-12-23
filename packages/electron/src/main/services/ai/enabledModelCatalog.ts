@@ -88,23 +88,28 @@ export function registryModelsConfig(
 /**
  * The models of one provider, read the way `listEnabledModels` reads them. This read can
  * wait for a model check of the vendor, so code on the path of a message must not use it:
- * that code uses `readKnownProviderModels`. Do not read the registry with the key of a run:
- * that key is not the key of the pickers. A project key replaces the global key, and
- * LM Studio, OpenAI-compatible endpoints and Antigravity get the text "not-required". A
- * read with that key replaces the picker's cache slot. This function does not look at the
- * enabled flag: it reads a provider that the user turned off.
+ * that code uses `readKnownProviderModels`. The one exception is `resolveModelForRun`: a
+ * run of a model family needs the newest list, so it waits (`awaitRefresh`). Do not read
+ * the registry with the key of a run: that key is not the key of the pickers. A project
+ * key replaces the global key, and LM Studio, OpenAI-compatible endpoints and Antigravity
+ * get the text "not-required". A read with that key replaces the picker's cache slot. This
+ * function does not look at the enabled flag: it reads a provider that the user turned
+ * off.
  */
 export function readProviderModels(options: {
   provider: AIProviderType;
   providerSettings: ProviderSettings;
   apiKeys: Record<string, unknown>;
   workspacePath?: string;
+  /** Wait for the new list when the cached one is too old, instead of the old list now. */
+  awaitRefresh?: boolean;
 }): Promise<AIModel[]> {
-  const { provider, providerSettings, apiKeys, workspacePath } = options;
+  const { provider, providerSettings, apiKeys, workspacePath, awaitRefresh } = options;
   return ModelRegistry.getAllModels(
     registryModelsConfig(providerSettings, apiKeys),
     workspacePath,
     new Set([provider]),
+    { awaitRefresh },
   );
 }
 

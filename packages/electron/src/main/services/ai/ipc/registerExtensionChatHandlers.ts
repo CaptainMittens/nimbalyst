@@ -11,7 +11,7 @@ import { extensionPromptRequiresConfiguredApiKey, extractModelForProvider, safeS
 import { getLocalHostDeviceId, stampSessionHost } from '.././sessionHostAttribution';
 import { type AIServiceContext } from './AIServiceContext';
 import { resolveModelForRun } from '../resolveModelForRun';
-import { readKnownProviderModels } from '../enabledModelCatalog';
+import { readKnownProviderModels, registryModelsConfig } from '../enabledModelCatalog';
 import { withModelFamilies } from '@nimbalyst/runtime/ai/modelFamilies';
 import { isModelEnabled } from '../modelEnablementFilter';
 import { AIProvider, ModelRegistry, ProviderFactory } from '@nimbalyst/runtime/ai/server';
@@ -215,7 +215,7 @@ export function registerExtensionChatHandlers(ctx: AIServiceContext): void {
       const apiKey = provider === 'claude' ? globalApiKeys['anthropic']
         : provider === 'openai' ? globalApiKeys['openai']
         : undefined;
-      const baseUrl = provider === 'lmstudio' ? (ctx.getSettingsStore().get('apiKeys.lmstudio_url', '') as string || undefined) : undefined;
+      const baseUrl = provider === 'lmstudio' ? registryModelsConfig(providerSettings, {}).lmstudio_url : undefined;
 
       try {
         // CHAT_PROVIDERS above is claude/openai/lmstudio -- none project-scoped.
@@ -420,7 +420,7 @@ async function resolveExtensionChatProvider(
 
   // LM Studio needs baseUrl
   if (providerType === 'lmstudio') {
-    providerConfig.baseUrl = ctx.getSettingsStore().get('apiKeys.lmstudio_url', '') as string || 'http://127.0.0.1:1234';
+    providerConfig.baseUrl = registryModelsConfig(ctx.getNormalizedProviderSettings(), {}).lmstudio_url;
   }
 
   const syntheticSessionId = `ext-completion-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
