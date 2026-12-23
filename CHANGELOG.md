@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- A Claude session that asked a form question no longer stays stuck on "running" when you answer after the wait time; the answer starts the next turn
 - An answer you give to a Claude question before you allow the question tool now reaches the agent, which no longer waits without end
 - Super Loop runs its passes again; before, a new loop started and then did nothing
 - A running Super Loop shows as running in the sidebar, its first pass opens at once, and the Loop Progress panel follows each pass

@@ -459,6 +459,14 @@ describe('wait release of an SDK question', () => {
       expect(sent).not.toContain(resolvedEvent);
       expect(seams.persistResult).not.toHaveBeenCalled();
       expect(seams.activity.mock.calls.filter(([change]) => change?.status === 'running')).toEqual([]);
+      // The closed process sends the same call one more time, then leaves it (main.log 2026-12-22: 40 of 42 releases).
+      // A `running` write here holds the session busy with no process, and the late answer waits in the queue.
+      const again = new AbortController();
+      void ask(sessionId, { signal: again.signal, sendNotification: vi.fn(async () => {}) });
+      await tick();
+      again.abort();
+      await tick();
+      expect(seams.activity.mock.calls.filter(([change]) => change?.status === 'running')).toEqual([]);
     } finally {
       resetWaitRelease();
       seams.cli = true;
