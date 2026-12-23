@@ -933,6 +933,25 @@ describe('OpenCode catalog in the shared catalog', () => {
     expect(getCatalogState('opencode').status).toMatchObject({ state: 'check-failed', message: 'connect ECONNREFUSED 127.0.0.1:19999' });
   });
 
+  it('sets the status when the server does not start, and still rejects', async () => {
+    const release = vi.fn();
+    configureServer();
+    await getOpenCodeModelCatalog(WORKSPACE);
+    configureOpenCodeModelCatalog({
+      getServerManager: () => ({
+        isRunning: false,
+        baseUrl: 'http://127.0.0.1:19999',
+        ensureRunning: vi.fn().mockRejectedValue(new Error('spawn opencode ENOENT')),
+        release,
+      }),
+    });
+
+    await expect(refreshOpenCodeModelCatalog(WORKSPACE)).rejects.toThrow('spawn opencode ENOENT');
+
+    expect(getCatalogState('opencode').status).toMatchObject({ state: 'check-failed', message: 'spawn opencode ENOENT', modelCount: 2 });
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it('names the installed version when the server answers with a catalog that the app cannot read', async () => {
     configureServer({ cliVersion: '2.4.0' });
     answer = async () => ({ data: '<!doctype html><html></html>' });

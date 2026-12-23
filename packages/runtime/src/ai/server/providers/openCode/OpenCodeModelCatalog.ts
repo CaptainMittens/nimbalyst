@@ -175,7 +175,11 @@ export async function refreshOpenCodeModelCatalog(
 
   const manager = dependencies.getServerManager();
   try {
-    await manager.ensureRunning(workspacePath, dependencies.getEnvironment());
+    try {
+      await manager.ensureRunning(workspacePath, dependencies.getEnvironment());
+    } catch (error) {
+      return recordFailedCheck(error);
+    }
     return await refreshFromServer(manager, workspacePath);
   } finally {
     // ensureRunning increments the manager reference before startup, including
@@ -246,6 +250,22 @@ function recordStaleRead(snapshot: OpenCodeModelCatalogSnapshot): void {
 }
 
 /**
+ * Sets the status of a check that failed, and passes the failure on.
+ *
+ * Args:
+ *   error::unknown
+ *     Why the check failed
+ *
+ * Returns:
+ *   never
+ */
+function recordFailedCheck(error: unknown): never {
+  const message = error instanceof Error ? error.message : String(error);
+  recordCheckFailure(CATALOG_PROVIDER, new ModelDetectionError('check-failed', message));
+  throw error;
+}
+
+/**
  * The one place where a check of the server ends: the opportunistic read and
  * the explicit refresh both come through here. A good list goes to the shared
  * catalog for the status and the New tag. A failure sets the status and passes
@@ -258,9 +278,7 @@ async function refreshFromServer(
   try {
     return await loadCatalogFromServer(manager, workspacePath);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    recordCheckFailure(CATALOG_PROVIDER, new ModelDetectionError('check-failed', message));
-    throw error;
+    return recordFailedCheck(error);
   }
 }
 
