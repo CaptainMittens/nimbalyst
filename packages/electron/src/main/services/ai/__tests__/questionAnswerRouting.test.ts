@@ -541,6 +541,35 @@ describe('a late answer from the phone', () => {
     expect(resume.mock.calls[0][0].message).toContain('"ok"');
   });
 
+  // The desktop and the phone each read "still open" before either one closes the form.
+  it.each([
+    ['desktop', { ok: { type: 'confirm', value: true } }],
+    ['desktop', { ok: { type: 'confirm', value: false } }],
+    ['phone', { ok: { type: 'confirm', value: true } }],
+    ['phone', { ok: { type: 'confirm', value: false } }],
+  ])('starts one turn when a form gets two answers at once, %s first', async (first, answers) => {
+    configureLateAnswerWindow(() => projectWindow as never);
+    const phone = () => fromPhone('request_user_input', { promptId: 'toolu_q', answers, cancelled: false, respondedBy: 'mobile' });
+    const desktop = () => respondToForm('toolu_q');
+
+    await Promise.all(first === 'desktop' ? [desktop(), phone()] : [phone(), desktop()]);
+    await settle();
+
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(h.rows).toHaveLength(1);
+  });
+
+  it('tells the desktop when the phone answered the form first', async () => {
+    configureLateAnswerWindow(() => projectWindow as never);
+    const form = { promptId: 'toolu_q', answers: { ok: { type: 'confirm', value: false } }, cancelled: false, respondedBy: 'mobile' };
+
+    const [, desktop] = await Promise.all([fromPhone('request_user_input', form), respondToForm('toolu_q')]);
+    await settle();
+
+    expect(h.rows).toEqual([expect.objectContaining({ result: expect.objectContaining({ respondedBy: 'mobile' }) })]);
+    expect(desktop).toMatchObject({ success: false, alreadyAnswered: true });
+  });
+
   it.each(['opencode', 'openai-codex'])('starts no turn and queues no row for a session of the %s provider', async (provider) => { // spec rule 1
     h.provider = provider;
     configureLateAnswerWindow(() => null);
