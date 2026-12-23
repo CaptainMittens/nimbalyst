@@ -193,6 +193,15 @@ export function registerDetectionSource(provider: string, factory: SourceFactory
   sources.set(provider, factory);
 }
 
+/**
+ * Tell the host that a provider can be checked from now on. Use it for a source that
+ * starts while the app runs: with auto-check off no check follows, so nothing else
+ * would tell a page that is open.
+ */
+export function announceSourceReady(provider: string): void {
+  notifyStatusChanged(provider);
+}
+
 export function hasDetectionSource(provider: string): boolean {
   return sources.has(provider);
 }

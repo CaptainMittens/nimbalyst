@@ -173,3 +173,36 @@ describe('Agent panel manifest discovery', () => {
     await expect(getDiscoveredExtensionManifest(extensionId)).resolves.toBeNull();
   });
 });
+
+describe('agent-providers:list', () => {
+  it('says which agents list their own models', async () => {
+    const { registerExtensionHandlers } = await import('../ExtensionHandlers');
+    const { getAgentProviderRegistry } = await import('../../extensions/AgentProviderRegistry');
+    const registry = getAgentProviderRegistry();
+    for (const modelDiscovery of ['dynamic', 'static', undefined] as const) {
+      const id = `agent-${modelDiscovery ?? 'unset'}`;
+      registry.register({
+        extensionId: 'com.test.agents',
+        contributionId: id,
+        manifest: { id: 'com.test.agents', name: 'Agents', version: '1.0.0' } as never,
+        contribution: { id, displayName: id, platform: 'test', backendModuleId: 'server', modelDiscovery, models: [] } as never,
+        backendModuleId: 'server',
+        extensionPath: '/extensions/agents',
+      });
+    }
+    try {
+      registerExtensionHandlers();
+      // This channel reads no argument. The handler type asks for one.
+      const reply = (await handlers.get('agent-providers:list')!({ sender: {} }, '')) as {
+        data: Array<{ id: string; listsOwnModels: boolean }>;
+      };
+
+      const listsOwnModels = Object.fromEntries(
+        reply.data.map((agent) => [agent.id, agent.listsOwnModels]),
+      );
+      expect(listsOwnModels).toEqual({ 'agent-dynamic': true, 'agent-static': false, 'agent-unset': false });
+    } finally {
+      registry.clearAll('com.test.agents');
+    }
+  });
+});

@@ -4,10 +4,11 @@ import { getProviderDisplayName } from '@nimbalyst/runtime/ai/modelLabels';
 import { isAgentProvider, type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
 import type { ModelSourceState, ModelSourceStatus } from '@nimbalyst/runtime/ai/server/modelCatalog/types';
 import { useModelSourceStatuses } from '../../../hooks/useModelSourceStatuses';
-import { modelCatalogChangeAtom } from '../../../store/atoms/modelCatalogAtoms';
+import { modelCatalogChangeAtom, modelSourceStatusChangeAtom } from '../../../store/atoms/modelCatalogAtoms';
 import { settingAtom } from '../../../store/atoms/settingAtomFamily';
 import { isOfferedProvider } from '../../../utils/chatProviderVisibility';
 import { getRelativeTimeString } from '../../../utils/dateFormatting';
+import { readAgentProviders, type AgentProviderListing } from '../../Settings/readAgentProviders';
 import { settingsRoutes } from '../../Settings/settingsRoutes';
 import { createCoalescedReload } from '../../Settings/useProviderPageModelReload';
 import { SettingsToggle } from '../SettingsToggle';
@@ -78,24 +79,23 @@ interface SourceRow {
   canCheck: boolean;
 }
 
-/** What the page reads about which providers are on, and which extension agents run. */
+/** What the page reads about which providers are on. */
 interface ProviderList {
   /** `providers` of `ai:getModels`: which built-in providers are on, as main works it out. */
   enabled: Record<string, { enabled?: boolean }>;
   /** `providerLabels` of `ai:getModels`: the extension agents that main lists, by contribution id, with their labels. */
   extensionNames: Record<string, string>;
-  /**
-   * The registry status of each extension agent, by the same contribution id
-   * (`agent-providers:list`). The status `active` means that the agent runs now.
-   */
-  agentStatus: Record<string, string>;
 }
 
 /** The name that the settings sidebar shows. The Claude Code CLI has no page of its own. */
 const providerName = (id: string) =>
   settingsRoutes.find((route) => route.id === id)?.label ?? getProviderDisplayName(id);
 
-function buildRows(list: ProviderList, statuses: Record<string, ModelSourceStatus>): SourceRow[] {
+function buildRows(
+  list: ProviderList,
+  agents: AgentProviderListing[],
+  statuses: Record<string, ModelSourceStatus>,
+): SourceRow[] {
   const builtIn = BUILT_IN_SOURCES.filter((source) =>
     isOfferedProvider(source.id, list.enabled, list.extensionNames),
   ).map(
@@ -112,8 +112,10 @@ function buildRows(list: ProviderList, statuses: Record<string, ModelSourceStatu
   const extensions = Object.entries(list.extensionNames)
     .sort(([, nameA], [, nameB]) => nameA.localeCompare(nameB))
     .map(([id, name]): SourceRow => {
-      // An agent that lists its own models has a status. The others show the list of their manifest.
-      const asksExtension = statuses[id] !== undefined;
+      const agent = agents.find((listed) => listed.id === id);
+      // An agent that lists its own models has a status. The others show the list of their
+      // manifest, and a saved list from an older version of the extension does not change that.
+      const asksExtension = statuses[id] !== undefined && agent?.listsOwnModels !== false;
       return {
         id,
         group: 'Agents',
@@ -123,7 +125,7 @@ function buildRows(list: ProviderList, statuses: Record<string, ModelSourceStatu
         page: id,
         // A check reaches an agent that runs now. After a restart an agent has a saved list and
         // no source until it starts, so a status alone does not make a check possible.
-        canCheck: asksExtension && list.agentStatus[id] === 'active',
+        canCheck: asksExtension && agent?.status === 'active',
       };
     });
   return [...builtIn, ...extensions];
@@ -160,7 +162,7 @@ function modelCountOf(
 }
 
 /** The two maps of `ai:getModels` that say which providers are on. Undefined when the read fails. */
-async function readOfferedProviders(): Promise<Pick<ProviderList, 'enabled' | 'extensionNames'> | undefined> {
+async function readOfferedProviders(): Promise<ProviderList | undefined> {
   try {
     const reply = (await window.electronAPI.aiGetModels()) as {
       success?: boolean;
@@ -170,25 +172,6 @@ async function readOfferedProviders(): Promise<Pick<ProviderList, 'enabled' | 'e
     if (reply?.success) return { enabled: reply.providers ?? {}, extensionNames: reply.providerLabels ?? {} };
   } catch (error) {
     console.error('Failed to read which providers are on:', error);
-  }
-  return undefined;
-}
-
-/**
- * The registry status of each extension agent. The id is the contribution id: the key
- * that `ai:getModels` uses for `providerLabels`, and both lists leave out a denied
- * agent. Undefined when the read fails.
- */
-async function readAgentStatuses(): Promise<Record<string, string> | undefined> {
-  try {
-    const reply = (await window.electronAPI.invoke('agent-providers:list')) as
-      | { success?: boolean; data?: Array<{ id: string; status: string }> }
-      | undefined;
-    if (reply?.success && Array.isArray(reply.data)) {
-      return Object.fromEntries(reply.data.map((agent) => [agent.id, agent.status]));
-    }
-  } catch (error) {
-    console.error('Failed to read which extension agents run:', error);
   }
   return undefined;
 }
@@ -277,19 +260,15 @@ export function AllModelsPanel({ onNavigateToCategory }: AllModelsPanelProps) {
   const [autoCheck, setAutoCheck] = useAtom(settingAtom('ai.autoCheckModels'));
   const { statuses, loaded: statusesLoaded, reload: reloadStatuses } = useModelSourceStatuses();
 
-  // Which providers are on, and which extension agents run. The page reads this when it
-  // opens, and again after each check, so a provider that turns on while the page is open
-  // gets its row. A read that fails keeps what the page shows. The first read that fails
-  // leaves the page with no providers, and ends the wait for that read.
+  // Which providers are on. The page reads this when it opens, and again after each check,
+  // so a provider that turns on while the page is open gets its row. A read that fails keeps
+  // what the page shows. The first read that fails leaves the page with no providers, and
+  // ends the wait for that read.
   const [providerList, setProviderList] = useState<ProviderList | null>(null);
   const [reloadProviders] = useState(() =>
     createCoalescedReload(async () => {
-      const [offered, agentStatus] = await Promise.all([readOfferedProviders(), readAgentStatuses()]);
-      setProviderList((last) => ({
-        enabled: offered?.enabled ?? last?.enabled ?? {},
-        extensionNames: offered?.extensionNames ?? last?.extensionNames ?? {},
-        agentStatus: agentStatus ?? last?.agentStatus ?? {},
-      }));
+      const offered = await readOfferedProviders();
+      setProviderList((last) => offered ?? last ?? { enabled: {}, extensionNames: {} });
     }),
   );
   useEffect(() => {
@@ -314,9 +293,23 @@ export function AllModelsPanel({ onNavigateToCategory }: AllModelsPanelProps) {
     }),
   );
   const catalogChange = useAtomValue(modelCatalogChangeAtom);
+  const statusChange = useAtomValue(modelSourceStatusChangeAtom);
   useEffect(() => {
     void reloadCounts();
   }, [reloadCounts, catalogChange]);
+
+  // Which extension agents run. Main announces a status change when an agent starts, so an
+  // agent that starts while the page is open gets its check button.
+  const [agents, setAgents] = useState<AgentProviderListing[] | null>(null);
+  const [reloadAgents] = useState(() =>
+    createCoalescedReload(async () => {
+      const listed = await readAgentProviders();
+      setAgents((last) => listed ?? last ?? []);
+    }),
+  );
+  useEffect(() => {
+    void reloadAgents();
+  }, [reloadAgents, catalogChange, statusChange]);
 
   // The click that runs now. `{}` is "Check all now". One check runs at a time.
   const [asking, setAsking] = useState<{ provider?: string } | null>(null);
@@ -330,15 +323,15 @@ export function AllModelsPanel({ onNavigateToCategory }: AllModelsPanelProps) {
     } finally {
       // A cold read of the registry announces nothing, so read the counts, the statuses and
       // the providers again, whether the check worked or not. The line ends after them.
-      await Promise.all([reloadCounts(), reloadStatuses(), reloadProviders()]);
+      await Promise.all([reloadCounts(), reloadStatuses(), reloadProviders(), reloadAgents()]);
       setAsking(null);
     }
   }
 
-  const ready = providerList !== null && counts !== null && statusesLoaded;
+  const ready = providerList !== null && agents !== null && counts !== null && statusesLoaded;
   const rows = useMemo(
-    () => (providerList ? buildRows(providerList, statuses) : []),
-    [providerList, statuses],
+    () => (providerList && agents ? buildRows(providerList, agents, statuses) : []),
+    [providerList, agents, statuses],
   );
   const modelsFound = rows.reduce((sum, row) => sum + (modelCountOf(row.id, counts ?? {}, statuses[row.id]) ?? 0), 0);
   const needAttention = rows.filter((row) => needsAttention(statuses[row.id])).length;

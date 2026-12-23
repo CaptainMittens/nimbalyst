@@ -25,6 +25,7 @@ import {
   type SettingsRoute,
   type SettingsScope,
 } from './settingsRoutes';
+import { readAgentProviders, type AgentProviderListing } from './readAgentProviders';
 
 export type { SettingsCategory, SettingsScope } from './settingsRoutes';
 
@@ -66,9 +67,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   const signedIn = useAtomValue(stytchIsSignedInAtom);
   const syncEnabled = useAtomValue(syncEnabledAtom);
   const mobileNeedsSetup = mobileAppNeedsSetup({ signedIn, syncEnabled });
-  const [extAgentProviders, setExtAgentProviders] = useState<
-    Array<{ id: string; name: string; icon?: string; status: string }>
-  >([]);
+  const [extAgentProviders, setExtAgentProviders] = useState<AgentProviderListing[]>([]);
   const [tooltipText, setTooltipText] = useState<string | null>(null);
   const { refs, floatingStyles } = useFloating({
     open: tooltipText !== null,
@@ -78,13 +77,9 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    const invoke = window.electronAPI?.invoke;
-    if (!invoke) return;
-    invoke('agent-providers:list')
-      .then((res: { success?: boolean; data?: Array<{ id: string; name: string; icon?: string; status: string }> }) => {
-        if (!cancelled && res?.success && Array.isArray(res.data)) setExtAgentProviders(res.data);
-      })
-      .catch(() => undefined);
+    void readAgentProviders().then((agents) => {
+      if (!cancelled && agents) setExtAgentProviders(agents);
+    });
     return () => { cancelled = true; };
   }, []);
 
