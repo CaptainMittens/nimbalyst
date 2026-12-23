@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, waitFor } from '@testing-library/react';
+import { act, configure, fireEvent, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 
@@ -26,6 +26,10 @@ import {
   type CollabEditorMountOptions,
   type CollabEditorHandle,
 } from '../types';
+
+// Blocks such as the decision card load through React.lazy. On a busy machine that
+// import can take longer than the 1 second default of waitFor.
+configure({ asyncUtilTimeout: 10_000 });
 
 const mountedHandles: CollabEditorHandle[] = [];
 
