@@ -388,6 +388,10 @@ export function buildRequestUserInputResumeMessage(answers: Record<string, unkno
  * Args:
  *     `args::{ event?: Electron.IpcMainInvokeEvent; sessionId: string; promptId: string; answers: Record<string, unknown>; cancelled: boolean; respondedBy: 'desktop' | 'mobile'; session: { provider: string; workspacePath?: string } | null }`
  *         The form, its answers, who answered and the session record.
+ *
+ * Returns:
+ *     Promise<boolean>
+ *         False when another answer already closed the form. This answer then does nothing.
  */
 export async function settleOrphanedRequestUserInput(args: {
   event?: Electron.IpcMainInvokeEvent;
@@ -397,27 +401,34 @@ export async function settleOrphanedRequestUserInput(args: {
   cancelled: boolean;
   respondedBy: 'desktop' | 'mobile';
   session: { provider: string; workspacePath?: string } | null;
-}): Promise<void> {
+}): Promise<boolean> {
   const { event, sessionId, promptId, answers, cancelled, respondedBy, session } = args;
 
+  // The desktop and the phone can both see an open form and arrive here together.
+  // The persist call below marks the form before its first await, so with no await
+  // between this check and that mark, only the first answer passes.
+  if (hasTerminalizedAskUserQuestion(sessionId, promptId)) {
+    logger.main.info(`[SessionHandlers] PromptForUserInput form already answered; ignoring the second answer: ${promptId}`);
+    return false;
+  }
   // Terminalize before resuming so the resumed turn cannot see an open form.
   await persistInteractivePromptTerminalResult({ sessionId, questionId: promptId, answers, cancelled, respondedBy });
 
   if (cancelled) {
     // A cancelled form on a released session ends its wait with one idle step.
     await endReleasedWait(sessionId);
-    return;
+    return true;
   }
   if (!session) {
     console.warn(`[SessionHandlers] Session not found for orphaned PromptForUserInput answer: ${sessionId}`);
-    return;
+    return true;
   }
   // As in the AskUserQuestion fallback: the CLI path's send-message handler
   // types into the live CLI composer as if the user wrote it, and nothing there
   // resumes from a stored provider session.
   if (session.provider === 'claude-code-cli') {
     console.warn(`[SessionHandlers] No live waiter for PromptForUserInput on claude-code-cli; not auto-resuming: ${sessionId}`);
-    return;
+    return true;
   }
   await startLateAnswerTurn({
     sessionId,
@@ -426,4 +437,5 @@ export async function settleOrphanedRequestUserInput(args: {
     message: buildRequestUserInputResumeMessage(answers),
     event,
   });
+  return true;
 }

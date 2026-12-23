@@ -106,6 +106,9 @@ export function registerSessionPromptResponseHandler(): void {
           if (!reservePromptAnswer(sessionId, promptType === 'permission_request' ? 'permission' : 'question', canonicalPromptId, answer, 'record')) return { success: false, error: 'This prompt was already answered differently.' };
         }
 
+        // False when another device answered the same form first.
+        let formAnswerAccepted = true;
+
         // Determine response type and content
         let responseContent: any;
         if (promptType === "permission_request") {
@@ -340,7 +343,7 @@ export function registerSessionPromptResponseHandler(): void {
                 ", "
               )}. Closing the form and resuming the session with the answers.`
             );
-            await settleOrphanedRequestUserInput({
+            formAnswerAccepted = await settleOrphanedRequestUserInput({
               event,
               sessionId,
               promptId: canonicalPromptId,
@@ -406,6 +409,9 @@ export function registerSessionPromptResponseHandler(): void {
         // backstop that survives renderer reloads and reaches mobile.
         void setSessionPendingPrompt(sessionId, false);
 
+        if (!formAnswerAccepted) {
+          return { success: false, alreadyAnswered: true, error: "This form is already closed." };
+        }
         return { success: true, responseContent };
       } catch (error) {
         console.error("[SessionHandlers] Failed to respond to prompt:", error);
