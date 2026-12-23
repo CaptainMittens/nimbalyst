@@ -1564,12 +1564,16 @@ export async function handleRequestUserInput(
 
       if (sessionId) {
         // Restore the running indicator; CLI sessions defer to the PID watcher
-        // (NIM-806 Defect A).
-        void applyInteractivePromptSettleTurnState({
-          sessionId,
-          isCliSession,
-          stateManager: getSessionStateManager(),
-        }).catch(() => {});
+        // (NIM-806 Defect A). Only a real answer continues the turn. A call that
+        // the client left has no turn to continue: after a wait release the
+        // process is closed, and `running` held the queue on session-busy.
+        if (reason === 'user-responded') {
+          void applyInteractivePromptSettleTurnState({
+            sessionId,
+            isCliSession,
+            stateManager: getSessionStateManager(),
+          }).catch(() => {});
+        }
         // Persist resolved state + push to mobile (this also notifies the tray).
         void setSessionPendingPrompt(sessionId, false);
         // Notify renderer to clear the pending indicator and remove from atom.
